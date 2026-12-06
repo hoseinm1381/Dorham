@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { NativeVideo, ScreenCaptureSettings } from '../../../packages/media/src/screen-capture';
+import { screenFrameFloor, type NativeVideo, type ScreenCaptureSettings } from '../../../packages/media/src/screen-capture';
 
 type Selection = NativeVideo['selection'] & { id: number };
 type VideoGenerator = MediaStreamTrack & { writable: WritableStream<VideoFrame> };
@@ -42,6 +42,7 @@ export async function captureNativeVideo(settings: ScreenCaptureSettings, audio:
   }
   generator.contentHint = 'detail';
   const writer = generator.writable.getWriter();
+  const floor = screenFrameFloor();
   const stream = new MediaStream([generator]);
   const stopped = new AbortController();
   let useShared = typeof webview?.releaseBuffer === 'function';
@@ -109,7 +110,14 @@ export async function captureNativeVideo(settings: ScreenCaptureSettings, audio:
       codedWidth: width, codedHeight: height,
       timestamp: Math.round(performance.now() * 1000),
     });
-    try { await writer.write(videoFrame); } finally { videoFrame.close(); }
+    let output = videoFrame;
+    try {
+      output = floor(videoFrame);
+      await writer.write(output);
+    } finally {
+      videoFrame.close();
+      if (output !== videoFrame) output.close();
+    }
     return true;
   };
   // Windows paces the producer. A hidden WebView can throttle JavaScript timers

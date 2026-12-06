@@ -30,21 +30,17 @@ export function outgoingScreenShare(maxBitrate: number, available: number | unde
   return Math.max(0, Math.min(poor ? .55 : 1, (available ?? maxBitrate) / maxBitrate));
 }
 
-export function screenEncodingTarget(ratio: number, bitrate: number, fps: number, shortEdge: number) {
-  if (ratio >= 1) return { bitrate, fps, scale: 1 };
-  // Drop motion more quickly than detail. Round the size to 16-pixel steps
-  // to avoid resizing the decoder for every small fluctuation.
-  const edge = Math.min(shortEdge, Math.max(240, Math.round(shortEdge * Math.sqrt(ratio) / 16) * 16));
+export function screenEncodingTarget(ratio: number, bitrate: number, fps: number) {
+  if (ratio >= 1) return { bitrate, fps };
   return {
     bitrate: Math.min(bitrate, Math.max(32000, Math.floor(bitrate * ratio / 10000) * 10000)),
-    fps: Math.min(fps, Math.max(4, Math.round(fps * Math.pow(ratio, .75)))),
-    scale: shortEdge / edge,
+    fps: Math.max(1, Math.floor(fps * ratio)),
   };
 }
 
 export function receivingScreenFps(speechLoss: number, connectionFactor: number) {
   const factor = Math.min(connectionFactor, Math.max(0, 1 - speechLoss * 8));
-  return Math.max(4, Math.round(16 * factor));
+  return Math.max(1, Math.floor(16 * factor));
 }
 
 export function bufferMusic(receiver: RTCRtpReceiver | undefined) {

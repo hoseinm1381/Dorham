@@ -16,7 +16,7 @@ export type MediaCapabilities = { audio: boolean; screenCapture: boolean; native
 export interface MediaTransport {
   room: VoiceRoom | null;
   getCapabilities(): MediaCapabilities; reconnect(): Promise<void>;
-  join(channelId: string): Promise<void>; leave(): Promise<void>;
+  join(channelId: string, transferEpoch?: string): Promise<void>; leave(): Promise<void>;
   setMuted(value: boolean): Promise<void>; setDeafened(value: boolean): Promise<void>;
   setVolume(userId: string, value: number): void; setDevice(deviceId: string): Promise<void>;
   setMicrophoneGain?(value: number): Promise<void>;

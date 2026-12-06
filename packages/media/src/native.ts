@@ -85,7 +85,7 @@ export class NativeTransport implements MediaTransport {
     options.socket.on('connect', this.onConnect);
     window.addEventListener('dorham-native-pulse', this.onPulse);
   }
-  async join(channelId: string) {
+  async join(channelId: string, transferEpoch?: string) {
     if (this.leaving) await this.leaving;
     if (this.channelId) await this.leave();
     this.channelId = channelId;
@@ -119,7 +119,7 @@ export class NativeTransport implements MediaTransport {
       checkCurrent();
       this.setListenOnly(prepared?.microphoneAvailable === false);
       this.audioSupported = prepared?.sharedAudio === true;
-      const result = await ack(this.options.socket, 'voice:join', { channelId, eligible: true, recoverable: true, ...(this.options.serverOrigin ? { nativeKeepalive: true } : {}) });
+      const result = await ack(this.options.socket, 'voice:join', { channelId, ...(transferEpoch ? { transferEpoch } : {}), eligible: true, recoverable: true, ...(this.options.serverOrigin ? { nativeKeepalive: true } : {}) });
       checkCurrent();
       this.epoch = result.epoch;
       this.nativeVoiceToken = this.options.serverOrigin ? result.nativeVoiceToken : undefined;

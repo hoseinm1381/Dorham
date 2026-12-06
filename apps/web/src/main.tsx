@@ -8,7 +8,12 @@ import './persian.css';
 import './usability.css';
 import './phone-web.css';
 import { Capacitor } from '@capacitor/core';
+import { preventFileNavigation } from './file-drop';
 
 initializeAppearance();
+if (Capacitor.getPlatform() !== 'android') {
+  window.addEventListener('dragover', preventFileNavigation);
+  window.addEventListener('drop', preventFileNavigation);
+}
 createRoot(document.getElementById('root')!).render(<React.StrictMode><ReleaseProvider><App /></ReleaseProvider></React.StrictMode>);
 if (import.meta.env.PROD && !window.desktop && !Capacitor.isNativePlatform() && 'serviceWorker' in navigator && location.protocol.startsWith('http')) void navigator.serviceWorker.register('./sw.js');

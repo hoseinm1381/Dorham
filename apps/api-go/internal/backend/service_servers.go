@@ -28,7 +28,7 @@ func (s *Service) Bootstrap(uid string) M {
 				for _, t := range tx.All("SELECT tag_id FROM channel_tags WHERE channel_id=?", r["id"]) {
 					tags = append(tags, S(t["tag_id"]))
 				}
-				channels = append(channels, M{"id": r["id"], "serverId": r["server_id"], "name": r["name"], "kind": r["kind"], "conversationId": r["conversation_id"], "permissions": access["permissions"], "locked": B(r["locked"]), "userLimit": min(N(r["user_limit"]), int64(s.C.MaxVoice)), "tagMode": r["tag_mode"], "timeoutUntil": access["timeoutUntil"], "requiredTags": tags})
+				channels = append(channels, M{"id": r["id"], "serverId": r["server_id"], "name": r["name"], "kind": r["kind"], "conversationId": r["conversation_id"], "permissions": access["permissions"], "locked": B(r["locked"]), "userLimit": min(N(r["user_limit"]), int64(s.C.MaxVoice)), "tagMode": r["tag_mode"], "timeoutUntil": access["timeoutUntil"], "requiredTags": tags, "publicId": r["public_id"]})
 			})
 		}
 		blocked := []M{}
@@ -191,6 +191,17 @@ func (s *Service) ChangeChannel(uid, rid, id string, body M) M {
 				Check(N(old["revision"]) == N(revision), 409, "STALE_PERMISSIONS", "Permissions changed. Reload them before saving.")
 				tx.Run("INSERT INTO channel_overrides(channel_id,role,permissions,revision) VALUES(?,?,?,?) ON CONFLICT(channel_id,role) DO UPDATE SET permissions=excluded.permissions,revision=excluded.revision", id, role, JSON(body["permissions"]), N(revision)+1)
 			}
+			if value, ok := body["publicId"]; ok {
+				s.Member(tx, uid, S(ch["server_id"]), "manageMembers")
+				idValue := S(value)
+				if idValue != "" {
+					Check(publicChannelID.MatchString(idValue), 400, "VALIDATION", "Invalid public channel ID.")
+					Check(channelOpenToNewMember(tx, ch), 409, "CHANNEL_PRIVATE", "Allow regular members to access this channel before listing it.")
+					Check(tx.One("SELECT id FROM channels WHERE public_id=? AND id<>?", idValue, id) == nil, 409, "PUBLIC_ID_TAKEN", "This public channel ID is already in use.")
+				}
+				tx.Run("UPDATE channels SET public_id=? WHERE id=?", serviceNullString(idValue), id)
+				Audit(tx, uid, "channel.discovery", id, M{"publicId": idValue})
+			}
 			if body["permissions"] != nil {
 				for _, vm := range tx.All("SELECT user_id FROM voice_members WHERE channel_id=?", id) {
 					s.revalidateVoiceMember(tx, S(vm["user_id"]), id)
@@ -255,22 +266,31 @@ func (s *Service) JoinInvite(uid, rid, code string) M {
 		inv := tx.One("SELECT * FROM invites WHERE hash=?", Hash(code))
 		Check(inv != nil && N(inv["expires_at"]) >= Now() && N(inv["remaining"]) >= 1, 404, "INVITE_EXPIRED", "Invite is invalid, expired, or exhausted.")
 		server := S(inv["server_id"])
-		Check(tx.One("SELECT user_id FROM server_bans WHERE server_id=? AND user_id=?", server, uid) == nil, 403, "SERVER_BANNED", "You are banned from this server.")
-		if B(tx.One("SELECT guest FROM users WHERE id=?", uid)["guest"]) {
-			Check(B(tx.One("SELECT allow_guests FROM servers WHERE id=?", server)["allow_guests"]), 403, "GUESTS_DISABLED", "This server does not allow guests.")
+		if s.ensureInvitedMember(tx, uid, server) {
+			tx.Run("UPDATE invites SET remaining=remaining-1 WHERE hash=?", Hash(code))
 		}
-		result := M{"id": server, "channelId": inv["channel_id"]}
-		if tx.One("SELECT role FROM members WHERE user_id=? AND server_id=?", uid, server) != nil {
-			return result
-		}
-		Check(N(tx.One("SELECT COUNT(*) AS count FROM members WHERE user_id=?", uid)["count"]) < 20, 409, "LIMIT", "Server membership limit reached.")
-		tx.Run("INSERT INTO members(server_id,user_id,role,joined_at) VALUES(?,?,?,?)", server, uid, "member", Now())
-		tx.Run("UPDATE invites SET remaining=remaining-1 WHERE hash=?", Hash(code))
-		return result
+		return M{"id": server, "channelId": inv["channel_id"]}
 	})
 	s.Notify("state:changed", M{})
 	return serviceResult(r)
 }
+func (s *Service) checkInviteAccess(tx *DB, uid, server string) {
+	Check(tx.One("SELECT user_id FROM server_bans WHERE server_id=? AND user_id=?", server, uid) == nil, 403, "SERVER_BANNED", "You are banned from this server.")
+	if B(tx.One("SELECT guest FROM users WHERE id=?", uid)["guest"]) {
+		Check(B(tx.One("SELECT allow_guests FROM servers WHERE id=?", server)["allow_guests"]), 403, "GUESTS_DISABLED", "This server does not allow guests.")
+	}
+}
+
+func (s *Service) ensureInvitedMember(tx *DB, uid, server string) bool {
+	s.checkInviteAccess(tx, uid, server)
+	if tx.One("SELECT role FROM members WHERE user_id=? AND server_id=?", uid, server) != nil {
+		return false
+	}
+	Check(N(tx.One("SELECT COUNT(*) AS count FROM members WHERE user_id=?", uid)["count"]) < 20, 409, "LIMIT", "Server membership limit reached.")
+	tx.Run("INSERT INTO members(server_id,user_id,role,joined_at) VALUES(?,?,?,?)", server, uid, "member", Now())
+	return true
+}
+
 func (s *Service) Members(uid, server string) []M {
 	return s.DB.Tx(func(tx *DB) any {
 		s.Member(tx, uid, server)

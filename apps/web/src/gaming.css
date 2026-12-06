@@ -1,29 +1,90 @@
 .voice-stage.gaming-voice { padding:8px 14px; flex:0 0 auto; max-height:36vh; overflow:auto; background:#171a23; }
-.gaming-voice-header,.gaming-voice-header>span { display:flex; align-items:center; gap:10px; }
-.gaming-voice-header { justify-content:space-between; min-height:34px; }
-.gaming-voice-header strong { font-size:13px; }
-.gaming-voice-header small { font-size:11px; color:#97a0b5; }
-.gaming-voice-header button { min-height:32px; padding:5px 9px; border:1px solid #ffffff15; border-radius:6px; display:inline-flex; align-items:center; gap:5px; }
+.voice-stage.gaming-voice .screens-mini { display:contents; }
+.gaming-voice .stream-view.stream-mini {
+  --mini-width:min(340px, 58vw);
+  position:fixed; z-index:32; inset:auto 16px 16px auto;
+  width:var(--mini-width); height:calc(var(--mini-width) * 9 / 16 + 42px); border:1px solid #ffffff30;
+  border-radius:12px; background:#141722; box-shadow:0 8px 30px #0009; overflow:hidden;
+}
+.gaming-voice .stream-view.stream-mini-other-corner { left:16px; right:auto; }
+.gaming-voice .screens .stream-mini > .screen {
+  display:grid; flex:none; height:100%; grid-template-rows:minmax(0,1fr) 40px;
+}
+.gaming-voice .screens .stream-mini .screen > :is(video,.native-video-surface,.stream-connecting) {
+  display:block; grid-area:1 / 1; width:100%; height:100%; min-height:0; padding:0;
+}
+.gaming-voice .screens .stream-mini .screen > [hidden] { display:none; }
+.gaming-voice .stream-mini .screen-controls { grid-area:2 / 1; }
+.gaming-voice .stream-mini .native-video-frame { min-height:0; height:100%; }
+.gaming-voice .stream-mini .screen-controls { padding:2px 5px; min-height:36px; }
+.gaming-voice .stream-mini .screen-controls bdi { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gaming-voice .stream-mini .screen-video-only { display:none; }
+.gaming-voice .stream-mini .screen-controls > span { flex-shrink:0; }
+.web-stream-dialog:has(.stream-mini) { display:contents; }
+.android-mobile .gaming-voice .stream-mini { --mini-width:min(290px,64vw); bottom:calc(78px + env(safe-area-inset-bottom)); }
+.android-mobile .gaming-voice .stream-mini .screen-controls button { min-width:40px; min-height:40px; }
+.android-mobile .stream-mini .native-video-status[data-ready=true] { position:absolute; clip-path:inset(50%); }
+.pointer-target { cursor:crosshair; }
+.screen-controls button[aria-pressed=true] { color:#c5bbff; background:#8f74ef35; border-radius:6px; }
+.stream-pointer-instructions { margin:4px 8px; font-size:12px; }
+.live-pointer-mark { position:fixed; z-index:5; pointer-events:none; display:flex; align-items:center; gap:5px; transform:translate(-10px,-10px); direction:ltr; }
+.live-pointer-mark i { width:20px; height:20px; box-sizing:border-box; border:3px solid #fff; border-radius:50%; box-shadow:0 0 0 2px #7936d7, 0 1px 8px #000; background:#964df533; }
+.live-pointer-mark bdi { font-size:12px; color:white; border-radius:5px; padding:3px 5px; background:#382362; max-width:132px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.voice-transfer { flex-shrink:0; }
+[data-stream-window] .gaming-voice .stream-view.stream-mini { inset:0; width:100vw; height:100dvh; border:0; border-radius:0; }
+[data-stream-window] .app > :not(.main), [data-stream-window] .main > :not(.gaming-voice),
+[data-stream-window] .gaming-voice > :not(.screens) { visibility:hidden; }
+.gaming-voice-header,.gaming-voice-header>span { display:flex; align-items:center; gap:8px; }
+.gaming-voice-header { justify-content:space-between; min-height:32px; }
+.gaming-voice-header>span:first-child,.gaming-voice-header strong { min-width:0; }
+.gaming-voice-header strong { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gaming-voice-header small { font-size:11px; color:var(--muted,#97a0b5); white-space:nowrap; }
+.gaming-voice-header svg { flex:none; }
+.gaming-voice-header button { min-height:32px; padding:4px 8px; border:1px solid var(--line,#ffffff15); border-radius:7px; display:inline-flex; align-items:center; gap:5px; }
+.gaming-voice-header .stream-participants { display:none; }
 .gaming-voice-header .check-row { margin:0; font-size:11px; }
-.gaming-voice .share-list { margin:6px 0 0; display:flex; gap:8px; flex-wrap:wrap; }
-.gaming-voice .share-list:empty { display:none; }
-.gaming-voice .share-list>div { display:flex; gap:10px; padding:7px 10px; border:1px solid #ffffff10; background:#222633; border-radius:8px; align-items:center; }
-.gaming-voice .share-list>div>span:first-of-type { display:flex; align-items:center; gap:6px; font-size:12px; }
-.gaming-voice .watch-stream { min-height:36px; padding:8px 17px; background:#7567d8; color:#fff; border-radius:7px; font-size:13px; font-weight:650; }
+.gaming-voice .share-list { margin:4px 0 0; display:flex; gap:6px; flex-wrap:wrap; }
+.gaming-voice .share-list:is(:empty,[hidden]) { display:none; }
+.gaming-voice .share-list>div { gap:6px 8px; max-width:100%; min-width:0; padding:3px 6px; border:1px solid var(--line,#ffffff14); background:var(--surface-hover,#222633); border-radius:9px; }
+.gaming-voice .own-share { flex-wrap:wrap; }
+.share-identity,.share-switches,.share-source { display:flex; align-items:center; gap:6px; min-width:0; }
+.share-identity { font-size:12px; color:var(--text,#e7e8f0); }
+.share-identity :is(svg,small) { flex:none; }
+.share-identity bdi,.share-source bdi { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.share-identity bdi { max-inline-size:16ch; }
+.share-switches { flex-wrap:wrap; }
+.gaming-voice .share-switch { display:inline-flex; flex-direction:row; align-items:center; gap:5px; min-height:30px; margin:0; padding:0 6px; border:1px solid var(--line,#ffffff15); border-radius:6px; color:var(--text,#e7e8f0); font-size:11px; cursor:pointer; }
+.gaming-voice .share-switch input { width:14px; height:14px; flex:none; margin:0; padding:0; accent-color:var(--accent,#9a8cf4); }
+.share-switch:has(input:checked) { background:var(--panel,#171a23); }
+.share-switch:has(input:disabled) { opacity:.65; cursor:wait; }
+.share-source { padding-inline-start:8px; border-inline-start:1px solid var(--line,#ffffff15); }
+.share-source-label { display:flex; align-items:baseline; gap:5px; min-width:0; font-size:11px; color:var(--muted,#b6bdd0); }
+.share-source-label bdi { max-inline-size:22ch; color:var(--text,#e7e8f0); }
+.share-source-label span:last-child { line-height:1.25; }
+.gaming-voice .share-stop-audio { display:grid; flex:none; place-items:center; width:30px; height:30px; border-radius:6px; }
+.share-stop-audio:hover,.share-switch:hover,.stream-audience summary:hover { background:var(--panel,#171a23); }
+.gaming-voice .share-list .watch-stream { min-height:28px; padding:4px 10px; background:#7567d8; color:#fff; border-radius:6px; font-size:12px; font-weight:650; }
 .gaming-voice .watch-stream:hover { background:#897bec; }
 .gaming-voice .live-badge { background:#b93955; color:white; border-radius:4px; padding:2px 4px; font-size:9px; }
-.gaming-voice .share-tier { color:#c1b8f6; font-size:11px; }
+.gaming-voice .share-tier { color:var(--muted,#c1b8f6); font-size:11px; }
 .main.stream-viewer-active .gaming-voice { flex:1 1 0; max-height:none; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
 .stream-viewer-active .gaming-voice-header,.stream-viewer-active .share-list { flex-shrink:0; }
-.gaming-voice .screens { flex:1 1 0; min-height:0; margin-top:8px; overflow:auto; display:grid; gap:8px; grid-template-columns:minmax(0,1fr); grid-auto-rows:minmax(0,1fr); }
+.gaming-voice .screens { flex:1 1 0; min-height:0; margin-top:5px; overflow:auto; display:grid; gap:8px; grid-template-columns:minmax(0,1fr); grid-auto-rows:minmax(0,1fr); }
 .gaming-voice .screens.multi-streams { grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); }
 .gaming-voice .stream-view,.gaming-voice .screen { display:flex; flex-direction:column; min-width:0; min-height:0; height:100%; }
 .gaming-voice .screen video { flex:1 1 0; min-height:0; height:100%; max-height:none; object-fit:contain; background:#0b0d12; width:100%; }
 .gaming-voice .screen>div { flex-shrink:0; min-height:30px; padding:3px 8px; }
 .gaming-voice .screen button { min-width:32px; min-height:30px; }
+.gaming-voice .screen-controls { gap:6px; flex-wrap:wrap; }
+.gaming-voice .screen-controls bdi { flex:1 1 55px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gaming-voice .screen-controls > span { flex:none; margin-inline-start:auto; }
+.gaming-voice .screen-video-only { display:inline; font-size:11px; white-space:nowrap; }
 .stream-connecting { flex:1; display:flex; align-items:center; justify-content:center; gap:15px; background:#0b0d12; }
 .stream-volume { display:flex; flex-direction:row; align-items:center; gap:8px; font-size:11px; padding:5px 8px; }
 .stream-volume input { width:100px; }
+.screen-controls .stream-volume { gap:5px; padding:0; }
+.screen-controls .stream-volume label { position:absolute; clip-path:inset(50%); }
+.screen-controls .stream-volume input { width:clamp(60px,10vw,104px); }
 .main.stream-viewer-active:not(.chat-drawer-open)>.message-scroll,.main.stream-viewer-active:not(.chat-drawer-open)>.composer-wrap { display:none; }
 .main.stream-viewer-active.chat-drawer-open>.message-scroll { flex:0 1 180px; min-height:60px; border-top:1px solid #ffffff20; }
 .main.stream-viewer-active.chat-drawer-open>.composer-wrap { flex-shrink:0; padding-block:6px; }
@@ -52,15 +113,20 @@
 .modal-backdrop .modal { outline:none; }
 dialog.modal-backdrop { padding:0; border:0; margin:0; max-width:none; max-height:none; width:100vw; height:100dvh; color:inherit; }
 dialog.modal-backdrop::backdrop { background:#0009; }
-@media(max-width:700px) { .voice-stage.gaming-voice { padding:6px 8px; } .gaming-voice-header { flex-wrap:wrap; gap:5px; } .gaming-voice-header>span { gap:5px; flex-wrap:wrap; } .gaming-voice .share-list>div { flex-wrap:wrap; width:100%; } .gaming-voice .watch-stream { margin-inline-start:auto; } .gaming-voice .screens.multi-streams { grid-template-columns:1fr; grid-auto-rows:minmax(150px,1fr); } .main.stream-viewer-active.chat-drawer-open>.message-scroll { flex-basis:100px; } .icon-button { min-width:34px; min-height:34px; } }
+@media(max-width:700px) { .voice-stage.gaming-voice { padding:6px 8px; } .gaming-voice-header { flex-wrap:wrap; gap:5px; } .gaming-voice-header>span { gap:5px; } .gaming-voice .share-list>div { width:100%; } .gaming-voice .watch-stream { margin-inline-start:auto; } .gaming-voice .screens.multi-streams { grid-template-columns:1fr; grid-auto-rows:minmax(150px,1fr); } .main.stream-viewer-active.chat-drawer-open>.message-scroll { flex-basis:100px; } .icon-button { min-width:34px; min-height:34px; } }
+.app:is(.phone-web,.android-mobile) .gaming-voice-header .stream-participants { display:inline-flex; }
+.app:is(.phone-web,.android-mobile) .gaming-voice :is(.watch-stream,.share-switch,.share-stop-audio,.stream-audience summary) { min-height:44px; }
+.app:is(.phone-web,.android-mobile) .gaming-voice .share-stop-audio { width:44px; }
 @media(prefers-reduced-motion:reduce) { *,*:before,*:after { animation:none !important; transition:none !important; scroll-behavior:auto !important; } }
 
 .gaming-voice .stream-view:fullscreen,.gaming-voice .screen:fullscreen { width:100vw; height:100dvh; padding:12px; background:#0b0d12; color:#e7e8f0; }
 .gaming-voice .stream-view:fullscreen .screen { flex:1 1 0; }
-.gaming-voice .stream-view:fullscreen .stream-volume { flex-shrink:0; min-height:44px; flex-wrap:wrap; }
-.gaming-voice .stream-view:fullscreen .stream-volume input { width:clamp(100px,25vw,320px); }
-.stream-no-audio { flex-shrink:0; font-size:11px; color:#b6bdd0; padding:6px 8px; margin:0; }
+.gaming-voice .stream-view:fullscreen .stream-volume { flex-shrink:0; min-height:44px; }
+.gaming-voice .stream-view:fullscreen .stream-volume input { width:clamp(60px,20vw,260px); }
 
-.stream-audience{position:relative;flex:none}.stream-audience summary{display:flex;align-items:center;gap:5px;list-style:none;cursor:pointer;padding:5px 8px;border-radius:8px;color:var(--accent);background:var(--surface-hover,rgba(125,200,190,.10))}.stream-audience summary::-webkit-details-marker{display:none}.stream-audience-list{position:absolute;inset-block-start:calc(100% + 6px);inset-inline-end:0;z-index:4;min-width:160px;max-width:min(230px,70vw);max-height:220px;overflow:auto;border:1px solid var(--line,#3a3947);background:var(--panel,#242431);color:var(--text,#f0efff);border-radius:10px;padding:10px 12px;box-shadow:0 6px 24px #0005}.stream-audience-list strong,.stream-audience-list small{display:block}.stream-audience-list ul{margin:7px 0 0;padding-inline-start:18px;overflow-wrap:anywhere}
-
-.share-list>div:has(.stream-audience[open]){flex-wrap:wrap;align-items:flex-start}.stream-audience-list{position:static;margin-top:6px}
+.stream-audience { flex:none; }
+.stream-audience summary { display:flex; align-items:center; gap:5px; min-height:30px; padding:0 7px; border-radius:6px; color:var(--accent,#88c8b1); background:var(--panel,#171a23); list-style:none; cursor:pointer; }
+.stream-audience summary::-webkit-details-marker { display:none; }
+.stream-audience-list { max-width:min(230px,70vw); max-height:110px; overflow:auto; border:1px solid var(--line,#3a3947); background:var(--panel,#242431); color:var(--text,#f0efff); border-radius:7px; padding:6px 9px; margin-block-start:4px; }
+.stream-audience-list small { display:block; }
+.stream-audience-list ul { margin:4px 0 0; padding-inline-start:18px; overflow-wrap:anywhere; }

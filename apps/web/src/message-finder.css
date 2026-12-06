@@ -14,4 +14,3 @@
 [data-highlight=true] .message { background: var(--theme-tint, #8580f124); outline: 1px solid var(--accent); outline-offset: -1px; }
 .gaming-voice .stream-last-frame { flex: 1 1 0; min-height: 0; width: 100%; object-fit: contain; background: #0b0d12; }
 .gaming-voice .stream-last-frame[hidden], .gaming-voice video[hidden] { display: none; }
-.stream-no-audio button { margin-inline-start: 8px; }

@@ -22,8 +22,8 @@ import (
 
 const (
 	screenRelayPrefix = "dorham-screen:"
-	screenRelayFPS    = 6
-	screenRelayEdge   = 240
+	screenRelayFPS    = 1
+	screenRelayEdge   = 480
 )
 
 type screenRelayKey struct {
@@ -218,10 +218,10 @@ func (s *screenRelayManager) run(ctx context.Context, key screenRelayKey) error 
 func screenRelaySize(width, height uint16) (int, int) {
 	w, h := int(width), int(height)
 	if w < 2 || h < 2 {
-		return 426, screenRelayEdge
+		return 854, screenRelayEdge
 	}
-	short := min(screenRelayEdge, w, h)
-	long := min(512, max(w, h)*short/min(w, h))
+	short := screenRelayEdge
+	long := min(1024, max(w, h)*short/min(w, h))
 	if w < h {
 		return short &^ 1, long &^ 1
 	}
@@ -243,7 +243,7 @@ func (s *screenRelayManager) transcode(ctx context.Context, room *lksdk.Room, in
 		"-an", "-filter_threads", "1", "-vf", filter, "-pix_fmt", "yuv420p", "-c:v", "libvpx",
 		"-threads", "1", "-deadline", "realtime", "-cpu-used", "8", "-lag-in-frames", "0",
 		"-b:v", "70k", "-minrate", "70k", "-maxrate", "70k", "-bufsize", "70k", "-max-intra-rate", "160",
-		"-g", "12", "-flush_packets", "1", "-f", "ivf", "pipe:1")
+		"-g", "3", "-flush_packets", "1", "-f", "ivf", "pipe:1")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err

@@ -61,5 +61,14 @@ func (h *Hub) shareAudience(p *peer, body M) M {
 		}
 		sort.Strings(viewers)
 	}
-	return M{"shareId": own, "viewers": viewers}
+	pointers := []string{}
+	if channel != "" && (len(valid) > 0 || own != "") {
+		for _, share := range db.All("SELECT l.id,v.socket_id,v.epoch FROM share_leases l JOIN voice_members v ON v.user_id=l.user_id AND v.channel_id=l.channel_id WHERE l.channel_id=? AND l.expires_at>=?", channel, now) {
+			id := Str(share, "id")
+			if (valid[id] || id == own) && h.pointerEnabled(share, id) {
+				pointers = append(pointers, id)
+			}
+		}
+	}
+	return M{"shareId": own, "viewers": viewers, "pointers": pointers}
 }

@@ -193,16 +193,16 @@ test('one screen upload gives a weak viewer a smaller stream while preserving mi
     expect(original.encodings[0].codec).toMatch(vp8Only ? /^video\/VP8$/i : /^video\/VP[89]$/i);
     capped = true;
     console.log('Both viewers are playing the original screen; applying the weak-link profile');
-    await expect.poll(async () => (await stats(weak)).displayed, { timeout: 45000 }).toBe(240);
+    await expect.poll(async () => (await stats(weak)).displayed, { timeout: 45000 }).toBe(480);
     const start = await stats(weak), strongStart = await stats(strong);
     const startTime = performance.now();
     const receivedFrames = async () => {
-      const received = (await stats(weak)).video.find(row => row.height === 240);
+      const received = (await stats(weak)).video.find(row => row.height === 480);
       const before = received && start.video.find(row => row.id === received.id);
       return received && before ? received.frames - before.frames : 0;
     };
     try {
-      await expect.poll(receivedFrames, { timeout: 14000 }).toBeGreaterThanOrEqual(20);
+      await expect.poll(receivedFrames, { timeout: 14000 }).toBeGreaterThanOrEqual(5);
     } catch (error) {
       console.log('Capped-link diagnostics:', JSON.stringify({ dropped, forwarded, start, weak: await stats(weak), strong: await stats(strong) }));
       throw error;
@@ -210,17 +210,17 @@ test('one screen upload gives a weak viewer a smaller stream while preserving mi
     const end = await stats(weak), strongEnd = await stats(strong);
     const seconds = (performance.now() - startTime) / 1000;
     const frameDelta = (height: number, initial: typeof start, final: typeof end) => final.video.filter(row => row.height === height).reduce((sum, row) => sum + row.frames - (initial.video.find(before => before.id === row.id)?.frames ?? 0), 0);
-    const fallbackFps = frameDelta(240, start, end) / seconds;
+    const fallbackFps = frameDelta(480, start, end) / seconds;
     const strongFps = frameDelta(strongEnd.displayed, strongStart, strongEnd) / seconds;
     const receivedAudio = end.audioSamples - start.audioSamples;
     const concealment = (end.concealed - start.concealed) / receivedAudio;
     const evidence = { bitrate, addedDownlinkDelayMs: 55, dropped, forwarded, originalEncodings: original.encodings, strongHeight: strongEnd.displayed, strongFps, weakHeight: end.displayed, fallbackFps, receivedAudio, concealment };
     expect(dropped).toBeGreaterThan(0);
     expect(forwarded).toBeGreaterThan(0);
-    expect(end.displayed).toBe(240);
+    expect(end.displayed).toBe(480);
     expect(strongEnd.displayed).toBeGreaterThanOrEqual(600);
-    expect(fallbackFps).toBeGreaterThanOrEqual(3);
-    expect(fallbackFps).toBeLessThanOrEqual(8);
+    expect(fallbackFps).toBeGreaterThanOrEqual(0.6);
+    expect(fallbackFps).toBeLessThanOrEqual(2);
     expect(strongFps).toBeGreaterThan(fallbackFps);
     expect(receivedAudio).toBeGreaterThan(seconds * 40000);
     expect(concealment).toBeLessThan(0.05);

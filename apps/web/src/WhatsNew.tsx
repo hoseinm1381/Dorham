@@ -8,6 +8,8 @@ const strongerMicrophone = 'Strong noise removal filters more game and backgroun
 const quickerTalk = 'Push to talk responds as soon as you press the key and gives you half a second to finish after you let go.';
 const louderCues = 'Notification sounds are louder. Change the volume in Notifications.';
 const downloadLocation = 'Choose where to save chat attachments in Storage & Downloads.';
+const speechPriority = 'Spoken messages get priority over video and downloads when your connection is slow.';
+const stickySpeech = 'The TTS checkbox stays checked after you send a message.';
 const connectionChanges = ['Recent chats open from this device on a weak connection.', 'Messages you send offline go through when you reconnect.', 'Pause and resume large file transfers.', 'Manage saved messages and media in Storage & Downloads.', 'The simpler music player puts links, search, and the queue within easy reach.'];
 const memberVisibility = { version: '1.4.4', notes: ['Space owners can hide people from the member list while keeping their access to voice and chat.'] };
 const memberMenu = { version: '1.4.5', notes: ['Space owners can find Hide and Show in the member menu. Right-click a name or press and hold on a touchscreen.'] };
@@ -22,8 +24,21 @@ const clearerSettings = { version: '1.5.1', notes: [
   'Preview five refreshed themes in Appearance.',
   'Find Voice input & hotkeys at the top of Audio settings.',
 ] };
+const usabilityRelease = { version: '1.6.0', notes: ['Keep watching a screen share in the mini player while you browse Dorham.', 'Move a voice call to the device you are using.', 'Allow live pointers so viewers can show where they are pointing.'] };
+const voiceDuration = { version: '1.6.5', notes: ['See how long an active voice channel has been going. The timer clears when everyone leaves.'] };
+const easierAttachments = { version: '1.6.3', notes: ['Drop files anywhere in a chat on web or Windows, then review them before sending.', 'Cancel file uploads while they’re in progress.'] };
+const compactSharing = { version: '1.6.2', notes: ['Screen share controls fit in a compact toolbar, leaving more room for the stream.', 'Choose screen share presets in a shorter setup dialog.'] };
+const sharperSharing = { version: '1.6.1', notes: ['On weak connections, Dorham sends fewer frames to keep text readable.', 'Everyone can choose 1080p at 30 FPS for screen sharing.'] };
 const changes: Record<Platform, { version: string; notes: string[] }[]> = {
   Web: [
+    { version: '1.6.6', notes: ['Tap a shared screen on your phone to show or hide player controls.'] },
+    voiceDuration,
+    easierAttachments,
+    compactSharing,
+    sharperSharing,
+    usabilityRelease,
+    { version: '1.5.10', notes: [speechPriority] },
+    { version: '1.5.8', notes: ['The screen picker opens sooner, even when your connection is slow.'] },
     { version: '1.5.7', notes: ['On a weak connection, screen shares can switch to smaller video while keeping voice clear.', 'Find old messages with search, reply links, and pins.', 'Drafts stay put when you edit or cancel a reply. Chats catch up more reliably after a weak connection.', 'Invitations are easier to accept on a phone.'] },
     { version: '1.5.4', notes: [reliableConnections, strongerMicrophone, quickerTalk, louderCues, 'Choose where to save chat attachments in supported browsers.'] },
     clearerSettings,
@@ -39,6 +54,14 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to music together in voice and set your own listening volume.'] },
   ],
   Android: [
+    { version: '1.6.6', notes: ['Tap a shared screen on your phone to show or hide player controls.'] },
+    voiceDuration,
+    easierAttachments,
+    compactSharing,
+    sharperSharing,
+    usabilityRelease,
+    { version: '1.5.11', notes: ['Watch screen shares with chat below in portrait or beside the stream in landscape. Rotate your phone without closing the stream.'] },
+    { version: '1.5.10', notes: [stickySpeech, speechPriority] },
     { version: '1.5.7', notes: ['On a weak connection, screen shares can switch to smaller video while keeping voice clear.', 'Save files while you move between chats, and open them from Downloads when they finish.', 'Share a photo from your phone directly to Dorham.', 'Test notifications from Settings and see when background notifications need attention.', 'Find old messages with search, reply links, and pins.'] },
     { version: '1.5.6', notes: ['Save chat photos and videos directly to your gallery or keep them as files.', 'Open photos and videos full screen and pinch or double-tap to zoom.'] },
     { version: '1.5.5', notes: ['Tap + in chat to share photos and videos from Gallery or browse your files. You can pick up to four attachments at once.'] },
@@ -56,6 +79,16 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to Dorham Music with friends in a voice channel.'] },
   ],
   Windows: [
+    { version: '1.6.6', notes: ['Choose a voice overlay layout, shape, and size in Game Overlay settings. Preview your changes before applying them.'] },
+    voiceDuration,
+    { version: '1.6.4', notes: ['Dorham reopens with your last window size, position, and maximized state.'] },
+    easierAttachments,
+    compactSharing,
+    sharperSharing,
+    usabilityRelease,
+    { version: '1.5.10', notes: [speechPriority] },
+    { version: '1.5.9', notes: [stickySpeech] },
+    { version: '1.5.8', notes: ['The screen picker opens sooner, even when your connection is slow.'] },
     { version: '1.5.7', notes: ['On a weak connection, screen shares can switch to smaller video while keeping voice clear.', 'Choose which display shows your voice overlay.', 'See exactly what sound is shared and stop sharing sound while keeping the video on.', 'Screen sharing can recover after a connection drop when the capture is still available.', 'Find old messages with search, reply links, and pins.'] },
     { version: '1.5.4', notes: [reliableConnections, strongerMicrophone, quickerTalk, louderCues, downloadLocation, 'Keep the game overlay compact by showing only people who are speaking.'] },
     { version: '1.5.3', notes: ["Windows screen sharing uses less memory bandwidth and follows quality changes during a share. You can select a minimized window if its application keeps drawing."] },

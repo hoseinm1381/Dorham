@@ -31,6 +31,12 @@ public class MainActivity extends BridgeActivity {
     }
     @Override protected void onNewIntent(android.content.Intent intent) { super.onNewIntent(intent); setIntent(intent); captureLink(intent); captureShare(intent); }
     @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if (focused && getBridge() != null) getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new Event('dorham-app-state'))", null); }
-    @Override public void onPause() { DorhamNotificationService.Companion.setAppVisible(false); if (DorhamMediaPlugin.Companion.getActive() != null) DorhamMediaPlugin.Companion.getActive().visibility(false); super.onPause(); }
+    @Override public void onPause() { DorhamNotificationService.Companion.setAppVisible(false); if (!isInPictureInPictureMode() && DorhamMediaPlugin.Companion.getActive() != null) DorhamMediaPlugin.Companion.getActive().visibility(false); super.onPause(); }
+    @Override public void onPictureInPictureModeChanged(boolean inMiniPlayer, android.content.res.Configuration configuration) {
+        super.onPictureInPictureModeChanged(inMiniPlayer, configuration);
+        DorhamMediaPlugin media = DorhamMediaPlugin.Companion.getActive();
+        if (media != null) media.streamMiniChanged(inMiniPlayer);
+        if (getBridge() != null) getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new Event('dorham-app-state'))", null);
+    }
     @Override public void onResume() { super.onResume(); DorhamNotificationService.Companion.setAppVisible(true); DorhamNotificationService.Companion.resume(this); if (DorhamMediaPlugin.Companion.getActive() != null) DorhamMediaPlugin.Companion.getActive().visibility(true); if (getBridge() != null) getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new Event('dorham-app-state'))", null); }
 }

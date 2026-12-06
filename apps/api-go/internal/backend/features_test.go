@@ -20,7 +20,7 @@ func TestFeatureCatalogAndVoicePolicies(t *testing.T) {
 	a, server := integrationApp(t)
 	admin, _, adminToken, _ := integrationSession(a, true)
 	user, _, token, _ := integrationSession(a, true)
-	_, _, other, _ := integrationSession(a, true)
+	otherUser, _, other, _ := integrationSession(a, true)
 	a.DB.Run("UPDATE users SET instance_admin=1 WHERE id=?", admin)
 	call := func(token, method, path string, body M, want int) M {
 		t.Helper()
@@ -35,17 +35,13 @@ func TestFeatureCatalogAndVoicePolicies(t *testing.T) {
 		call(adminToken, "PUT", "/admin/features/users/"+user, M{"feature": feature, "enabled": enabled, "requestId": ID()}, 200)
 	}
 	config := func(token string) M { return call(token, "GET", "/features?platform=web&version=1.2.0", nil, 200) }
-	if Str(config(token), "screen") != "hidden" {
-		t.Fatal("1080p visible by default")
+	if features := config(token); Str(features, "screen") != "selected" || Obj(features["grants"])["screen1080"] == nil {
+		t.Fatal("1080p unavailable to an ordinary member")
 	}
 	call(token, "GET", "/admin/features", nil, 403)
 	call(adminToken, "PUT", "/admin/features/users/"+user, M{"rank": "ultra"}, 200)
 	if Str(Obj(call(token, "GET", "/auth/me", nil, 200)["user"]), "rankBadge") != "ultra" {
 		t.Fatal("rank not visible")
-	}
-	grant("screen1080", true)
-	if Str(config(token), "screen") != "hidden" {
-		t.Fatal("grant bypassed global hidden policy")
 	}
 
 	space := Str(a.Service.CreateServer(user, ID(), "Feature test"), "id")
@@ -64,11 +60,7 @@ func TestFeatureCatalogAndVoicePolicies(t *testing.T) {
 		return Obj(result["data"])
 	}
 	action("voice:join", M{"channelId": channel, "eligible": true}, true)
-	action("share:start", M{"protocolVersion": 2, "height": 1080, "includeAudio": false}, false)
-	call(adminToken, "PUT", "/admin/features/settings/screen", M{"visibility": "selected", "bitrate": 1400000}, 200)
-	if Str(config(token), "screen") != "selected" || Str(config(other), "screen") != "hidden" {
-		t.Fatal("selected policy leaked")
-	}
+	call(adminToken, "PUT", "/admin/features/settings/screen", M{"visibility": "hidden", "bitrate": 1400000}, 200)
 	lease := Obj(action("share:start", M{"protocolVersion": 2, "height": 1080, "includeAudio": false}, true)["lease"])
 	if N(lease["maxHeight"]) != 1080 || N(lease["maxBitrate"]) != 1400000 || N(lease["maxFrameRate"]) != 30 {
 		t.Fatalf("incorrect HD lease: %v", lease)
@@ -76,6 +68,21 @@ func TestFeatureCatalogAndVoicePolicies(t *testing.T) {
 	lease = Obj(action("share:update", M{"leaseId": lease["id"], "expectedRevision": lease["policyRevision"], "frameRate": 30}, true)["lease"])
 	if N(lease["requestedFrameRate"]) != 30 || N(lease["maxHeight"]) != 1080 {
 		t.Fatalf("1080p share failed to apply 30 FPS: %v", lease)
+	}
+	otherSpace := Str(a.Service.CreateServer(otherUser, ID(), "Second 1080p share"), "id")
+	otherChannel := Str(a.DB.One("SELECT id FROM channels WHERE server_id=? AND kind='voice'", otherSpace), "id")
+	otherSocket, ok := integrationSocket(t, server.URL, "capacitor://localhost", "", M{"token": other})
+	if !ok {
+		t.Fatal("second publisher socket refused")
+	}
+	defer otherSocket.Close()
+	if result := voiceSocketAction(t, otherSocket, "voice:join", M{"channelId": otherChannel, "eligible": true}); !B(result["ok"]) {
+		t.Fatalf("second publisher could not join: %v", result)
+	}
+	secondResult := voiceSocketAction(t, otherSocket, "share:start", M{"protocolVersion": 2, "height": 1080, "includeAudio": false})
+	secondLease := Obj(Obj(secondResult["data"])["lease"])
+	if !B(secondResult["ok"]) || N(secondLease["maxHeight"]) != 1080 || N(secondLease["maxFrameRate"]) != 30 {
+		t.Fatalf("concurrent 1080p sharing was unavailable: %v", secondResult)
 	}
 	viewer, _, viewerToken, _ := integrationSession(a, true)
 	a.DB.Run("INSERT INTO members(server_id,user_id,role,joined_at) VALUES(?,?,'member',?)", space, viewer, Now())
@@ -96,13 +103,15 @@ func TestFeatureCatalogAndVoicePolicies(t *testing.T) {
 	}
 	_ = watchSocket.Close()
 	grant("screen1080", false)
-	if row := a.DB.One("SELECT quality_height FROM share_leases WHERE user_id=?", user); N(row["quality_height"]) != 720 {
-		t.Fatal("revocation did not downgrade active share")
+	if row := a.DB.One("SELECT quality_height FROM share_leases WHERE user_id=?", user); N(row["quality_height"]) != 1080 {
+		t.Fatal("revoking a legacy grant interrupted a public 1080p share")
 	}
-	call(adminToken, "PUT", "/admin/features/settings/screen", M{"visibility": "locked", "bitrate": 1400000}, 200)
-	locked := config(token)
-	if Str(locked, "screen") != "locked" || Obj(locked["grants"])["screen1080"] != nil {
-		t.Fatal("locked policy granted access")
+	call(adminToken, "PUT", "/admin/features/settings/screen", M{"visibility": "locked", "bitrate": 1300000}, 200)
+	if row := a.DB.One("SELECT quality_bitrate FROM share_leases WHERE user_id=?", user); N(row["quality_bitrate"]) != 1300000 {
+		t.Fatal("new bitrate cap did not reach the active 1080p share")
+	}
+	if features := config(other); Str(features, "screen") != "selected" || Obj(features["grants"])["screen1080"] == nil {
+		t.Fatal("legacy visibility setting restricted 1080p")
 	}
 
 	upload := func(kind, access, slot string, data []byte) string {

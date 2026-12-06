@@ -102,7 +102,7 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
 }
 
 export function QueuedMessages({ rows, sending, cancel, retry }: { rows: OutgoingMessage[]; sending?: string; cancel: (id: string) => void; retry: (id: string) => void }) {
-  return rows.length > 0 && <div aria-label={t('Outgoing messages')} className="composer-wrap">{rows.map(row => <div className="pending-send" key={row.requestId}>
+  return rows.length > 0 && <div aria-label={t('Outgoing messages')} className="composer-wrap queued-messages">{rows.map(row => <div className="pending-send" key={row.requestId}>
     <span role="status">{t(row.state ? 'Message delivery failed' : row.requestId === sending ? 'Sending…' : 'Queued')}{row.content && <> · <bdi>{row.content}</bdi></>}</span>
     {row.error && <small>{t(row.error)}</small>}
     {row.state === 'failed' && Date.now() - row.createdAt < day && <button type="button" onClick={() => retry(row.requestId)}>{t('Retry message')}</button>}

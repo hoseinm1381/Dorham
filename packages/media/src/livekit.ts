@@ -1,5 +1,5 @@
 import { microphoneUnavailable, listenOnlyNotice } from './microphone-access';
-import { captureScreen, captureDetails, sharedSoundSupported, stopScreenAudio, stopScreenCapture, updateCaptureQuality } from './screen-capture';
+import { applyShareCaptureLimit, captureScreen, captureDetails, sharedSoundSupported, stopScreenAudio, stopScreenCapture, updateCaptureQuality } from './screen-capture';
 import type { NoiseRemoval } from './strong-denoiser';
 import { clampScreenBandwidth, screenSettings, shareHeight, type ScreenQuality } from './screen-quality';
 import { Room, RoomEvent, ConnectionQuality, DisconnectReason, ParticipantEvent, Track, VideoQuality, supportsVP9, type LocalAudioTrack, type RemoteTrack, type RemoteParticipant, type RemoteTrackPublication } from 'livekit-client';
@@ -11,7 +11,7 @@ import { VoiceRecovery } from './voice-recovery';
 import type { MediaOptions, MediaTransport } from './index';
 import { defaultAudioProcessing, browserAudioProcessing, processingMismatch, type AudioProcessing } from './audio-processing';
 import { VoicePriority, availableScreenBitrate, bufferMusic, outgoingScreenShare, receivingScreenFps, screenEncodingTarget, type ScreenPlayback } from './voice-priority';
-import { reportMediaPressure } from './network-pressure';
+import { reportMediaPressure, speechTransferWaiting } from './network-pressure';
 
 const screenRelayPrefix = 'dorham-screen:';
 
@@ -85,7 +85,7 @@ export class LiveKitTransport implements MediaTransport {
     }
     if (!current()) return;
     this.onRoom(room);
-    if (this.lease && !this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare)) {
+    if (this.lease && !this.sharePermissionWait && !this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare)) {
       const capture = this.screenCapture, lease = this.lease;
       const canPublish = () => current() && this.lease?.id === lease.id;
       if (capture?.getVideoTracks()[0]?.readyState === 'live' && canPublish()) {
@@ -180,12 +180,12 @@ export class LiveKitTransport implements MediaTransport {
       if (reason === DisconnectReason.PARTICIPANT_REMOVED || reason === DisconnectReason.DUPLICATE_IDENTITY || !this.recovery.request()) this.endRecovery();
     });
   }
-  async join(channelId: string) {
+  async join(channelId: string, transferEpoch?: string) {
     if (this.leaving) await this.leaving;
     if (this.channelId) await this.leave(); this.channelId = channelId; this.captureProcessing = { ...this.audioProcessing }; this.joining = true; this.listenOnly = false; this.options.emit('listenOnly', false);
     const generation = ++this.generation, current = () => { if (generation !== this.generation) throw new Error('Voice connection was cancelled.'); };
     try {
-      const result = await ack(this.options.socket, 'voice:join', { channelId, eligible: navigator.onLine, recoverable: true }); current(); this.room = result.room; this.epoch = result.epoch;
+      const result = await ack(this.options.socket, 'voice:join', { channelId, ...(transferEpoch ? { transferEpoch } : {}), eligible: navigator.onLine, recoverable: true }); current(); this.room = result.room; this.epoch = result.epoch;
       // Renew membership during slow ICE/signaling, before connect() completes.
       this.heartbeat = setInterval(() => this.pulse(generation), 5000);
       const credentials = await ack(this.options.socket, 'voice:sfu', { channelId }); current(); await this.media.connect(credentials.url, credentials.token, { autoSubscribe: false }); current(); this.updateSubscriptions();
@@ -195,7 +195,7 @@ export class LiveKitTransport implements MediaTransport {
       if (!this.options.socket.connected) this.recovery.request();
     } catch (e) { if (generation === this.generation) await this.leave(); throw e; } finally { if (generation === this.generation) this.joining = false; }
   }
-  private microphoneEnabled() { const self = this.room?.members.find(m => m.user.id === this.options.userId); return !this.listenOnly && !this.muted && !this.deafened && !self?.serverMuted && !self?.serverDeafened; }
+  private microphoneEnabled() { const self = this.room?.members.find(m => m.user.id === this.options.userId); return !this.listenOnly && !this.muted && !self?.serverMuted && !self?.serverDeafened; }
   private async createMicrophone() {
     const generation = this.generation;
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Microphone unavailable', 'NotFoundError');
@@ -346,6 +346,7 @@ export class LiveKitTransport implements MediaTransport {
         videoCodec: typeof RTCRtpSender !== 'undefined' && supportsVP9() ? 'vp9' : 'vp8',
         simulcast: false,
         backupCodec: false,
+        degradationPreference: 'maintain-resolution',
         screenShareEncoding: { maxBitrate: settings.bitrate, maxFramerate: settings.fps, priority: 'low' },
       });
       check();
@@ -368,35 +369,76 @@ export class LiveKitTransport implements MediaTransport {
     }
   }
   async startShare(quality: ScreenQuality = '720p15', options: { includeAudio?: boolean; bandwidth?:number } = {}) {
-    const includeAudio = Boolean(options.includeAudio && this.getCapabilities().sharedAudio);
-    const result = await ack(this.options.socket, 'share:start', { requestId: crypto.randomUUID(), protocolVersion: 2, includeAudio, ...shareHeight(quality) }); this.lease = result.lease;
-    const wait = new AbortController(); this.sharePermissionWait = wait;
+    if (!this.channelId) throw new Error('Join a voice channel first.');
+    if (this.lease || this.sharePermissionWait) return;
+    const wantAudio = Boolean(options.includeAudio && this.getCapabilities().sharedAudio);
+    const requested = screenSettings(quality, this.options.screenPolicy, { maxHeight: 1080, includeAudio: wantAudio }, options.bandwidth);
+    const generation = this.generation, wait = new AbortController();
+    this.sharePermissionWait = wait;
+    let stream: MediaStream | undefined;
+    const releaseCapture = () => { if (stream !== this.screenCapture) stopScreenCapture(stream); };
+    const current = () => {
+      if (wait.signal.aborted || generation !== this.generation) throw new Error('Screen sharing was cancelled.');
+    };
     try {
-    if(quality.endsWith('30')&&(this.lease!.maxFrameRate||15)>=30){const updated=await ack(this.options.socket,'share:update',{requestId:crypto.randomUUID(),leaseId:this.lease!.id,expectedRevision:this.lease!.policyRevision,frameRate:30});this.lease=updated.lease;}
-    this.screenBandwidth=options.bandwidth===undefined?undefined:clampScreenBandwidth(options.bandwidth);
-    const settings = screenSettings(quality, this.options.screenPolicy, this.lease!, options.bandwidth);
-      // The control-plane acknowledgement and SFU signaling are separate
-      // connections. A committed lease does not mean the SDK has its grant yet.
-      const participant = this.media.localParticipant;
-      await waitForCondition(() => { const p = participant.permissions; return Boolean(p?.canPublish && (!p.canPublishSources.length || (p.canPublishSources.includes(Track.sourceToProto(Track.Source.ScreenShare)) && (!includeAudio || p.canPublishSources.includes(Track.sourceToProto(Track.Source.ScreenShareAudio)))))); }, check => { participant.on(ParticipantEvent.ParticipantPermissionsChanged, check); return () => participant.off(ParticipantEvent.ParticipantPermissionsChanged, check); }, wait.signal);
-      const generation = this.generation;
-      const current = () => { if (wait.signal.aborted || generation !== this.generation) throw new Error('Screen sharing was cancelled.'); };
-      current(); const stream = await captureScreen(settings, includeAudio);
-      if (wait.signal.aborted || generation !== this.generation) { stopScreenCapture(stream); current(); }
-      this.screenCapture = stream; this.screenCaptureDetails = captureDetails(stream);
+      // Choose a source on the user gesture. The server still authorizes publication.
+      stream = await captureScreen(requested, wantAudio);
+      current();
+      wait.signal.addEventListener('abort', releaseCapture, { once: true });
       const video = stream.getVideoTracks()[0];
       if (!video) throw new Error('No screen video was captured.');
-      video.addEventListener?.('ended', () => { void this.stopShare(); }, { once: true });
+      video.addEventListener?.('ended', () => {
+        if (this.screenCapture === stream) void this.stopShare();
+        else wait.abort();
+      }, { once: true });
+      const includeAudio = wantAudio && stream.getAudioTracks().length > 0;
+      const result = await ack(this.options.socket, 'share:start', { protocolVersion: 2, includeAudio, ...shareHeight(quality) });
+      if (wait.signal.aborted && generation === this.generation && this.options.socket.connected) {
+        await ack(this.options.socket, 'share:stop', {}).catch(() => {});
+      }
+      current();
+      this.lease = result.lease;
+      if (quality.endsWith('30') && (this.lease!.maxFrameRate ?? 15) >= 30) {
+        const updated = await ack(this.options.socket, 'share:update', { leaseId: this.lease!.id, expectedRevision: this.lease!.policyRevision, frameRate: 30 });
+        current();
+        this.lease = updated.lease;
+      }
+      this.screenBandwidth = options.bandwidth === undefined ? undefined : clampScreenBandwidth(options.bandwidth);
+      const participant = this.media.localParticipant;
+      // The socket lease and the SFU grant are delivered independently.
+      await waitForCondition(() => {
+        const permissions = participant.permissions;
+        const sources = permissions?.canPublishSources ?? [];
+        return Boolean(permissions?.canPublish && (!sources.length || (
+          sources.includes(Track.sourceToProto(Track.Source.ScreenShare)) &&
+          (!includeAudio || sources.includes(Track.sourceToProto(Track.Source.ScreenShareAudio)))
+        )));
+      }, check => {
+        participant.on(ParticipantEvent.ParticipantPermissionsChanged, check);
+        return () => participant.off(ParticipantEvent.ParticipantPermissionsChanged, check);
+      }, wait.signal);
+      current();
+      const settings = screenSettings(quality, this.options.screenPolicy, this.lease!, options.bandwidth);
+      await applyShareCaptureLimit(stream, requested, settings);
+      current();
+      this.screenCapture = stream;
+      this.screenCaptureDetails = captureDetails(stream);
       await this.publishScreenCapture(stream, settings, includeAudio, current);
-      if (includeAudio && !participant.getTrackPublication(Track.Source.ScreenShareAudio)) {
-        const applied = await ack(this.options.socket, 'share:update', { requestId: crypto.randomUUID(), leaseId: this.lease!.id, expectedRevision: this.lease!.policyRevision, includeAudio: false }); this.lease = applied.lease;
+      this.emitLocalScreen();
+      if (wantAudio && !includeAudio) {
         if (globalThis.window?.desktop) this.options.emit('notice', 'No sound was selected. Video sharing is active; restart sharing to change the sound source.');
         else this.options.emit('browserShareWithoutAudio', undefined);
       }
-      this.emitLocalScreen();
       this.resetOutgoingScreen();
       this.updateVoicePriority(false);
-    } catch (e) { await this.stopShare(); throw e; } finally { if (this.sharePermissionWait === wait) this.sharePermissionWait = null; }
+    } catch (error) {
+      releaseCapture();
+      if (generation === this.generation && this.lease) await this.stopShare().catch(() => {});
+      throw error;
+    } finally {
+      wait.signal.removeEventListener('abort', releaseCapture);
+      if (this.sharePermissionWait === wait) this.sharePermissionWait = null;
+    }
   }
   async setShareQuality(quality: ScreenQuality, bandwidth?:number) {
     if (!this.lease) return;
@@ -412,7 +454,6 @@ export class LiveKitTransport implements MediaTransport {
     const settings = screenSettings(quality, this.options.screenPolicy, this.lease!, bandwidth??this.screenBandwidth), track = this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
     if (!track) return;
     await updateCaptureQuality(this.screenCapture, settings);
-    await track.mediaStreamTrack.applyConstraints({ width: { ideal: settings.width, max: settings.width }, height: { ideal: settings.height, max: settings.height }, frameRate: { ideal: settings.fps, max: settings.fps } });
     if (track.sender) {
       const params = track.sender.getParameters(), encodings = params.encodings || [];
       for (const encoding of encodings) {
@@ -430,7 +471,7 @@ export class LiveKitTransport implements MediaTransport {
     this.appliedScreenTarget = undefined;
     }catch(e){await this.stopShare();throw e;}
   }
-  async stopShare() { this.sharePermissionWait?.abort(); stopScreenCapture(this.screenCapture); this.screenCapture = null; this.sharePermissionWait = null; const lease = this.lease; this.lease = null; this.options.emit('localScreen', null); await this.media.localParticipant.setScreenShareEnabled(false); if (lease) await ack(this.options.socket, 'share:stop', { requestId: crypto.randomUUID() }).catch(() => {}); }
+  async stopShare() { this.sharePermissionWait?.abort(); stopScreenCapture(this.screenCapture); this.screenCapture = null; const lease = this.lease; this.lease = null; this.options.emit('localScreen', null); await this.media.localParticipant.setScreenShareEnabled(false); if (lease) await ack(this.options.socket, 'share:stop', { requestId: crypto.randomUUID() }).catch(() => {}); }
   async stopShareAudio() {
     const lease = this.lease, capture = this.screenCapture;
     if (!capture || !lease) return;
@@ -450,7 +491,7 @@ export class LiveKitTransport implements MediaTransport {
   }
   private updateSubscriptions() {
     const relayShares = new Set<string>();
-    if (this.voicePriority.level === 'reduced' || Date.now() < this.lowBandwidthUntil) {
+    if (Date.now() < this.lowBandwidthUntil) {
       for (const participant of this.media.remoteParticipants.values()) {
         if ([...participant.videoTrackPublications.values()].some(publication => publication.source === Track.Source.Camera && !publication.isMuted)) {
           const share = this.videoShare(participant.identity, Track.Source.Camera);
@@ -483,8 +524,7 @@ export class LiveKitTransport implements MediaTransport {
     if (!publication.isDesired) return;
     const level = this.voicePriority.level;
     if (publication.source === Track.Source.ScreenShare || publication.source === Track.Source.Camera) {
-      // Let LiveKit adapt resolution to available layers and the viewer's
-      // bandwidth. The FPS preference is independent of spatial selection.
+      // Keep the full spatial layer and request fewer frames under pressure.
       publication.setVideoQuality(VideoQuality.HIGH);
       publication.setVideoFPS(this.receiveFps);
       // Explicitly watched screens should keep receiving video even while
@@ -498,15 +538,16 @@ export class LiveKitTransport implements MediaTransport {
     const quality = this.media.localParticipant.connectionQuality;
     const saver = this.options.dataSaver?.() === true;
     const uplinkPoor = quality === ConnectionQuality.Lost || quality === ConnectionQuality.Poor;
+    const prioritizeSpeech = speechTransferWaiting();
     reportMediaPressure('voice', Boolean(this.channelId && (uplinkPoor || this.speechLoss >= .035)));
     void this.limitOutgoingScreen(uplinkPoor || saver, sampled);
     const receiveLoss = Math.max(this.speechLoss, this.screenLoss);
-    const pressure: ScreenPlayback = uplinkPoor || receiveLoss >= .035 || saver || this.screenStalled ? 'reduced' : 'full';
-    if (pressure === 'reduced') this.lowBandwidthUntil = Date.now() + 30000;
+    const pressure: ScreenPlayback = uplinkPoor || receiveLoss >= .035 || saver || prioritizeSpeech || this.screenStalled ? 'reduced' : 'full';
+    if (this.screenStalled || this.screenLoss >= .18) this.lowBandwidthUntil = Date.now() + 30000;
     const previous = this.voicePriority.level;
     const next = this.voicePriority.observe(pressure, sampled);
     const fps = next === 'full' ? 0 : receivingScreenFps(receiveLoss,
-      quality === ConnectionQuality.Lost ? .25 : uplinkPoor || saver ? .55 : 1);
+      quality === ConnectionQuality.Lost ? .25 : uplinkPoor || saver || prioritizeSpeech ? .55 : 1);
     if (next === previous && fps === this.receiveFps && !sampled) return;
     this.receiveFps = fps;
     this.updateSubscriptions();
@@ -519,10 +560,7 @@ export class LiveKitTransport implements MediaTransport {
     const target = outgoingScreenShare(full.maxBitrate, this.availableScreenBits, poor);
     if (target < this.outgoingRatio) this.outgoingRatio = target;
     else if (sampled) this.outgoingRatio = Math.min(target, this.outgoingRatio + .1);
-    const dimensions = publication.videoTrack?.mediaStreamTrack.getSettings?.();
-    const shortEdge = Math.min(dimensions?.width || Infinity, dimensions?.height || Infinity);
-    const encodingTarget = screenEncodingTarget(this.outgoingRatio, full.maxBitrate, full.maxFramerate ?? 30,
-      Number.isFinite(shortEdge) ? shortEdge : 720);
+    const encodingTarget = screenEncodingTarget(this.outgoingRatio, full.maxBitrate, full.maxFramerate ?? 30);
     const signature = JSON.stringify(encodingTarget);
     if (this.appliedScreenTarget === signature) return;
     this.outboundScreenBusy = true;
@@ -531,7 +569,7 @@ export class LiveKitTransport implements MediaTransport {
       for (const encoding of parameters.encodings) {
         encoding.maxFramerate = encodingTarget.fps;
         encoding.maxBitrate = encodingTarget.bitrate;
-        encoding.scaleResolutionDownBy = Number.isFinite(shortEdge) ? encodingTarget.scale : 1;
+        encoding.scaleResolutionDownBy = 1;
       }
       if (parameters.encodings.length) {
         await sender.setParameters(parameters);
@@ -585,7 +623,6 @@ export class LiveKitTransport implements MediaTransport {
         const prior = this.screenPackets.get(key);
         if (!prior) continue;
         this.streamFreezes += Math.max(0, current.freezes - prior.freezes);
-        if (current.freezes > prior.freezes) this.screenStalled = true;
         const received = current.received - prior.received, lost = current.lost - prior.lost;
         if (received >= 0 && lost > 0) this.screenLoss = Math.max(this.screenLoss, lost / (received + lost));
       }

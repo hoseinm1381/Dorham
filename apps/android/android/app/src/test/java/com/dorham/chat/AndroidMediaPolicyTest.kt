@@ -27,9 +27,12 @@ class AndroidMediaPolicyTest {
         for (index in 0 until bytes.capacity()) assertEquals(0, bytes.get(index).toInt())
     }
     @Test fun capturePreservesPocoAspectAndEvenBoundedDimensions() {
-        assertEquals(576 to 1280, AndroidMediaPolicy.captureSize(1280,1080,2400))
-        assertEquals(1280 to 576, AndroidMediaPolicy.captureSize(1280,2400,1080))
-        assertEquals(720 to 1280, AndroidMediaPolicy.captureSize(1280,1080,1920))
-        assertEquals(854 to 384, AndroidMediaPolicy.captureSize(854,2400,1080))
+        assertEquals(720 to 1280, AndroidMediaPolicy.captureSize(1280,720,1080,2400))
+        assertEquals(1280 to 720, AndroidMediaPolicy.captureSize(1280,720,2400,1080))
+        assertEquals(720 to 1280, AndroidMediaPolicy.captureSize(1280,720,1080,1920))
+        assertEquals(854 to 480, AndroidMediaPolicy.captureSize(854,480,2400,1080))
+        assertEquals(1080 to 1920, AndroidMediaPolicy.captureSize(1920,1080,1080,2400))
+        assertEquals(100000 to 5, AndroidMediaPolicy.screenEncoding(600000, 30, 1.0 / 6))
+        assertEquals(32000 to 1, AndroidMediaPolicy.screenEncoding(600000, 30, 0.0))
     }
 }

@@ -14,8 +14,89 @@ export function sharedSoundSupported() { return !desktop() || (desktopSound ?? B
 const cleanups = new WeakMap<MediaStream, () => void>(), selections = new WeakMap<MediaStream, Selection & { surface?: string }>();
 const audioCleanups = new WeakMap<MediaStream, () => void>();
 const qualityUpdates = new WeakMap<MediaStream, NonNullable<NativeVideo['setQuality']>>();
+const captureSources = new WeakMap<MediaStream, MediaStreamTrack>();
 export async function updateCaptureQuality(stream: MediaStream | null, settings: ScreenCaptureSettings) {
-  if (stream) await qualityUpdates.get(stream)?.(settings);
+  if (!stream) return;
+  const native = qualityUpdates.get(stream);
+  if (native) await native(settings);
+  else await (captureSources.get(stream) ?? stream.getVideoTracks()[0])?.applyConstraints({
+    width: { ideal: settings.width, max: settings.width },
+    height: { ideal: settings.height, max: settings.height },
+    frameRate: { ideal: settings.fps, max: settings.fps },
+  });
+}
+export async function applyShareCaptureLimit(stream: MediaStream, requested: ScreenCaptureSettings, granted: ScreenCaptureSettings) {
+  if (requested.width === granted.width && requested.height === granted.height && requested.fps === granted.fps) return;
+  await updateCaptureQuality(stream, granted);
+}
+
+const minimumScreenEdge = 480;
+
+// Narrow windows and ultrawide sources may have a short edge below the
+// publishing floor even before WebRTC encodes them. Preserve their aspect ratio.
+export function screenFrameFloor() {
+  let canvas: OffscreenCanvas | undefined;
+  return (frame: VideoFrame) => {
+    const { displayWidth: width, displayHeight: height } = frame;
+    if (Math.min(width, height) >= minimumScreenEdge) return frame;
+    const [w, h] = width >= height ? [854, minimumScreenEdge] : [minimumScreenEdge, 854];
+    canvas ??= new OffscreenCanvas(w, h);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error('Screen capture could not maintain 480p.');
+    const scale = Math.min(w / width, h / height);
+    const fittedWidth = width * scale, fittedHeight = height * scale;
+    context.fillStyle = '#000';
+    context.fillRect(0, 0, w, h);
+    context.drawImage(frame, (w - fittedWidth) / 2, (h - fittedHeight) / 2, fittedWidth, fittedHeight);
+    return new VideoFrame(canvas, { timestamp: frame.timestamp, duration: frame.duration ?? undefined });
+  };
+}
+
+function protectBrowserCapture(stream: MediaStream, source: MediaStreamTrack) {
+  // Chromium exposes these constructors on the window. Other engines retain
+  // their original capture track and use the sender's resolution preference.
+  const { MediaStreamTrackProcessor: Processor, MediaStreamTrackGenerator: Generator } = globalThis as typeof globalThis & {
+    MediaStreamTrackProcessor?: new (options: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> };
+    MediaStreamTrackGenerator?: new (options: { kind: 'video' }) => MediaStreamTrack & { writable: WritableStream<VideoFrame> };
+  };
+  if (!Processor || !Generator || typeof OffscreenCanvas !== 'function') return;
+  const output = new Generator({ kind: 'video' });
+  const reader = new Processor({ track: source }).readable.getReader();
+  const writer = output.writable.getWriter();
+  const floor = screenFrameFloor();
+  stream.removeTrack(source);
+  stream.addTrack(output);
+  captureSources.set(stream, source);
+  let stopped = false;
+  const close = () => {
+    if (stopped) return;
+    stopped = true;
+    source.stop();
+    void reader.cancel().catch(() => {});
+    void writer.abort().catch(() => {});
+    output.stop();
+  };
+  source.addEventListener('ended', () => { close(); output.dispatchEvent(new Event('ended')); }, { once: true });
+  void (async () => {
+    while (!stopped) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      let frame = value;
+      try {
+        frame = floor(value);
+        await writer.write(frame);
+      } finally {
+        value.close();
+        if (frame !== value) frame.close();
+      }
+    }
+  })().catch(() => {}).finally(() => {
+    if (!stopped) { close(); output.dispatchEvent(new Event('ended')); }
+    reader.releaseLock();
+    writer.releaseLock();
+  });
+  return close;
 }
 export function stopScreenCapture(stream?: MediaStream | null) { if (!stream) return; cleanups.get(stream)?.(); cleanups.delete(stream); stream.getTracks().forEach(track => track.stop()); }
 export function stopScreenAudio(stream: MediaStream) {
@@ -40,11 +121,18 @@ export async function captureScreen(settings: ScreenCaptureSettings, includeAudi
     selfBrowserSurface: 'exclude',
   };
   const native = desktop();
-  const nativeVideo = await native?.captureNativeVideo?.(settings, includeAudio);
+  const nativeVideo = native?.captureNativeVideo ? await native.captureNativeVideo(settings, includeAudio) : undefined;
   const stream = nativeVideo?.stream ?? (compatibilityVideo && !includeAudio && native?.chooseCompatibilitySource
     ? await captureCompatibilityScreen(native.chooseCompatibilitySource, settings)
     : await navigator.mediaDevices.getDisplayMedia(options));
-  if (!nativeVideo && !native?.getCaptureSelection) return stream;
+  const source = stream.getVideoTracks()[0];
+  const stopBrowserCapture = !nativeVideo && source ? protectBrowserCapture(stream, source) : undefined;
+  const video = stream.getVideoTracks()[0];
+  if (video) video.contentHint = 'detail';
+  if (!nativeVideo && !native?.getCaptureSelection) {
+    if (stopBrowserCapture) cleanups.set(stream, stopBrowserCapture);
+    return stream;
+  }
   let context: AudioContext | undefined, node: AudioWorkletNode | undefined, remove: (() => void) | undefined, id: string | undefined, closed = false;
   const stopAudio = () => {
     remove?.(); remove = undefined;
@@ -53,11 +141,10 @@ export async function captureScreen(settings: ScreenCaptureSettings, includeAudi
     node?.port.postMessage('destroy'); node?.port.close(); node?.disconnect(); node = undefined;
     void context?.close().catch(() => {}); context = undefined;
   };
-  const close = () => { if (closed) return; closed = true; stopScreenAudio(stream); nativeVideo?.stop(); };
+  const close = () => { if (closed) return; closed = true; stopScreenAudio(stream); nativeVideo?.stop(); stopBrowserCapture?.(); };
   cleanups.set(stream, close);
   audioCleanups.set(stream, stopAudio);
   if (nativeVideo?.setQuality) qualityUpdates.set(stream, nativeVideo.setQuality);
-  const video = stream.getVideoTracks()[0];
   video?.addEventListener('ended', close, { once: true });
   try {
     const selection = nativeVideo?.selection ?? await native?.getCaptureSelection?.();
@@ -84,7 +171,7 @@ export async function captureScreen(settings: ScreenCaptureSettings, includeAudi
 export function captureDetails(stream: MediaStream) {
   return {
     ...selections.get(stream),
-    surface: selections.get(stream)?.surface || stream.getVideoTracks()[0]?.getSettings().displaySurface || 'unknown',
+    surface: selections.get(stream)?.surface || (captureSources.get(stream) ?? stream.getVideoTracks()[0])?.getSettings().displaySurface || 'unknown',
     audioTracks: stream.getAudioTracks().map(t => ({ state: t.readyState, muted: t.muted, channelCount: t.getSettings().channelCount, sampleRate: t.getSettings().sampleRate })),
   };
 }

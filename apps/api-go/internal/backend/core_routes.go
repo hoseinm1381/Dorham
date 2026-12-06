@@ -181,14 +181,20 @@ func (a *App) registerCore() {
 		return s.CreateChannel(r.UID(), rid, r.Param("id"), name, kind)
 	})
 	a.Route("PATCH", "/api/v1/channels/{id}", true, func(r *Request) any {
-		b := corePick(r.Body, "name", "delete", "role", "permissions", "expectedRevision", "requestId")
+		b := corePick(r.Body, "name", "delete", "role", "permissions", "expectedRevision", "publicId", "requestId")
 		rid := RID(b)
 		coreString(b, "name", 1, 64, true, true)
 		VBool(b, "delete", true)
 		VEnum(b, "role", coreRoles, true)
 		coreOptionalPermissions(b)
 		VInt(b, "expectedRevision", 0, 9007199254740991, true)
-		Check(S(b["name"]) != "" || B(b["delete"]) || (S(b["role"]) != "" && b["permissions"] != nil), 400, "VALIDATION", "Choose a channel change.")
+		_, listing := b["publicId"]
+		if listing {
+			id := strings.ToLower(coreString(b, "publicId", 0, 32, true))
+			Check(id == "" || publicChannelID.MatchString(id), 400, "VALIDATION", "Use 3–32 letters, numbers, or hyphens for the public ID.")
+			b["publicId"] = id
+		}
+		Check(listing || S(b["name"]) != "" || B(b["delete"]) || (S(b["role"]) != "" && b["permissions"] != nil), 400, "VALIDATION", "Choose a channel change.")
 		return s.ChangeChannel(r.UID(), rid, r.Param("id"), b)
 	})
 	a.Route("POST", "/api/v1/servers/{id}/invites", true, func(r *Request) any {
@@ -224,6 +230,19 @@ func (a *App) registerCore() {
 		coreID(b, "userId", true)
 		VBool(b, "assigned", true)
 		return s.ChangeCustomRole(r.UID(), rid, r.Param("id"), b)
+	})
+	a.Route("GET", "/api/v1/discovery/channels", true, func(r *Request) any {
+		query := coreString(M{"q": r.Query("q")}, "q", 0, 64, true)
+		return s.SearchPublicChannels(r.UID(), query)
+	})
+	a.Route("POST", "/api/v1/discovery/channels/join", true, func(r *Request) any {
+		id := strings.ToLower(coreString(r.Body, "publicId", 3, 32, true))
+		Check(publicChannelID.MatchString(id), 400, "VALIDATION", "Invalid public channel ID.")
+		return s.JoinPublicChannel(r.UID(), RID(r.Body), id)
+	})
+	a.Route("GET", "/api/v1/invites/{code}/preview", true, func(r *Request) any {
+		code := coreString(M{"code": r.R.PathValue("code")}, "code", 10, 100, false)
+		return s.InvitePreview(r.UID(), code)
 	})
 	a.Route("POST", "/api/v1/invites/join", true, func(r *Request) any {
 		b := corePick(r.Body, "code", "requestId")

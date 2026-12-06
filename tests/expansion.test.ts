@@ -230,3 +230,19 @@ it('keeps moderator restrictions across rejoin and authorizes room moves', async
   await event(socket, 'voice:join', { channelId: destination.id, eligible: true });
   expect((await h.db.one('SELECT channel_id FROM voice_members WHERE user_id=?', [member.id]))!.channel_id).toBe(destination.id);
 });
+
+it('recognizes trusted invite links for inline rendering', () => {
+  const origin = 'https://dorhamapp.ir', code = 'Test_Invite-0123';
+  const link = origin + '/?invite=' + code;
+  expect(messageParts('Join ' + link + '.', origin)).toEqual([
+    { text: 'Join ' }, expect.objectContaining({ url: link, inviteCode: code }), { text: '.' },
+  ]);
+  for (const outside of [
+    link.replace('dorhamapp.ir', 'example.com'),
+    link.replace('/?', '/different?'),
+    link + '&invite=another-code',
+    link.replace('https://', 'https://name:password@'),
+  ]) {
+    expect(messageParts(outside, origin).some(part => part.inviteCode)).toBe(false);
+  }
+});

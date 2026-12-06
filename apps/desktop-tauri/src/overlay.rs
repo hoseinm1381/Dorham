@@ -1,4 +1,4 @@
-use crate::{Host, assets, settings::OverlayPosition};
+use crate::{Host, assets, settings::{OverlayLayout, OverlayPosition, OverlayPreferences}};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use tauri::webview::NewWindowResponse;
@@ -84,34 +84,52 @@ pub fn monitor_names(window: &WebviewWindow) -> Vec<String> {
     }).collect()
 }
 
-fn render(window: &WebviewWindow, mut packet: Value, position: OverlayPosition, opacity: u8, monitor_index: Option<usize>) -> Result<(), Box<dyn std::error::Error>> {
-    packet["opacity"] = json!(opacity);
-    let monitor = monitor_index.and_then(|index| window.available_monitors().ok()?.into_iter().nth(index))
+fn render(window: &WebviewWindow, mut packet: Value, preferences: OverlayPreferences) -> Result<(), Box<dyn std::error::Error>> {
+    packet["opacity"] = json!(preferences.opacity);
+    packet["layout"] = json!(preferences.layout);
+    packet["avatarShape"] = json!(preferences.avatar_shape);
+    let mut zoom = f64::from(preferences.scale) / 100.0;
+    let monitor = preferences.monitor.and_then(|index| window.available_monitors().ok()?.into_iter().nth(index))
         .or_else(|| window.app_handle().get_webview_window(crate::MAIN)?.current_monitor().ok().flatten())
         .or(window.primary_monitor()?);
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
         let header = 20 + if packet["sharing"] == true { 24 } else { 0 };
-        let rows = packet["members"].as_array().map_or(0, Vec::len);
-        let logical_height = (area.size.height.saturating_sub(32) as f64 / scale) as usize;
-        let max_rows = (logical_height.saturating_sub(header + 22) / 38).clamp(1, 16);
-        let overflow = rows.saturating_sub(max_rows);
+        // Match the logical dimensions in overlay.css before applying display DPI.
+        let (width, row_height, columns) = match preferences.layout {
+            OverlayLayout::Classic => (270, 38, 1),
+            OverlayLayout::Pills => (224, 38, 1),
+            OverlayLayout::Tiles => (270, 64, 2),
+        };
+        let margin = (16.0 * scale).round() as i32;
+        let available_width = area.size.width.saturating_sub(2 * margin as u32);
+        let available_height = area.size.height.saturating_sub(2 * margin as u32);
+        zoom = zoom.min(available_width as f64 / (width as f64 * scale))
+            .min(available_height as f64 / ((header + row_height + 22) as f64 * scale));
+        if zoom <= 0.0 {
+            return set_visible(window, false);
+        }
+        let pixel_scale = zoom * scale;
+        let count = packet["members"].as_array().map_or(0, Vec::len);
+        let logical_height = (available_height as f64 / pixel_scale).floor() as usize;
+        let needed = count.div_ceil(columns).min(16);
+        let footer = usize::from(count > needed * columns || header + needed * row_height > logical_height) * 22;
+        let rows = needed.min((logical_height.saturating_sub(header + footer) / row_height).max(1));
+        let overflow = count.saturating_sub(rows * columns);
         if let Some(members) = packet["members"].as_array_mut() {
-            members.truncate(max_rows);
+            members.truncate(rows * columns);
         }
         packet["overflow"] = json!(overflow);
-        let height = header + rows.min(max_rows) * 38 + if overflow > 0 { 22 } else { 0 };
-        let width = (270.0 * scale).round() as u32;
-        let height =
-            ((height as f64 * scale).round() as u32).min(area.size.height.saturating_sub(32));
-        let margin = (16.0 * scale).round() as i32;
+        let height = header + rows * row_height + if overflow > 0 { 22 } else { 0 };
+        let width = ((width as f64 * pixel_scale).ceil() as u32).min(available_width);
+        let height = ((height as f64 * pixel_scale).ceil() as u32).min(available_height);
         let right = matches!(
-            position,
+            preferences.position,
             OverlayPosition::TopRight | OverlayPosition::BottomRight
         );
         let bottom = matches!(
-            position,
+            preferences.position,
             OverlayPosition::BottomLeft | OverlayPosition::BottomRight
         );
         let x = area.position.x
@@ -131,6 +149,7 @@ fn render(window: &WebviewWindow, mut packet: Value, position: OverlayPosition, 
         if window.inner_size()? != size { window.set_size(size)?; }
         if window.outer_position()? != origin { window.set_position(origin)?; }
     }
+    packet["zoom"] = json!(zoom);
     let payload = HSTRING::from(packet.to_string());
     window.with_webview(move |view| unsafe {
         if let Ok(core) = view.controller().CoreWebView2() {
@@ -213,7 +232,7 @@ fn reconcile(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(window) = app.get_webview_window(WINDOW) {
         if host.overlay_ready.load(Ordering::Acquire) {
-            render(&window, packet, preferences.position, preferences.opacity, preferences.monitor)?;
+            render(&window, packet, preferences)?;
         }
         return Ok(());
     }

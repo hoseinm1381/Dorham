@@ -24,6 +24,8 @@ type peer struct {
 	screenWatching                                    map[string]bool
 	screenWatchingEpoch                               string
 	screenWatchingUntil                               int64
+	pointerLease, pointerEpoch                        string
+	pointerAt                                         int64
 	windowStart                                       int64
 	eventCount                                        int
 	latency                                           M
@@ -516,12 +518,20 @@ func (h *Hub) handlers(p *peer) {
 		}
 		return M{}
 	})
+	h.handle(p, "voice:transfer-target", func(b M) any {
+		Strict(b, "requestId")
+		return s.VoiceTransferTarget(p.uid, p.id)
+	})
 	h.handle(p, "voice:join", func(b M) any {
 		channel := VString(b, "channelId", 1, 80, false)
 		eligible := VBool(b, "eligible")
 		recoverable := b["recoverable"] != nil && VBool(b, "recoverable")
 		native := recoverable && B(b["nativeKeepalive"]) && nativeVoiceSessionActive(h.a.DB, p.uid, p.session, Now())
-		result := s.JoinVoice(p.uid, p.id, channel, eligible, p.session)
+		transfer := ""
+		if b["transferEpoch"] != nil {
+			transfer = VString(b, "transferEpoch", 1, 80, false)
+		}
+		result := s.joinVoice(p.uid, p.id, channel, eligible, transfer, p.session)
 		epoch := Str(result, "epoch")
 		h.bindVoice(p, channel, epoch, recoverable, native)
 		if !p.socket.Connected() {
@@ -591,6 +601,8 @@ func (h *Hub) handlers(p *peer) {
 	})
 	h.handle(p, "share:stop", func(b M) any { return s.Share(p.uid, p.id, RID(b), true, false) })
 	h.handle(p, "share:audience", func(b M) any { return h.shareAudience(p, b) })
+	h.handle(p, "share:pointer-policy", func(b M) any { return h.pointerPolicy(p, b) })
+	h.handle(p, "share:pointer", func(b M) any { return h.sendPointer(p, b) })
 	h.handle(p, "share:update", func(b M) any {
 		Strict(b, "requestId", "leaseId", "expectedRevision", "frameRate", "includeAudio", "height")
 		rid := RID(b)

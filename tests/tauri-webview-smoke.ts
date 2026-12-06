@@ -130,7 +130,11 @@ try {
       overlay: await window.desktop?.getOverlay?.(),
       direction: document.documentElement.dir,
     }), Object.keys(migration.expected));
-    expect(preferences).toEqual({ values: migration.expected, overlay: migration.overlay, direction: 'rtl' });
+    expect(preferences).toEqual({
+      values: migration.expected,
+      overlay: { ...migration.overlay, layout: 'classic', avatarShape: 'round', scale: 100 },
+      direction: 'rtl',
+    });
     console.log(JSON.stringify({ electronExport: '1.2.8', nsisMigrationHook: true, sameAccount: true, protectedCredential: true, persian: true, draft: true, voiceHotkey: true, overlay: true }));
   } else {
     await register();
@@ -227,7 +231,19 @@ try {
     expect(retained.draft).toContain(draft);
     console.log(JSON.stringify({ tauriProfileFrom: '1.3.0', reopenedBy: version, sameAccount: true, draft: true, overlay: true }));
   }
-  if (overlay) await proveOverlay(page, backend.url, ownerToken, displayName, app.child.pid!);
+  if (overlay) {
+    await proveOverlay(page, backend.url, ownerToken, displayName, app.child.pid!);
+    await stopDorham(app, browser);
+    browser = undefined;
+    app = await startDorham();
+    browser = await connectDorham(app);
+    const restarted = browser.contexts()[0];
+    const reopened = restarted.pages()[0] ?? await restarted.waitForEvent('page', { timeout: 15000 });
+    await expect(reopened).toHaveURL(origin + '/index.html', { timeout: 25000 });
+    await expect.poll(() => reopened.evaluate(() => window.desktop?.getOverlay?.()))
+      .toMatchObject({ enabled: false, layout: 'tiles', avatarShape: 'rounded-square', scale: 150, opacity: 85, position: 'bottom-right' });
+    console.log(JSON.stringify({ overlayAppearanceRetainedOnRestart: true }));
+  }
   if (process.env.DORHAM_TEST_TTS === '1') await proveDeferredTts(page, backend.url, ownerToken);
   if (process.env.DORHAM_TEST_HOTKEY_RECOVERY === '1') await proveHotkeyRecovery(page, backend.url, ownerToken, app.child.pid!);
   if (process.env.DORHAM_CAPTURE_WINDOW_FIXTURE) {

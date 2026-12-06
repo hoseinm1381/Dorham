@@ -104,7 +104,7 @@ export function ServerSettings({ server, channels, members, account, instanceAdm
             const group = channels.filter(channel => channel.kind === type);
             return group.length > 0 && <section className="settings-channel-group" key={type}>
               <h4>{t(type === 'text' ? 'TEXT CHANNELS' : 'VOICE LOUNGES')}</h4>
-              {group.map(channel => <ChannelEditor key={channel.id} channel={channel} refresh={refresh} error={error}/>)}
+              {group.map(channel => <ChannelEditor key={channel.id} channel={channel} canList={Boolean(server.permissions?.manageMembers)} refresh={refresh} error={error}/>)}
             </section>;
           })}
         </>;
@@ -177,7 +177,7 @@ function ModerationLog({ server }: { server: string }) {
   </li>)}</ul>;
 }
 
-function ChannelEditor({ channel, refresh, error }: { channel: Channel; refresh: () => Promise<void>; error: (error: unknown) => void }) {
+function ChannelEditor({ channel, canList, refresh, error }: { channel: Channel; canList: boolean; refresh: () => Promise<void>; error: (error: unknown) => void }) {
   const policyId = useId();
   const [draft, setDraft] = useState<string>();
   const [remove, setRemove] = useState(false);
@@ -214,6 +214,7 @@ function ChannelEditor({ channel, refresh, error }: { channel: Channel; refresh:
       }}><Copy size={17}/></button>
       </div>
     </form>
+    {canEdit && canList && <PublicChannelSettings channel={channel} refresh={refresh} error={error}/>}
     {remove && <div className="settings-delete-channel">
       <button className="secondary" disabled={busy} onClick={() => setRemove(false)}>{t('Cancel')}</button>
       <button className="danger-button" disabled={busy} onClick={() => { void change({ delete: true }); }}>{t('Confirm delete')}</button>
@@ -222,4 +223,28 @@ function ChannelEditor({ channel, refresh, error }: { channel: Channel; refresh:
       {policyOpen && <VoicePolicy key={JSON.stringify([channel.requiredTags, channel.locked, channel.userLimit, channel.tagMode])} channel={channel} refresh={refresh} error={error}/>}
     </div>}
   </div>;
+}
+
+function PublicChannelSettings({ channel, refresh, error }: { channel: Channel; refresh: () => Promise<void>; error: (cause: unknown) => void }) {
+  const [enabled, setEnabled] = useState(Boolean(channel.publicId));
+  const [id, setId] = useState(channel.publicId || '');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setEnabled(Boolean(channel.publicId));
+    setId(channel.publicId || '');
+  }, [channel.publicId]);
+  const next = enabled ? id.trim().toLowerCase() : '';
+  return <details className="channel-public-settings">
+    <summary>{t('Public discovery')}{channel.publicId && <> · <bdi dir="ltr">{channel.publicId}</bdi></>}</summary>
+    <form onSubmit={event => {
+      event.preventDefault();
+      setBusy(true);
+      void request('/channels/' + channel.id, { publicId: next }, 'PATCH').then(refresh).catch(error).finally(() => setBusy(false));
+    }}>
+      <label className="check-row"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => setEnabled(event.target.checked)}/>{t('List this channel in public search')}</label>
+      {enabled && <label>{t('Public channel ID')}<input dir="ltr" autoCapitalize="none" spellCheck={false} minLength={3} maxLength={32} placeholder="board-games" required value={id} disabled={busy} onChange={event => setId(event.target.value)}/></label>}
+      <p>{t('People can find this channel by name or ID. Joining also adds them to the server.')}</p>
+      <button className="secondary" disabled={busy || next === (channel.publicId || '') || (enabled && !/^[a-z0-9][a-z0-9-]{2,31}$/.test(next))}>{t('Save discovery settings')}</button>
+    </form>
+  </details>;
 }

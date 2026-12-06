@@ -31,6 +31,10 @@ var baseSchema = []string{
 }
 
 var expansionSchema = map[int][]string{
+	22: {
+		"ALTER TABLE channels ADD COLUMN public_id TEXT",
+		"CREATE UNIQUE INDEX channels_public_id ON channels(public_id)",
+	},
 	20: {
 		"CREATE TABLE message_pins (message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, created_at BIGINT NOT NULL)",
 		"CREATE INDEX message_pins_conversation ON message_pins(conversation_id,created_at)",

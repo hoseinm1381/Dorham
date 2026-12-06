@@ -32,6 +32,7 @@ class VoiceService : Service() {
         renewCallWakeLock()
         handler.postDelayed(pulse, 5000)
     }
+    private var deafened = false
     private fun action(action: String, label: String): Notification.Action {
         val intent = PendingIntent.getService(this, action.hashCode(), Intent(this, VoiceService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Action.Builder(null, label, intent).build()
@@ -39,12 +40,13 @@ class VoiceService : Service() {
     fun notification(): Notification {
         val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val builder = Notification.Builder(this, CHANNEL).setContentTitle(name).setContentText(text(if (projectionActive) "Sharing your phone screen" else "Voice conversation is active", if (projectionActive) "صفحهٔ گوشی در حال اشتراک‌گذاری است" else "گفت‌وگوی صوتی فعال است")).setSmallIcon(android.R.drawable.ic_btn_speak_now).setOngoing(true).setContentIntent(open).setVisibility(Notification.VISIBILITY_PRIVATE)
-        if (microphoneActive) builder.addAction(action("MUTE", text(if (muted) "Unmute" else "Mute", if (muted) "باز کردن میکروفن" else "بستن میکروفن")))
+        if (microphoneActive && muted && deafened) builder.addAction(Notification.Action.Builder(null, text("Open call to unmute", "برای روشن کردن میکروفون، تماس را باز کنید"), open).build())
+        else if (microphoneActive) builder.addAction(action("MUTE", text(if (muted) "Unmute" else "Mute", if (muted) "باز کردن میکروفن" else "بستن میکروفن")))
         if (projectionActive) builder.addAction(action("STOP_SHARE", text("Stop sharing", "توقف اشتراک‌گذاری")))
         builder.addAction(action("STOP", text("Disconnect", "قطع اتصال")))
         return builder.build()
     }
-    fun details(locale: String, channel: String, silent: Boolean) { language = locale; name = channel; muted = silent; getSystemService(NotificationManager::class.java).notify(ID, notification()) }
+    fun details(locale: String, channel: String, silent: Boolean, listeningOff: Boolean) { language = locale; name = channel; muted = silent; deafened = listeningOff; getSystemService(NotificationManager::class.java).notify(ID, notification()) }
     private fun refreshTypes() {
         val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or (if (microphoneActive) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or (if (projectionActive) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
         startForeground(ID, notification(), types)

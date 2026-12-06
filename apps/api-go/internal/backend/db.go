@@ -332,7 +332,7 @@ func (d *DB) Backup(destination string) {
 	d.Run("VACUUM INTO ?", destination)
 }
 func (d *DB) migrate() {
-	for version := 2; version <= 20; version++ {
+	for version := 2; version <= 22; version++ {
 		v := version
 		d.Tx(func(tx *DB) any {
 			if tx.One("SELECT version FROM schema_migrations WHERE version=?", v) != nil {
@@ -349,6 +349,9 @@ func (d *DB) migrate() {
 			if v == 18 {
 				tx.Run("ALTER TABLE attachments ADD COLUMN resume_until BIGINT NOT NULL DEFAULT 0")
 				tx.Run("CREATE TABLE refresh_recovery (hash TEXT PRIMARY KEY REFERENCES used_refresh(hash) ON DELETE CASCADE, proof TEXT NOT NULL, retry_until BIGINT NOT NULL)")
+			}
+			if v == 21 {
+				tx.Run("ALTER TABLE voice_members ADD COLUMN session_started_at BIGINT NOT NULL DEFAULT 0")
 			}
 			if v == 17 {
 				tx.Run("CREATE TABLE IF NOT EXISTS music_allowances (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, bonus_mb BIGINT NOT NULL)")

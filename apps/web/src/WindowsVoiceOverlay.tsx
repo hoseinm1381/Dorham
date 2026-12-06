@@ -1,10 +1,33 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { AlignLeft, LayoutGrid, List, Mic, MicOff } from 'lucide-react';
 import type { VoiceRoom } from '@dorham/contracts';
 import { t } from './i18n';
 import { assetUrl } from './api';
 import './windows-overlay.css';
+import '../../desktop/overlay.css';
 import { speakingStore } from './LiveStatus';
-export type OverlayPreferences = { enabled: boolean; opacity?: number; speakersOnly?: boolean; monitor?: number | null; monitors?: string[]; position: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' };
+const layouts = [
+  { value: 'classic', label: 'Classic', icon: List },
+  { value: 'pills', label: 'Pills', icon: AlignLeft },
+  { value: 'tiles', label: 'Tiles', icon: LayoutGrid },
+] as const;
+const positions = {
+  'top-left': 'Top left', 'top-right': 'Top right',
+  'bottom-left': 'Bottom left', 'bottom-right': 'Bottom right',
+} as const;
+type OverlayLayout = typeof layouts[number]['value'];
+type OverlayAvatarShape = 'round' | 'rounded-square';
+export type OverlayPreferences = {
+  enabled: boolean;
+  position: keyof typeof positions;
+  opacity?: number;
+  speakersOnly?: boolean;
+  monitor?: number | null;
+  monitors?: string[];
+  layout?: OverlayLayout;
+  avatarShape?: OverlayAvatarShape;
+  scale?: number;
+};
 export type OverlayState = { channel: string; language: string; sharing?: boolean; members: { id?: string; name: string; avatar?: string | null; muted: boolean; deafened: boolean; serverMuted: boolean; speaking: boolean; watching?: boolean }[] } | null;
 export function WindowsOverlayBridge({ room, name, language, musicMuted = false, streamViewers }: { room: VoiceRoom | null; name: string; language: string; musicMuted?: boolean; streamViewers?: string[] }) {
   const [enabled, setEnabled] = useState(false);
@@ -81,11 +104,145 @@ export function useWindowsVoiceOverlay(room: VoiceRoom | null, name: string, spe
   }, [room, name, language, speaking, enabled, revision, musicMuted, streamViewers]);
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current); window.desktop?.updateOverlay?.(null); }, []);
 }
+const defaultAppearance = {
+  layout: 'classic', avatarShape: 'round', scale: 100, opacity: 60, position: 'top-left', monitor: null,
+} satisfies Partial<OverlayPreferences>;
+type Appearance = Required<Pick<OverlayPreferences, keyof typeof defaultAppearance>>;
+
+function appearanceFrom(prefs: OverlayPreferences): Appearance {
+  return {
+    layout: prefs.layout ?? defaultAppearance.layout,
+    avatarShape: prefs.avatarShape ?? defaultAppearance.avatarShape,
+    scale: prefs.scale ?? defaultAppearance.scale,
+    opacity: prefs.opacity ?? defaultAppearance.opacity,
+    position: prefs.position,
+    monitor: prefs.monitor ?? null,
+  };
+}
+
+function OverlayPreview({ appearance, speakersOnly }: { appearance: Appearance; speakersOnly: boolean }) {
+  return <div className="overlay-preview" aria-hidden="true">
+    <span className="overlay-preview-label">{t('Preview')}</span>
+    <div className="overlay-preview-screen" data-position={appearance.position}>
+      <div className="voice-art" data-layout={appearance.layout} data-avatar-shape={appearance.avatarShape}
+        style={{ zoom: appearance.scale / 100, opacity: appearance.opacity / 100 }}>
+        <div className="voice-art-members">
+          <div className="member speaking">
+            <span className="avatar">{t('Speaking').slice(0, 1)}</span>
+            <bdi className="name">{t('Speaking')}</bdi>
+            <span className="state"><Mic className="on"/></span>
+          </div>
+          {!speakersOnly && <div className="member muted">
+            <span className="avatar">{t('Muted').slice(0, 1)}</span>
+            <bdi className="name">{t('Muted')}</bdi>
+            <span className="state"><MicOff className="off"/></span>
+          </div>}
+        </div>
+      </div>
+    </div>
+  </div>;
+}
+
 export function WindowsVoiceOverlaySettings({ error }: { error: (error: unknown) => void }) {
-  const [prefs, setPrefs] = useState<OverlayPreferences>({ enabled: false, position: 'top-left' }), [ready, setReady] = useState(false), [busy, setBusy] = useState(false);
-  useEffect(() => { let active = true; void window.desktop?.getOverlay?.().then(value => { if (active) { setPrefs(value); setReady(true); } }).catch(error); return () => { active = false; }; }, []);
-  const [opacity, setOpacity] = useState<number>();
-  if (!window.desktop?.configureOverlay) return null;
-  async function save(next: OverlayPreferences) { setBusy(true); try { const value = await window.desktop!.configureOverlay!({ opacity: 60, ...next }); setPrefs(value); } catch (e) { error(e); } finally { setBusy(false); } }
-  return <fieldset className="game-overlay-settings" disabled={!ready || busy}><legend>{t('Windows voice overlay')}</legend><label className="check-row"><input type="checkbox" checked={prefs.enabled} onChange={e => { void save({ ...prefs, enabled: e.target.checked }); }}/>{t('Show voice overlay in games')}</label><label className="check-row"><input type="checkbox" checked={prefs.speakersOnly === true} onChange={e => { void save({ ...prefs, speakersOnly: e.target.checked }); }}/>{t('Show only people who are speaking')}</label>{Boolean(prefs.monitors?.length) && <label>{t('Overlay display')}<select value={prefs.monitor ?? ""} onChange={event => { void save({ ...prefs, monitor: event.target.value === "" ? null : Number(event.target.value) }); }}><option value="">{t('Follow the Dorham window')}</option>{prefs.monitors?.map((name, index) => <option key={index} value={index}>{name}</option>)}</select></label>}<label>{t('Overlay position')}<select aria-label={t('Overlay position')} value={prefs.position} onChange={e => { void save({ ...prefs, position: e.target.value as OverlayPreferences['position'] }); }}>{['top-left', 'top-right', 'bottom-left', 'bottom-right'].map(p => <option value={p} key={p}>{t(({ 'top-left': 'Top left', 'top-right': 'Top right', 'bottom-left': 'Bottom left', 'bottom-right': 'Bottom right' } as Record<string, string>)[p])}</option>)}</select></label><label>{t('Overlay opacity')} <output>{opacity ?? prefs.opacity ?? 60}%</output><input type="range" min={10} max={100} value={opacity ?? prefs.opacity ?? 60} onChange={e => setOpacity(Number(e.target.value))} onPointerUp={e => { void save({ ...prefs, opacity: Number(e.currentTarget.value) }); }} onKeyUp={e => { if (['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) void save({ ...prefs, opacity: Number(e.currentTarget.value) }); }}/></label><small>{t('Click-through voice status for windowed and borderless games.')}</small></fieldset>;
+  const [prefs, setPrefs] = useState<OverlayPreferences>();
+  const [appearance, setAppearance] = useState<Appearance>(defaultAppearance);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void window.desktop?.getOverlay?.().then(value => {
+      if (!active) return;
+      setPrefs(value);
+      setAppearance(appearanceFrom(value));
+    }).catch(cause => { if (active) error(cause); });
+    return () => { active = false; };
+  }, []);
+  const configure = window.desktop?.configureOverlay;
+  if (!configure) return null;
+  if (!prefs) return <p role="status">{t('Please wait…')}</p>;
+  const custom = prefs.scale !== undefined;
+  const dirty = JSON.stringify(appearance) !== JSON.stringify(appearanceFrom(prefs));
+
+  async function save(next: OverlayPreferences, applied = false) {
+    if (!configure || busy) return;
+    setBusy(true);
+    try {
+      const current = await configure(next);
+      setPrefs(current);
+      if (applied) {
+        setAppearance(appearanceFrom(current));
+        setSaved(true);
+      }
+    } catch (cause) {
+      error(cause);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function change(patch: Partial<Appearance>) {
+    setSaved(false);
+    setAppearance(previous => ({ ...previous, ...patch }));
+  }
+
+  return <fieldset className="game-overlay-settings" aria-label={t('Windows voice overlay')} disabled={busy}>
+    <div className="overlay-toggles">
+      <label className="check-row"><input type="checkbox" checked={prefs.enabled}
+        onChange={event => { void save({ ...prefs, enabled: event.target.checked, opacity: prefs.opacity ?? 60 }); }}/>
+        {t('Show voice overlay in games')}
+      </label>
+      {prefs.speakersOnly !== undefined && <label className="check-row">
+        <input type="checkbox" checked={prefs.speakersOnly} onChange={event => { void save({ ...prefs, speakersOnly: event.target.checked }); }}/>
+        {t('Show only people who are speaking')}
+      </label>}
+      <small>{t('Click-through voice status for windowed and borderless games.')}</small>
+    </div>
+    {custom && <>
+      <OverlayPreview appearance={appearance} speakersOnly={prefs.speakersOnly === true}/>
+      <fieldset className="overlay-layout-picker">
+        <legend>{t('Overlay layout')}</legend>
+        <div className="overlay-layout-options">{layouts.map(({ value, label, icon: Icon }) =>
+          <label key={value} className="overlay-layout-choice">
+            <input type="radio" name="overlay-layout" checked={appearance.layout === value}
+              onChange={() => change({ layout: value })}/>
+            <span><Icon size={18}/>{t(label)}</span>
+          </label>
+        )}</div>
+      </fieldset>
+    </>}
+    <div className="overlay-control-grid">
+      <label>{t('Overlay position')}
+        <select value={appearance.position} onChange={event => change({ position: event.target.value as Appearance['position'] })}>
+          {Object.entries(positions).map(([value, name]) => <option value={value} key={value}>{t(name)}</option>)}
+        </select>
+      </label>
+      {Boolean(prefs.monitors?.length) && <label>{t('Overlay display')}
+        <select value={appearance.monitor ?? ''} onChange={event => change({ monitor: event.target.value === '' ? null : Number(event.target.value) })}>
+          <option value="">{t('Follow the Dorham window')}</option>
+          {prefs.monitors?.map((name, index) => <option key={index} value={index}>{name}</option>)}
+        </select>
+      </label>}
+      {custom && <label>{t('Avatar shape')}
+        <select value={appearance.avatarShape} onChange={event => change({ avatarShape: event.target.value as OverlayAvatarShape })}>
+          <option value="round">{t('Circle')}</option>
+          <option value="rounded-square">{t('Rounded square')}</option>
+        </select>
+      </label>}
+      {custom && <label className="overlay-range">
+        <span>{t('Overlay size')} <output dir="ltr">{appearance.scale}%</output></span>
+        <input type="range" aria-label={t('Overlay size')} min={75} max={150} step={5} value={appearance.scale}
+          onChange={event => change({ scale: Number(event.target.value) })}/>
+      </label>}
+      {(custom || prefs.opacity !== undefined) && <label className="overlay-range">
+        <span>{t('Overlay opacity')} <output dir="ltr">{appearance.opacity}%</output></span>
+        <input type="range" aria-label={t('Overlay opacity')} min={10} max={100} value={appearance.opacity}
+          onChange={event => change({ opacity: Number(event.target.value) })}/>
+      </label>}
+    </div>
+    <div className="overlay-settings-actions">
+      <button className="primary" type="button" disabled={!dirty}
+        onClick={() => { void save({ ...prefs, ...appearance }, true); }}>{t('Apply changes')}</button>
+      {custom && <button className="secondary" type="button" onClick={() => change(defaultAppearance)}>{t('Reset appearance')}</button>}
+      <small role="status">{saved ? t('Saved') : ''}</small>
+    </div>
+  </fieldset>;
 }

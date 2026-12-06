@@ -12,16 +12,16 @@ it('reduces screen quality immediately and restores it after three stable sample
   expect(priority.observe('full', true)).toBe('full');
 });
 
-it('adapts the single upload continuously within the selected quality limits', () => {
-  const targets = [600000, 340000, 240000, 130000, 30000].map(available =>
-    screenEncodingTarget(outgoingScreenShare(600000, available, false), 600000, 30, 720));
-  expect(targets[0]).toEqual({ bitrate: 600000, fps: 30, scale: 1 });
+it('reduces frame rate to 5 and then 1 without requesting spatial downscaling', () => {
+  const targets = [600000, 340000, 240000, 100000, 30000].map(available =>
+    screenEncodingTarget(outgoingScreenShare(600000, available, false), 600000, 30));
+  expect(targets[0]).toEqual({ bitrate: 600000, fps: 30 });
   for (let i = 1; i < targets.length; i++) {
     expect(targets[i].bitrate).toBeLessThan(targets[i - 1].bitrate);
     expect(targets[i].fps).toBeLessThan(targets[i - 1].fps);
-    expect(targets[i].scale).toBeGreaterThan(targets[i - 1].scale);
   }
-  expect(screenEncodingTarget(0, 600000, 30, 720)).toEqual({ bitrate: 32000, fps: 4, scale: 3 });
+  expect(targets[3]).toEqual({ bitrate: 100000, fps: 5 });
+  expect(screenEncodingTarget(0, 600000, 30)).toEqual({ bitrate: 32000, fps: 1 });
   expect(outgoingScreenShare(600000, undefined, true)).toBe(.55);
   expect(receivingScreenFps(.1, 1)).toBeLessThan(receivingScreenFps(.04, 1));
 });

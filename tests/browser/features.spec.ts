@@ -316,7 +316,7 @@ test('Emoji Plus previews stay locked until granted and single custom emoji rend
   }
 });
 
-test('signed-in clients pick up rank, 1080p permissions, and server soundboard without reinstalling', async ({ browser }) => {
+test('signed-in clients pick up rank and server soundboard while 1080p remains public', async ({ browser }) => {
   const adminContext = await browser.newContext({ permissions: ['microphone'] }), userContext = await browser.newContext({ permissions: ['microphone'] });
   const admin = await adminContext.newPage(), user = await userContext.newPage();
   try {
@@ -333,17 +333,17 @@ test('signed-in clients pick up rank, 1080p permissions, and server soundboard w
     const dialog = user.getByRole('dialog', { name: 'Screen sharing' });
     const hd = dialog.getByRole('button', { name: /1080p/ });
     await expect(dialog).toBeVisible();
-    await expect(hd).toHaveCount(0);
+    await expect(hd).toBeEnabled();
     await api(admin, '/admin/features/settings/screen', { visibility: 'locked', bitrate: 1400000 }, 'PUT');
-    await expect(hd).toBeDisabled();
+    await expect(hd).toBeEnabled();
     await api(admin, '/admin/features/users/' + identity.user.id, { rank: 'max', feature: 'screen1080', enabled: true }, 'PUT');
     await api(admin, '/admin/features/settings/screen', { visibility: 'selected', bitrate: 1400000 }, 'PUT');
     await expect(hd).toBeEnabled();
     await hd.click();
     await expect(dialog.getByRole('status')).toContainText('1080p');
     await api(admin, '/admin/features/users/' + identity.user.id, { feature: 'screen1080', enabled: false }, 'PUT');
-    await expect(hd).toHaveCount(0);
-    await expect(dialog.getByRole('status')).toContainText('720p');
+    await expect(hd).toBeEnabled();
+    await expect(dialog.getByRole('status')).toContainText('1080p');
     await dialog.getByRole('button', { name: 'Close dialog' }).click();
     await expect(user.getByRole('button', { name: 'Share screen', exact: true })).toBeVisible();
 

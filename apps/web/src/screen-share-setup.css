@@ -1,0 +1,26 @@
+.screen-share-setup { display:grid; gap:10px; }
+.screen-share-setup p { line-height:1.55; margin:0; }
+.screen-presets { display:grid; gap:7px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.screen-presets button {
+  display:grid;
+  align-content:start;
+  gap:3px;
+  padding:9px 10px;
+  text-align:start;
+  border:1px solid var(--line,#ffffff22);
+  background:var(--surface-hover,#ffffff04);
+  border-radius:8px;
+}
+.screen-presets button[aria-pressed=true] { border-color:#b0a0ff; background:#9d8bf520; }
+.screen-presets strong { font-size:14px; }
+.screen-presets span { font-size:11px; line-height:1.4; color:var(--muted,#b6bfd4); }
+.screen-presets small { font-size:11px; color:var(--accent,#9fdccb); }
+.screen-share-options-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+.screen-share-setup .screen-share-options-row .check-row { margin:0; min-height:36px; }
+.screen-share-options-row .secondary { margin-inline-start:auto; min-height:36px; padding-block:4px; }
+.screen-advanced { padding:8px; border:1px solid var(--line,#ffffff25); border-radius:8px; display:grid; gap:7px; grid-template-columns:repeat(3,minmax(0,1fr)); min-width:0; }
+.screen-advanced select { width:100%; padding-inline:5px; }
+.screen-share-summary { display:grid; gap:4px; }
+@media (pointer:coarse) {
+  .screen-share-setup .screen-share-options-row :is(.check-row,.secondary) { min-height:44px; }
+}

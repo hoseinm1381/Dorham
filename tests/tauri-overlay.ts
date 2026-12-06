@@ -69,6 +69,56 @@ export async function proveOverlay(main: Page, server: string, token: string, di
   // The preference event triggers a renderer overlay update on a short timer.
   await expect.poll(async () => { await responsive(); return overlays().length; }, { timeout: 15000 }).toBe(1);
   await assertShown();
+  await main.getByRole('button', { name: 'Account settings', exact: true }).click();
+  await main.getByRole('tab', { name: 'Game overlay', exact: true }).click();
+  const art = overlays()[0].locator('.voice-art');
+  const preview = main.locator('.overlay-preview .voice-art');
+  const apply = main.getByRole('button', { name: 'Apply changes', exact: true });
+  for (const [label, layout] of [['Pills', 'pills'], ['Tiles', 'tiles']]) {
+    await main.getByRole('radio', { name: label, exact: true }).check();
+    await expect(preview).toHaveAttribute('data-layout', layout);
+    await apply.click();
+    await expect(art).toHaveAttribute('data-layout', layout);
+  }
+  await main.getByLabel('Avatar shape').selectOption('rounded-square');
+  const scale = main.getByRole('slider', { name: 'Overlay size' });
+  await scale.press('Home');
+  await expect(preview).toHaveCSS('zoom', '0.75');
+  await scale.press('End');
+  await main.getByRole('slider', { name: 'Overlay opacity' }).fill('85');
+  await main.getByLabel('Overlay position').selectOption('top-right');
+  await expect(preview).toHaveAttribute('data-avatar-shape', 'rounded-square');
+  await expect(preview).toHaveCSS('zoom', '1.5');
+  await apply.click();
+  await expect(art).toHaveAttribute('data-avatar-shape', 'rounded-square');
+  await expect(art).toHaveCSS('zoom', '1.5');
+  await expect(overlays()[0].locator('body')).toHaveCSS('opacity', '0.85');
+  await expect(art.locator('.avatar')).toHaveCSS('border-radius', '8px');
+  await expect.poll(() => main.evaluate(() => window.desktop!.getOverlay!()))
+    .toMatchObject({ layout: 'tiles', position: 'top-right', scale: 150, opacity: 85 });
+  if (process.env.DORHAM_TEST_OVERLAY_SCREENSHOT) {
+    await main.screenshot({ path: process.env.DORHAM_TEST_OVERLAY_SCREENSHOT });
+  }
+  const viewport = await main.context().newCDPSession(main);
+  try {
+    await viewport.send('Emulation.setDeviceMetricsOverride', {
+      width: 760, height: 640, deviceScaleFactor: 1, mobile: false,
+    });
+    await expect.poll(() => preview.evaluate(element => {
+      const sample = element.getBoundingClientRect();
+      const screen = element.parentElement!.getBoundingClientRect();
+      return sample.left >= screen.left && sample.right <= screen.right;
+    })).toBe(true);
+  } finally {
+    await viewport.send('Emulation.clearDeviceMetricsOverride');
+    await viewport.detach();
+  }
+  await main.getByRole('button', { name: 'Reset appearance', exact: true }).click();
+  await expect(preview).toHaveAttribute('data-layout', 'classic');
+  await apply.click();
+  await expect(art).toHaveAttribute('data-layout', 'classic');
+  await expect(art).toHaveCSS('zoom', '1');
+  await main.getByRole('button', { name: 'Close dialog', exact: true }).click();
   await main.evaluate(() => window.desktop!.configureOverlay!({ enabled: true, position: 'bottom-right', opacity: 25 }));
   await expect(overlays()[0].locator('body')).toHaveCSS('opacity', '0.25');
   await main.evaluate(() => window.desktop!.updateOverlay!({ channel: 'Lounge', language: 'en-US', sharing: true, members: [{ name: 'Fixture viewer', muted: true, deafened: false, serverMuted: false, speaking: false, watching: true }] }));
@@ -113,6 +163,8 @@ export async function proveOverlay(main: Page, server: string, token: string, di
   await assertShown();
   await leave();
   await assertClosed();
-  await configure([false]);
-  console.log(JSON.stringify({ overlayDuringCall: true, hiddenDuringPicker: true, restoredAfterPicker: true, preferenceEvent: true, rapidToggle: true, rejoinEnabled: true, sameParticipant: true, desktopCommandsResponsive: true, clickThroughStyles: true, nonActivating: true, windowsSessionMessage: true }));
+  await main.evaluate(() => window.desktop!.configureOverlay!({
+    enabled: false, position: 'bottom-right', opacity: 85, layout: 'tiles', avatarShape: 'rounded-square', scale: 150,
+  }));
+  console.log(JSON.stringify({ overlayDuringCall: true, appearancePreviewAndApply: true, customLayouts: true, scaleAndShape: true, resetAppearance: true, hiddenDuringPicker: true, restoredAfterPicker: true, preferenceEvent: true, rapidToggle: true, rejoinEnabled: true, sameParticipant: true, desktopCommandsResponsive: true, clickThroughStyles: true, nonActivating: true, windowsSessionMessage: true }));
 }

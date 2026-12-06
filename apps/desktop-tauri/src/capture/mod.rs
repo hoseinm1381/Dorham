@@ -258,9 +258,21 @@ fn open_picker(app: &AppHandle, generation: u64) -> Result<(), Box<dyn std::erro
 }
 
 #[tauri::command]
-pub fn capture_picker_model(window: WebviewWindow) -> Result<Value, String> {
+pub async fn capture_picker_model(window: WebviewWindow) -> Result<Value, String> {
     picker_window(&window)?;
     let host = window.state::<Host>();
+    let generation = host
+        .capture
+        .lock()
+        .map_err(|_| "Screen capture unavailable")?
+        .picker
+        .as_ref()
+        .filter(|picker| allowed(&host) && picker.result.is_some())
+        .ok_or("Screen sharing was cancelled")?
+        .generation;
+    let sources = tauri::async_runtime::spawn_blocking(sources::enumerate)
+        .await
+        .map_err(|_| "Unable to list capture sources")?;
     let mut capture = host
         .capture
         .lock()
@@ -269,9 +281,9 @@ pub fn capture_picker_model(window: WebviewWindow) -> Result<Value, String> {
     let picker = capture
         .picker
         .as_mut()
-        .filter(|picker| allowed(&host) && picker.result.is_some())
+        .filter(|picker| picker.generation == generation && allowed(&host) && picker.result.is_some())
         .ok_or("Screen sharing was cancelled")?;
-    picker.sources = sources::enumerate();
+    picker.sources = sources;
     Ok(json!({
         "sources": picker.sources,
         "minimizedCapture": true,

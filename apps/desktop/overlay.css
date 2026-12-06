@@ -1,5 +1,73 @@
-*{box-sizing:border-box}html,body{margin:0;background:transparent;overflow:hidden;color:#f0efff;font:13px "Segoe UI",sans-serif}body{padding:10px;text-shadow:0 1px 3px #000,0 0 2px #000}.member{height:38px;display:flex;align-items:center;gap:8px}.avatar{width:30px;height:30px;border-radius:50%;background:#55486d;display:grid;place-items:center;font-size:10px;flex-shrink:0}.avatar img{width:100%;height:100%;object-fit:cover;border-radius:inherit}.speaking .avatar{outline:2px solid #79d8b8;outline-offset:1px}.name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.state{display:flex;align-items:center;gap:7px;flex-shrink:0;color:#d4d8e3;filter:drop-shadow(0 1px 2px #000)}.state svg{width:16px;height:16px}.state .off{color:#ff9ba7}.speaking .state .on[data-icon="mic-on"]{color:#79e3be}
+html:has(> .overlay-window), .overlay-window {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
 
-#audience:not([hidden]){display:flex;gap:8px;align-items:center;height:24px;color:#b5f2df;font-weight:600}#audience svg{width:16px;height:16px}.state [data-icon="eye-on"]{color:#b5f2df}
+.voice-art {
+  box-sizing: border-box;
+  padding: 10px;
+  color: #f0efff;
+  font: 13px "Segoe UI", sans-serif;
+  text-shadow: 0 1px 3px #000, 0 0 2px #000;
+}
+.voice-art *, .voice-art *::before { box-sizing: border-box; }
+.voice-art .member {
+  height: 38px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.voice-art .avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #55486d;
+  color: inherit;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+.voice-art[data-avatar-shape="rounded-square"] .avatar { border-radius: 8px; }
+.voice-art .avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.voice-art .speaking .avatar { outline: 2px solid #79d8b8; outline-offset: 1px; }
+.voice-art .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-art .state { display: flex; align-items: center; gap: 7px; flex-shrink: 0; color: #d4d8e3; filter: drop-shadow(0 1px 2px #000); }
+.voice-art .state svg, .voice-art-audience svg { width: 16px; height: 16px; }
+.voice-art .state .off { color: #ff9ba7; }
+.voice-art .speaking .state .on, .voice-art .state [data-icon="eye-on"] { color: #79e3be; }
+.voice-art-audience:not([hidden]) { display: flex; gap: 8px; align-items: center; height: 24px; color: #b5f2df; font-weight: 600; }
+.voice-art-overflow { font-size: 11px; line-height: 22px; padding-inline: 8px; color: #e4e6ef; }
 
-#overflow { font-size:11px; line-height:20px; padding-inline:8px; color:#e4e6ef; }
+.voice-art[data-layout="pills"] .member,
+.voice-art[data-layout="tiles"] .member { position: relative; isolation: isolate; padding-inline: 8px; }
+.voice-art[data-layout="pills"] .member::before,
+.voice-art[data-layout="tiles"] .member::before {
+  position: absolute;
+  inset: 2px 0;
+  z-index: -1;
+  border: 1px solid #ffffff24;
+  background: #1c202b;
+  content: "";
+}
+.voice-art[data-layout="pills"] .member::before { border-radius: 999px; }
+.voice-art[data-layout="pills"] .state { gap: 4px; }
+.voice-art[data-layout="pills"] .avatar { width: 24px; height: 24px; }
+.voice-art[data-layout="tiles"] .voice-art-members { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 5px; }
+.voice-art[data-layout="tiles"] .member {
+  display: grid;
+  height: 64px;
+  grid-template-columns: 30px minmax(0, 1fr);
+  grid-template-rows: 36px 20px;
+  align-content: center;
+  column-gap: 6px;
+  row-gap: 0;
+}
+.voice-art[data-layout="tiles"] .member::before { border-radius: 10px; }
+.voice-art[data-layout="tiles"] .avatar { width: 26px; height: 26px; justify-self: center; }
+.voice-art[data-layout="tiles"] .state { grid-column: 1 / -1; gap: 6px; justify-content: center; }
+.voice-art[data-layout="tiles"] .state svg { width: 14px; height: 14px; }
+.voice-art[data-layout="pills"] .speaking::before,
+.voice-art[data-layout="tiles"] .speaking::before { border-color: #79d8b8a0; background: #202d32; }

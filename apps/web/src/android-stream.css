@@ -1,0 +1,207 @@
+.app.android-mobile:has(.android-stream-viewer) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.android-mobile:has(.android-stream-viewer) > :is(.server-rail, .sidebar, .members-sidebar, .mobile-navigation) { display: none; }
+.android-mobile:has(.android-stream-viewer) > .main {
+  grid-area: 1 / 1;
+  height: auto;
+  padding: 0;
+  overflow: hidden;
+}
+.android-mobile:has(.android-stream-viewer) > .mobile-call-bar {
+  grid-area: 2 / 1;
+  padding-block: 0;
+}
+
+.android-mobile .main:has(> .android-stream-viewer) > .topbar,
+.android-stream-viewer > .mobile-voice-people,
+.android-stream-viewer > .share-list[hidden] { display: none; }
+
+.android-mobile .main > .android-stream-viewer {
+  padding: 0;
+  background: #0b0d12;
+}
+.android-stream-header, .android-stream-header > :is(strong, div) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.android-stream-header {
+  justify-content: space-between;
+  flex: 0 0 auto;
+  min-height: 46px;
+  padding-inline: 10px 4px;
+  background: var(--panel, #171a23);
+  border-block-end: 1px solid var(--line, #ffffff16);
+}
+.android-stream-header > strong { min-width: 0; font-size: 14px; }
+.android-stream-header svg { flex: none; }
+.android-stream-header bdi,
+.android-stream-viewer .screen-controls bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.android-stream-header button {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 7px;
+}
+.android-stream-header button[aria-expanded=true] { background: var(--surface-hover, #ffffff15); }
+.android-stream-header .android-stream-call-toggle { display: none; }
+.android-stream-viewer > .share-list {
+  flex: none;
+  align-items: center;
+  margin: 0;
+  padding: 5px 8px;
+  max-height: min(38dvh, 180px);
+  overflow: auto;
+  background: var(--panel, #171a23);
+}
+.android-stream-viewer > .share-list .check-row { min-height: 44px; flex: none; margin: 0; }
+
+.android-mobile .android-stream-viewer .screens {
+  margin: 0;
+  gap: 4px;
+  grid-auto-rows: minmax(0, 1fr);
+}
+.android-mobile .android-stream-viewer .screens.multi-streams:has(> :nth-child(2)) { grid-auto-rows: minmax(155px, 1fr); }
+.android-mobile .android-stream-viewer .stream-view > .screen { flex: 1 1 0; height: auto; border: 0; border-radius: 0; }
+.android-mobile .android-stream-viewer .native-video-surface,
+.android-mobile .android-stream-viewer .native-video-frame { min-height: 0; }
+.android-stream-viewer .native-video-status[data-ready=true] { position: absolute; clip-path: inset(50%); }
+.android-stream-viewer .stream-connecting { min-height: 0; padding: 8px; text-align: center; }
+.android-mobile .android-stream-viewer .screen-controls { min-height: 44px; padding-block: 0; background: var(--panel, #171a23); }
+.android-stream-viewer .screen-controls bdi { font-size: 13px; color: var(--text, #e7e8f0); }
+.android-stream-viewer .screen-controls > span { flex: none; margin-inline-start: auto; }
+.android-stream-viewer .screen-controls button { min-width: 44px; min-height: 44px; }
+.android-mobile .android-stream-viewer .single-stream:not(:has(> :nth-child(2))) .stream-view:not(.android-stream-expanded) .screen-controls button:last-child { display: none; }
+.android-stream-viewer .screen-video-only { display: inline; white-space: nowrap; }
+.android-stream-viewer .stream-volume { background: var(--panel, #171a23); flex: none; min-height: 44px; padding-block: 0; flex-wrap: nowrap; }
+.android-stream-viewer .stream-volume label { flex: none; }
+.android-stream-viewer .stream-volume input { flex: 1 1 0; min-width: 0; max-width: 280px; }
+.android-stream-viewer .stream-volume button { flex: none; min-width: 44px; min-height: 44px; }
+
+.android-mobile .main.stream-viewer-active:not(.chat-drawer-open):has(> .android-stream-viewer) > :is(.queued-messages, .message-notice) { display: none; }
+.android-mobile .main.chat-drawer-open:has(> .android-stream-viewer) > .message-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+@media (orientation: portrait) and (max-width: 400px) and (max-height: 650px) {
+  .android-mobile:has(.android-stream-viewer) .mobile-call-location { display: none; }
+  .android-mobile:has(.android-stream-viewer) > .mobile-call-bar > div { width: 100%; justify-content: center; }
+  .android-mobile:has(.android-stream-viewer) > .mobile-call-bar > div > button { width: 44px; height: 44px; }
+  .android-mobile .chat-drawer-open:has(> .android-stream-viewer) .upload-allowance { gap: 4px; }
+}
+
+@media (orientation: portrait) {
+  .android-mobile .main.chat-drawer-open > .android-stream-viewer { flex: 0 0 auto; max-height: 56dvh; }
+  .android-mobile .chat-drawer-open .android-stream-viewer .screens { flex: 0 1 auto; grid-auto-rows: auto; }
+  .android-mobile .chat-drawer-open .android-stream-viewer .stream-view:not(.android-stream-expanded) { height: auto; }
+  .android-mobile .chat-drawer-open .android-stream-viewer .stream-view:not(.android-stream-expanded) > .screen { flex: 0 0 auto; }
+  .android-mobile .chat-drawer-open .android-stream-viewer .screen > :is(.native-video-surface, .stream-connecting, video) {
+    flex: 0 1 auto;
+    height: min(56.25vw, 33dvh);
+  }
+  .android-mobile .chat-drawer-open .android-stream-expanded .screen > :is(.native-video-surface, .stream-connecting, video) { height: auto; }
+}
+
+@media (orientation: landscape) and (min-width: 500px) {
+  .android-landscape:has(.android-stream-viewer:not(.viewer-call-controls-open)) > .mobile-call-bar { display: none; }
+  .android-landscape .android-stream-header .android-stream-call-toggle { display: grid; }
+  .android-mobile .main.chat-drawer-open:has(> .android-stream-viewer) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(200px, 34%, 360px);
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+  }
+  .android-mobile .chat-drawer-open > .android-stream-viewer { grid-area: 1 / 1 / -1 / 2; }
+  .android-mobile .chat-drawer-open > .blocked-chat-note { grid-area: 1 / 2; }
+  .android-mobile .chat-drawer-open > .invite-voice-landing { grid-area: 2 / 2; }
+  .android-mobile .chat-drawer-open > .message-notice { grid-area: 3 / 2; }
+  .android-mobile .main.chat-drawer-open:has(> .android-stream-viewer) > .message-scroll { grid-area: 4 / 2; border-block-start: 0; border-inline-start: 1px solid var(--line, #ffffff20); }
+  .android-mobile .chat-drawer-open > .queued-messages { grid-area: 5 / 2; min-width: 0; }
+  .android-mobile .chat-drawer-open > .composer-wrap:not(.queued-messages) { grid-area: 6 / 2; min-width: 0; }
+}
+
+.android-mobile .android-stream-viewer .android-stream-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: #0b0d12;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+}
+.android-mobile .android-stream-viewer .android-stream-expanded > .screen { display: contents; }
+.android-stream-expanded .screen-controls { grid-row: 2; }
+.android-stream-expanded > .stream-volume { grid-row: 3; }
+.android-mobile .main:has(.android-stream-expanded) > :is(.message-scroll, .queued-messages, .composer-wrap),
+.android-stream-viewer:has(.android-stream-expanded) > :is(.android-stream-header, .share-list),
+.android-stream-viewer:has(.android-stream-expanded) .stream-view:not(.android-stream-expanded),
+.android-mobile:has(.android-stream-expanded) > .mobile-call-bar { visibility: hidden; }
+@media (orientation: landscape) and (min-width: 500px) {
+  .android-mobile .android-stream-viewer .stream-view:has(> .stream-volume) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .android-mobile .android-stream-viewer .stream-view:has(> .stream-volume) > .screen { display: contents; }
+  .android-stream-viewer .stream-view:has(> .stream-volume) :is(.native-video-surface, .stream-connecting, video, .screen-status) { grid-column: 1 / -1; }
+  .android-stream-viewer .stream-view:has(> .stream-volume) .screen-controls { grid-area: 2 / 1; }
+  .android-stream-viewer .stream-view:has(> .stream-volume) > .stream-volume { grid-area: 2 / 2; }
+}
+@media (orientation: landscape) and (max-width: 700px) {
+  .android-stream-viewer .stream-volume label { position: absolute; clip-path: inset(50%); }
+}
+
+/* The native renderer sits above the WebView, so its controls occupy their own
+   strip when opened. Hiding the strip gives its space back to the video. */
+.mobile-watch .screen, .mobile-watch .stream-view { position: relative; }
+.mobile-watch button.stream-tap-surface {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  touch-action: manipulation;
+}
+.mobile-watch .stream-tap-surface:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.mobile-watch :is(.screen-controls, .stream-volume) { position: relative; z-index: 2; }
+.mobile-watch.watch-clean > :is(header, .share-list),
+.mobile-watch.watch-clean .stream-view :is(.screen-controls, .stream-volume),
+.app:has(.mobile-watch.watch-clean) > :is(.mobile-call-bar, .mobile-navigation),
+.phone-web .main:has(> .mobile-watch) > .topbar { display: none !important; }
+.app .main > .mobile-watch { padding: 0; background: #080a0e; }
+.app .mobile-watch .screens { margin: 0; min-height: 0; }
+.app .mobile-watch .screen video { object-fit: contain; background: #080a0e; }
+.mobile-watch .android-stream-header { background: #161922; }
+.mobile-watch .screen-controls button { min-width: 44px; min-height: 44px; }
+.app .mobile-watch .android-stream-expanded { position: fixed; }
+.app .mobile-watch.watch-clean .stream-view:has(> .stream-volume) {
+  grid-template-rows: minmax(0, 1fr);
+}
+.phone-web:has(.mobile-watch) > .mobile-navigation { display: none; }
+.phone-web .mobile-watch .web-stream-dialog .screen-controls { flex-wrap: wrap; }
+.mobile-watch .stream-tap-surface:hover, .mobile-watch .stream-tap-surface:active { background: transparent; }
+
+.phone-web .mobile-watch .stream-view .screen-controls {
+  position: absolute;
+  inset: auto 0 0;
+  background: linear-gradient(transparent, #090b12ed 35%);
+  padding: 18px 8px 4px;
+}
+.phone-web .mobile-watch .stream-view .screen-controls button:last-child { display: inline-flex; }
+
+.android-mobile .mobile-watch .native-video-frame { position: relative; background: #000; }
+.android-mobile .mobile-watch button.native-picture-touch { touch-action: none; }
+.android-mobile .mobile-watch .screen-controls { flex-wrap: wrap; }
+.android-mobile .mobile-watch .screen-controls > span { flex-wrap: wrap; }

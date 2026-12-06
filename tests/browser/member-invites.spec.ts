@@ -38,3 +38,61 @@ test('members create and copy their own links; only the owner can disable member
     await expect(dialog.getByLabel('Invite link', { exact: true })).toHaveValue(value);
   } finally { await ownerContext.close(); await memberContext.close(); }
 });
+
+test('finds public channels by ID and accepts channel invitations in chat', async ({ browser }) => {
+  const owner = await browser.newPage(), recipient = await browser.newPage({ permissions: ['microphone'] });
+  try {
+    const suffix = Date.now().toString().slice(-7);
+    const recipientName = 'DiscoveryGuest' + suffix;
+    await register(owner, 'DiscoveryOwner' + suffix);
+    await register(recipient, recipientName);
+    const publicServer = await api(owner, '/servers', { name: 'Public channel lab' });
+    await owner.getByRole('button', { name: 'Open Public channel lab', exact: true }).click();
+    await owner.locator('.space-heading').click();
+    await owner.getByRole('tab', { name: /^channels$/i }).click();
+    const publicSettings = owner.locator('.channel-manager-wrap').filter({ has: owner.getByRole('textbox', { name: 'Rename general', exact: true }) });
+    await publicSettings.getByText('Public discovery', { exact: true }).click();
+    await publicSettings.getByRole('checkbox', { name: 'List this channel in public search' }).check();
+    const publicId = 'public-' + suffix;
+    await publicSettings.getByLabel('Public channel ID').fill(publicId);
+    await publicSettings.getByRole('button', { name: 'Save discovery settings' }).click();
+    await expect(publicSettings.locator('summary')).toContainText(publicId);
+
+    await recipient.getByRole('button', { name: 'Join a server', exact: true }).click();
+    const join = recipient.getByRole('dialog', { name: 'Join a server', exact: true });
+    await join.getByLabel('Channel name or public ID').fill(publicId);
+    await join.getByRole('button', { name: 'Find channels' }).click();
+    await expect(join.getByRole('list', { name: 'Public channels' })).toContainText(publicId);
+    await join.getByRole('button', { name: 'Join channel', exact: true }).click();
+    await expect(recipient.locator('.space-heading')).toHaveText('Public channel lab');
+
+    const privateServer = await api(owner, '/servers', { name: 'Invite card lab' });
+    const destination = await api(owner, '/servers/' + privateServer.id + '/channels', { name: 'meet-here', kind: 'text' });
+    const invite = await api(owner, '/servers/' + privateServer.id + '/invites', { channelId: destination.id, uses: 1 });
+    const recipientId = await recipient.evaluate(async () => (await (await fetch('/api/v1/auth/me')).json()).user.id);
+    const dm = await api(owner, '/dms', { userId: recipientId });
+    await api(owner, '/messages', { conversationId: dm.id, content: invite.url });
+    await recipient.getByRole('button', { name: 'Home', exact: true }).click();
+    await recipient.locator('.sidebar').getByRole('button', { name: new RegExp('DiscoveryOwner' + suffix) }).click();
+    const card = recipient.locator('.inline-channel-invite');
+    await expect(card).toContainText('meet-here');
+    await expect(card).toContainText('Invite card lab');
+    await card.getByRole('button', { name: 'Accept invite' }).click();
+    await expect(recipient.locator('.space-heading')).toHaveText('Invite card lab');
+    await expect(recipient.locator('.topbar')).toContainText('meet-here');
+    expect(new URL(recipient.url()).searchParams.has('invite')).toBe(false);
+    expect(recipient.context().pages()).toHaveLength(1);
+
+    const voice = await api(owner, '/servers/' + privateServer.id + '/channels', { name: 'Meet in voice', kind: 'voice' });
+    const voiceInvite = await api(owner, '/servers/' + privateServer.id + '/invites', { channelId: voice.id });
+    await api(owner, '/messages', { conversationId: dm.id, content: voiceInvite.url });
+    await recipient.getByRole('button', { name: 'Home', exact: true }).click();
+    await recipient.locator('.sidebar').getByRole('button', { name: new RegExp('DiscoveryOwner' + suffix) }).click();
+    const voiceCard = recipient.locator('.inline-channel-invite').filter({ hasText: 'Meet in voice' });
+    await voiceCard.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(recipient.locator('.gaming-voice')).toContainText('Meet in voice');
+    expect(recipient.context().pages()).toHaveLength(1);
+  } finally {
+    await Promise.all([owner.close(), recipient.close()]);
+  }
+});

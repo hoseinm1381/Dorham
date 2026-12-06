@@ -72,18 +72,8 @@ func (a *App) registerFeatures() {
 					delete(grants, name)
 				}
 			}
-			screen := featureSetting(tx, "screen")
-			visibility := Str(screen, "visibility")
-			if visibility == "" {
-				visibility = "hidden"
-			}
-			_, hd := grants["screen1080"]
-			if visibility == "selected" && !hd {
-				visibility = "hidden"
-			}
-			if visibility == "hidden" {
-				delete(grants, "screen1080")
-			}
+			// Older clients use this grant to show the now-public 1080p option.
+			grants["screen1080"] = int64(0)
 			announcements := []M{}
 			platform, version := r.Query("platform"), r.Query("version")
 			now := Now()
@@ -119,7 +109,7 @@ func (a *App) registerFeatures() {
 					}
 				}
 			}
-			response := M{"grants": grants, "screen": visibility, "voices": voices, "plusSelected": len(voices) > 0 && Bool(tx.One("SELECT speech_plus FROM users WHERE id=?", r.UID()), "speech_plus"), "announcements": announcements, "announcementBoundary": announcementBoundary, "communityBoundary": communityBoundary, "soundboard": settings["soundboard"] != false}
+			response := M{"grants": grants, "screen": "selected", "voices": voices, "plusSelected": len(voices) > 0 && Bool(tx.One("SELECT speech_plus FROM users WHERE id=?", r.UID()), "speech_plus"), "announcements": announcements, "announcementBoundary": announcementBoundary, "communityBoundary": communityBoundary, "soundboard": settings["soundboard"] != false}
 			response["clientFeatures"] = clientFeatures
 			memberships := map[string]bool{}
 			for _, member := range tx.All("SELECT server_id FROM members WHERE user_id=?", r.UID()) {
@@ -183,9 +173,6 @@ func (a *App) registerFeatures() {
 			return accountFeatureView(tx, uid)
 		})
 		a.featureChanged(uid)
-		if r.Body["feature"] == "screen1080" {
-			a.refreshHDPolicy()
-		}
 		if r.Body["rank"] != nil {
 			a.Hub.Notify("state:changed", M{})
 			a.Hub.Notify("voice:state:changed", M{})
@@ -277,8 +264,8 @@ func (a *App) setFeatureSettings(r *Request) any {
 	if id == "features" {
 		a.Hub.Notify("state:changed", M{})
 	}
-	if id == "features" || id == "screen" {
-		a.refreshHDPolicy()
+	if id == "screen" {
+		a.refreshHDBitrate()
 	}
 	return result
 }

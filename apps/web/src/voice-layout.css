@@ -68,3 +68,5 @@
 .voice-input-settings h3 { margin:0 0 14px; }
 .voice-input-settings p { color:#a4a8be; line-height:1.5; font-size:12px; }
 .voice-input-settings button[data-hotkey-capture] { min-height:38px; text-align:left; }
+
+.voice-warning-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }

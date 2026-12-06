@@ -77,6 +77,7 @@ async function start() {
       void desktop('setInCall', value).catch(console.error);
     },
     setLanguage: value => desktop('setLanguage', value),
+    setMiniWindow: value => desktop('setMiniWindow', value),
     configureVoiceHotkey: value => desktop('configureVoiceHotkey', value),
     onVoiceHotkey: listener => subscribe('desktop-voice-hotkey', listener),
   };

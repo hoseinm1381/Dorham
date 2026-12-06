@@ -22,12 +22,16 @@ function statusIcon(kind, off) {
  return svg;
 }
 const rows = new Map();
+const appearance = document.querySelector('.voice-art');
 window.voiceOverlay.onState(value => {
  if (!value) return;
  document.documentElement.dir = value.language === 'fa-IR' ? 'rtl' : 'ltr';
  document.title = 'Dorham voice — ' + value.channel;
  const list = document.getElementById('members'), wanted = new Set(), fa = value.language === 'fa-IR';
  document.body.style.opacity = String((value.opacity ?? 60) / 100);
+ appearance.dataset.layout = value.layout ?? 'classic';
+ appearance.dataset.avatarShape = value.avatarShape ?? 'round';
+ appearance.style.zoom = String(value.zoom ?? 1);
  const audience = document.getElementById('audience');
  const overflow = document.getElementById('overflow');
  if (overflow) {

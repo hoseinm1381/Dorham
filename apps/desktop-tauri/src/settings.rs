@@ -108,6 +108,23 @@ pub enum OverlayPosition {
     BottomRight,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayLayout {
+    #[default]
+    Classic,
+    Pills,
+    Tiles,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayAvatarShape {
+    #[default]
+    Round,
+    RoundedSquare,
+}
+
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", from = "StoredOverlayPreferences")]
 pub struct OverlayPreferences {
@@ -116,11 +133,23 @@ pub struct OverlayPreferences {
     pub opacity: u8,
     pub speakers_only: bool,
     pub monitor: Option<usize>,
+    pub layout: OverlayLayout,
+    pub avatar_shape: OverlayAvatarShape,
+    pub scale: u8,
 }
 
 impl Default for OverlayPreferences {
     fn default() -> Self {
-        Self { enabled: true, position: OverlayPosition::default(), opacity: 60, speakers_only: false, monitor: None }
+        Self {
+            enabled: true,
+            position: OverlayPosition::default(),
+            opacity: 60,
+            speakers_only: false,
+            monitor: None,
+            layout: OverlayLayout::default(),
+            avatar_shape: OverlayAvatarShape::default(),
+            scale: 100,
+        }
     }
 }
 
@@ -132,6 +161,9 @@ struct StoredOverlayPreferences {
     opacity: Option<u8>,
     speakers_only: bool,
     monitor: Option<usize>,
+    layout: OverlayLayout,
+    avatar_shape: OverlayAvatarShape,
+    scale: Option<i32>,
 }
 
 impl From<StoredOverlayPreferences> for OverlayPreferences {
@@ -142,6 +174,9 @@ impl From<StoredOverlayPreferences> for OverlayPreferences {
             opacity: value.opacity.unwrap_or(60).clamp(10, 100),
             speakers_only: value.speakers_only,
             monitor: value.monitor.filter(|index| *index < 32),
+            layout: value.layout,
+            avatar_shape: value.avatar_shape,
+            scale: value.scale.unwrap_or(100).clamp(75, 150) as u8,
         }
     }
 }
@@ -153,6 +188,7 @@ pub struct Settings {
     secret: Option<String>,
     pub voice_overlay: OverlayPreferences,
     pub download_folder: Option<String>,
+    pub window_placement: Option<crate::window_placement::Placement>,
     migrated: bool,
 }
 
@@ -324,11 +360,25 @@ mod tests {
         let legacy: OverlayPreferences = serde_json::from_str(r#"{"enabled":false,"position":"bottom-right"}"#).unwrap();
         assert!(legacy.enabled);
         assert_eq!(legacy.opacity, 60);
+        assert_eq!(legacy.layout, OverlayLayout::Classic);
+        assert_eq!(legacy.avatar_shape, OverlayAvatarShape::Round);
+        assert_eq!(legacy.scale, 100);
         let changed: OverlayPreferences = serde_json::from_str(r#"{"enabled":false,"opacity":10}"#).unwrap();
         assert!(!changed.enabled);
         assert_eq!(changed.opacity, 10);
         let invalid: OverlayPreferences = serde_json::from_str(r#"{"opacity":105}"#).unwrap();
         assert_eq!(invalid.opacity, 100);
+    }
+
+    #[test]
+    fn custom_overlay_appearance_round_trips() {
+        let prefs: OverlayPreferences = serde_json::from_str(
+            r#"{"enabled":true,"opacity":75,"layout":"tiles","avatarShape":"rounded-square","scale":300}"#,
+        ).unwrap();
+        let restored: OverlayPreferences = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        assert_eq!(restored.layout, OverlayLayout::Tiles);
+        assert_eq!(restored.avatar_shape, OverlayAvatarShape::RoundedSquare);
+        assert_eq!(restored.scale, 150);
     }
 
     #[test]

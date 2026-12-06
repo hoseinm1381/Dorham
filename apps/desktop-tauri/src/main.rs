@@ -9,6 +9,7 @@ mod session;
 mod settings;
 mod updater;
 mod webview;
+mod window_placement;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +26,7 @@ use tauri::{
 };
 use url::Url;
 use windows_core::HSTRING;
+use window_placement::Placement;
 
 const MAIN: &str = "main";
 const MAIN_DOCUMENT: &str = "https://localhost/index.html";
@@ -53,6 +55,55 @@ struct Host {
     in_call: AtomicBool,
     locked: AtomicBool,
     suspended: AtomicBool,
+    window_maximized: AtomicBool,
+    mini_window: Mutex<Option<Placement>>,
+}
+
+fn set_mini_window(window: &WebviewWindow, host: &Host, active: bool) -> tauri::Result<()> {
+    let mut saved = host.mini_window.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut opening_error = None;
+    if active {
+        if saved.is_some() {
+            return Ok(());
+        }
+        let previous = Placement::read(window, host.window_maximized.load(Ordering::Relaxed))?;
+        if previous.maximized {
+            window.unmaximize()?;
+        }
+        let result = (|| {
+            window.set_min_size(Some(tauri::LogicalSize::new(320.0, 215.0)))?;
+            window.set_size(tauri::LogicalSize::new(420.0, 275.0))?;
+            window.set_always_on_top(true)
+        })();
+        *saved = Some(previous);
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => opening_error = Some(error),
+        }
+    }
+    if let Some(previous) = saved.as_ref() {
+        window.set_always_on_top(false)?;
+        window.set_min_size(Some(tauri::LogicalSize::new(720.0, 540.0)))?;
+        previous.restore(window, false)?;
+        *saved = None;
+    }
+    opening_error.map_or(Ok(()), Err)
+}
+
+fn save_window_placement(window: &WebviewWindow) {
+    let host = window.state::<Host>();
+    let before_mini = *host.mini_window.lock().unwrap_or_else(|poison| poison.into_inner());
+    let placement = before_mini.or_else(|| {
+        Placement::read(window, host.window_maximized.load(Ordering::Relaxed)).ok()
+    });
+    if let (Some(placement), Ok(mut store)) = (placement, host.settings.lock()) {
+        if store.value.window_placement != Some(placement) {
+            let _ = store.change(|settings| {
+                settings.window_placement = Some(placement);
+                Ok(())
+            });
+        }
+    }
 }
 
 fn sync_call_resources(app: &AppHandle) {
@@ -111,6 +162,7 @@ enum DesktopRequest {
     SetMemoryIdle(bool),
     ConfigureVoiceHotkey(hotkeys::Preferences),
     SetLanguage(String),
+    SetMiniWindow(bool),
     IsVisible,
 }
 
@@ -150,6 +202,10 @@ fn desktop_command(window: WebviewWindow, request: DesktopRequest) -> Result<Val
             "platform": "windows",
         })),
         DesktopRequest::IsVisible => Ok(json!(visible(&window))),
+        DesktopRequest::SetMiniWindow(active) => {
+            set_mini_window(&window, &host, active).map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
         DesktopRequest::GetUpdateState => Ok(json!(host.updater.state())),
         DesktopRequest::GetCaptureCapabilities => Ok(json!({
             "sharedAudio": host.capture.lock().map_err(|_| "Screen capture unavailable")?.shared_audio(),
@@ -338,7 +394,10 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
         app.path().local_data_dir()?.join("Dorham/migration/electron-export-v1.json")
     };
     let settings = settings::Store::load(&profile, &migration)?;
+    let placement = settings.value.window_placement;
     app.manage(Host {
+        mini_window: Mutex::new(None),
+        window_maximized: AtomicBool::new(placement.is_some_and(|placement| placement.maximized)),
         profile: profile.clone(),
         benchmark,
         settings: Mutex::new(settings),
@@ -363,6 +422,8 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
             .min_inner_size(720.0, 540.0)
             .data_directory(profile.join("WebView2"))
             .use_https_scheme(true)
+            // Deliver Explorer drops as WebView2 File objects to the chat.
+            .disable_drag_drop_handler()
             .visible(false)
             .on_navigation(|url| url.as_str() == "about:blank" || trusted_main_url(url))
             .on_download(downloads::route)
@@ -391,7 +452,9 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
             Ok(())
         })();
         if result.is_ok() {
-            let _ = show.show();
+            if !placement.is_some_and(|placement| placement.restore(&show, true).is_ok()) {
+                let _ = show.show();
+            }
             publish_visibility(&show);
         } else {
             eprintln!("Could not initialize the bundled Dorham interface");
@@ -409,7 +472,15 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
                 window.app_handle().exit(0);
             }
         }
-        WindowEvent::Resized(_) | WindowEvent::Focused(_) => publish_visibility(&window),
+        WindowEvent::Resized(_) => {
+            if matches!(window.is_minimized(), Ok(false))
+                && let Ok(maximized) = window.is_maximized()
+            {
+                window.state::<Host>().window_maximized.store(maximized, Ordering::Relaxed);
+            }
+            publish_visibility(&window);
+        }
+        WindowEvent::Focused(_) => publish_visibility(&window),
         _ => {}
     });
 
@@ -517,8 +588,15 @@ fn main() {
             updater::update_prepare,
             updater::update_install,
         ])
-        .run(tauri::generate_context!())
-        .expect("start Dorham Desktop");
+        .build(tauri::generate_context!())
+        .expect("build Dorham Desktop")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { code: Some(0), .. })
+                && let Some(window) = app.get_webview_window(MAIN)
+            {
+                save_window_placement(&window);
+            }
+        });
 }
 
 #[cfg(test)]

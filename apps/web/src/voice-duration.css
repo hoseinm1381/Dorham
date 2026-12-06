@@ -1,0 +1,16 @@
+.channel-item > .voice-duration {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--mint, #83daba);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.channel-item > .voice-duration ~ .live-dot {
+  margin-left: 0;
+}
+
+.channel-item > svg {
+  flex-shrink: 0;
+}

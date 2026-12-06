@@ -3,10 +3,10 @@ import { io, type Socket } from 'socket.io-client';
 import instance from './instance.json';
 import { installNativeVisibility } from './native-visibility';
 import { setDesktopCaptureCapabilities } from '../../../packages/media/src/screen-capture';
-import { pauseBulkRequest, waitForBulkTransfer } from '../../../packages/media/src/network-pressure';
+import { pauseBulkRequest, reserveSpeechBandwidth, waitForBulkTransfer } from '../../../packages/media/src/network-pressure';
 import { localMediaBytes, readLocal, removeLocal, saveMedia, savePartialMedia, saveUpload, storageScope, storageSettings } from './offline-storage';
 import { prepareBrowserDownload, writeBrowserDownload } from './download-folder';
-declare global { interface Window { desktop?: { getDownloadFolder?(): Promise<string | null>; chooseDownloadFolder?(): Promise<string | null>; resetDownloadFolder?(): Promise<void>; onOverlayPreferences?(listener: (preferences: import('./WindowsVoiceOverlay').OverlayPreferences) => void): () => void; onVisibility?(listener: (visible: boolean) => void): () => void; getOverlay?(): Promise<import('./WindowsVoiceOverlay').OverlayPreferences>; configureOverlay?(value: import('./WindowsVoiceOverlay').OverlayPreferences): Promise<import('./WindowsVoiceOverlay').OverlayPreferences>; updateOverlay?(value: import('./WindowsVoiceOverlay').OverlayState): void; getServer(): Promise<string>; setServer(url: string): Promise<void>; getSecret(): Promise<string | null>; setSecret(secret: string | null): Promise<void>; setInCall(active: boolean): void; setLanguage?(value: string): Promise<void>; version?: string; getAppInfo?(): Promise<{version: string; platform: string}>; checkUpdate?(): Promise<{current: string; latest: string; available: boolean}>; installUpdate?(): Promise<{started: boolean}>; getUpdateState?(): Promise<import('./ReleaseProvider').WindowsUpdateState>; onUpdateState?(listener: (state: import('./ReleaseProvider').WindowsUpdateState) => void): () => void; prepareUpdate?(): Promise<void>; getCaptureCapabilities?(): Promise<{ sharedAudio: boolean }>; captureNativeVideo?(settings: import('../../../packages/media/src/screen-capture').ScreenCaptureSettings, audio: boolean): Promise<import('../../../packages/media/src/screen-capture').NativeVideo>; getCaptureSelection?(): Promise<{ sourceName: string; audioScope: 'none' | 'application' | 'system' } | null>; startCaptureAudio?(): Promise<{ id: string; sourceName: string; audioScope: 'application' | 'system' }>; stopCaptureAudio?(id: string): void; acknowledgeCaptureAudio?(id: string): void; onCaptureAudio?(listener: (packet: { id: string; pcm?: Uint8Array; error?: string }) => void): () => void; systemAudioSafe?: boolean; configureVoiceHotkey(value: import('../../../packages/contracts/src/voice-hotkeys').VoiceInputPreferences): Promise<{ supported: boolean }>; onVoiceHotkey(listener: (event: { type: 'down' | 'up' | 'release' | 'error' | 'ready'; message?: string; background?: boolean }) => void): () => void } } }
+declare global { interface Window { desktop?: { getDownloadFolder?(): Promise<string | null>; chooseDownloadFolder?(): Promise<string | null>; resetDownloadFolder?(): Promise<void>; onOverlayPreferences?(listener: (preferences: import('./WindowsVoiceOverlay').OverlayPreferences) => void): () => void; onVisibility?(listener: (visible: boolean) => void): () => void; getOverlay?(): Promise<import('./WindowsVoiceOverlay').OverlayPreferences>; configureOverlay?(value: import('./WindowsVoiceOverlay').OverlayPreferences): Promise<import('./WindowsVoiceOverlay').OverlayPreferences>; updateOverlay?(value: import('./WindowsVoiceOverlay').OverlayState): void; getServer(): Promise<string>; setServer(url: string): Promise<void>; getSecret(): Promise<string | null>; setSecret(secret: string | null): Promise<void>; setInCall(active: boolean): void; setMiniWindow?(active: boolean): Promise<void>; setLanguage?(value: string): Promise<void>; version?: string; getAppInfo?(): Promise<{version: string; platform: string}>; checkUpdate?(): Promise<{current: string; latest: string; available: boolean}>; installUpdate?(): Promise<{started: boolean}>; getUpdateState?(): Promise<import('./ReleaseProvider').WindowsUpdateState>; onUpdateState?(listener: (state: import('./ReleaseProvider').WindowsUpdateState) => void): () => void; prepareUpdate?(): Promise<void>; getCaptureCapabilities?(): Promise<{ sharedAudio: boolean }>; captureNativeVideo?(settings: import('../../../packages/media/src/screen-capture').ScreenCaptureSettings, audio: boolean): Promise<import('../../../packages/media/src/screen-capture').NativeVideo>; getCaptureSelection?(): Promise<{ sourceName: string; audioScope: 'none' | 'application' | 'system' } | null>; startCaptureAudio?(): Promise<{ id: string; sourceName: string; audioScope: 'application' | 'system' }>; stopCaptureAudio?(id: string): void; acknowledgeCaptureAudio?(id: string): void; onCaptureAudio?(listener: (packet: { id: string; pcm?: Uint8Array; error?: string }) => void): () => void; systemAudioSafe?: boolean; configureVoiceHotkey(value: import('../../../packages/contracts/src/voice-hotkeys').VoiceInputPreferences): Promise<{ supported: boolean }>; onVoiceHotkey(listener: (event: { type: 'down' | 'up' | 'release' | 'error' | 'ready'; message?: string; background?: boolean }) => void): () => void } } }
 const store = registerPlugin<any>('DorhamSecrets');
 const files = registerPlugin<any>('DorhamFiles');
 export const native = Capacitor.isNativePlatform() || (typeof window !== 'undefined' && Boolean(window.desktop));
@@ -140,15 +140,30 @@ export function connectSocket(): Socket {
 export type UploadDraft = { file: File; requestId: string; reserved?: { id: string; state: string; expiresAt: number; resumable?: boolean } };
 
 export async function cancelAttachmentUpload(conversationId: string, draft: UploadDraft) {
-  if (draft.reserved) await request(`/attachments/${draft.reserved.id}`, {}, 'DELETE');
-  await removeLocal(storageScope(), 'upload', conversationId).catch(() => {});
+  const scope = storageScope();
+  if (draft.reserved) {
+    for (let attempt = 0; ; attempt++) {
+      if (storageScope() !== scope) throw new Error('Your account changed. Reopen the upload to continue.');
+      try { await request(`/attachments/${draft.reserved.id}`, {}, 'DELETE'); break; }
+      catch (cause) {
+        // The server may still be unwinding the aborted PATCH.
+        if ((cause as { code?: string }).code !== 'UPLOAD_BUSY' || attempt >= 5) throw cause;
+        await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)));
+      }
+    }
+  }
+  await removeLocal(scope, 'upload', conversationId).catch(() => {});
 }
 
 export async function uploadAttachment(file: File, conversationId: string, signal?: AbortSignal, onProgress?: (bytes: number) => void, saved?: UploadDraft) {
   const scope = storageScope(), draft = saved || { file, requestId: crypto.randomUUID() };
   await saveUpload(scope, conversationId, draft).catch(() => {});
-  const reserved = draft.reserved ||= await request('/attachments', { name: file.name, size: file.size, conversationId, requestId: draft.requestId, resumable: true }, 'POST', true, { signal });
+  signal?.throwIfAborted();
+  // Keep the reservation response so cancellation can release the server's
+  // upload slot even when it happens while the reservation is being created.
+  const reserved = draft.reserved ||= await request('/attachments', { name: file.name, size: file.size, conversationId, requestId: draft.requestId, resumable: true }, 'POST');
   await saveUpload(scope, conversationId, draft).catch(() => {});
+  signal?.throwIfAborted();
   const finished = async () => {
     await removeLocal(scope, 'upload', conversationId).catch(() => {});
     return { id: reserved.id, name: file.name, size: file.size, expiresAt: reserved.expiresAt, available: true };
@@ -304,9 +319,36 @@ export async function consumeSharedAndroidImage(): Promise<File | undefined> {
   return new File([bytes], name, { type });
 }
 
-export async function speechAudio(id: string) {
-  await maintainSession();
-  const response = await fetch(`${base}/api/v1/voice/tts/${encodeURIComponent(id)}/audio`, { credentials: 'include', headers: access ? { Authorization: `Bearer ${access}` } : {}, cache: 'no-store', signal: AbortSignal.timeout(10000) });
-  if (!response.ok) throw Error('Speech audio is unavailable.');
-  return response.arrayBuffer();
+export async function speechAudio(id: string, expiresAt: number, cancelled: AbortSignal) {
+  const signal = AbortSignal.any([cancelled, AbortSignal.timeout(Math.max(0, expiresAt - Date.now()))]);
+  let releaseBandwidth: (() => void) | undefined;
+  // Small clips on a fast connection can finish without interrupting downloads.
+  const priorityTimer = setTimeout(() => { if (!signal.aborted) releaseBandwidth = reserveSpeechBandwidth(); }, 750);
+  try {
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      try {
+        await maintainSession();
+        signal.throwIfAborted();
+        const response = await fetch(`${base}/api/v1/voice/tts/${encodeURIComponent(id)}/audio`, {
+          credentials: 'include', headers: access ? { Authorization: `Bearer ${access}` } : {},
+          cache: 'no-store', priority: 'high', signal,
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw Object.assign(new Error('Speech audio is unavailable.'), { status: response.status });
+        }
+        return await response.arrayBuffer();
+      } catch (cause) {
+        signal.throwIfAborted();
+        const status = (cause as { status?: number })?.status;
+        const temporary = cause instanceof TypeError || status === 408 || status === 429 || (status !== undefined && status >= 500);
+        if (!temporary || attempt === 2) throw cause;
+        await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+      }
+    }
+  } finally {
+    clearTimeout(priorityTimer);
+    releaseBandwidth?.();
+  }
 }

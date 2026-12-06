@@ -98,6 +98,17 @@ test('deafen is distinct from microphone mute in voice participant lists', async
   const observer = await browser.newPage({ permissions: ['microphone'], viewport: { width: 1100, height: 800 } });
   const suffix = Date.now().toString().slice(-7), name = `DeafenA${suffix}`;
   try {
+    await speaker.addInitScript(() => {
+      const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      const tracks: MediaStreamTrack[] = [];
+      (window as any).__deafenMicrophones = tracks;
+      navigator.mediaDevices.getUserMedia = async options => {
+        const stream = await original(options);
+        tracks.push(...stream.getAudioTracks());
+        return stream;
+      };
+    });
+    await instrument(observer);
     await register(speaker, name);
     await register(observer, `DeafenB${suffix}`);
     const server = await api(speaker, '/servers', { name: 'Deafen lab' });
@@ -109,13 +120,26 @@ test('deafen is distinct from microphone mute in voice participant lists', async
     const row = observer.getByLabel('Participants in Lounge').getByRole('button').filter({ hasText: name });
     const muted = row.getByRole('img', { name: 'Muted', exact: true });
     const deafened = row.getByRole('img', { name: 'Deafened', exact: true });
-    await speaker.getByRole('button', { name: 'Mute microphone', exact: true }).click();
-    await expect(muted).toBeVisible();
+    await expect(speaker.getByRole('button', { name: 'Mute microphone', exact: true })).toBeVisible();
     await speaker.getByRole('button', { name: 'Deafen', exact: true }).click();
+    const unmute = speaker.getByRole('button', { name: 'Unmute microphone', exact: true });
+    const warning = speaker.getByRole('dialog', { name: 'Talk while deafened?' });
+    await unmute.click();
+    await warning.getByRole('button', { name: 'Keep microphone muted' }).click();
+    await expect(unmute).toBeVisible();
+    await unmute.click();
+    await warning.getByRole('button', { name: 'Turn on microphone' }).click();
+    await expect(speaker.getByRole('button', { name: 'Mute microphone', exact: true })).toBeVisible();
+    await expect(speaker.getByRole('button', { name: 'Undeafen', exact: true })).toBeVisible();
     await expect(deafened).toBeVisible();
     await expect(muted).toHaveCount(0);
 
     await observer.getByRole('button', { name: 'Lounge', exact: true }).click();
+    const microphoneEnabled = () => speaker.evaluate(() => ((window as any).__deafenMicrophones as MediaStreamTrack[]).some(track => track.readyState === 'live' && track.enabled));
+    await expect.poll(microphoneEnabled).toBe(true);
+    await expect.poll(async () => (await stats(observer)).some(r => r.type === 'inbound-rtp' && r.kind === 'audio' && r.totalSamplesReceived > 0)).toBe(true);
+    await speaker.getByRole('button', { name: 'Mute microphone', exact: true }).click();
+    await expect.poll(microphoneEnabled).toBe(false);
     await observer.getByRole('button', { name: /^Show participants/ }).click();
     const participant = observer.getByRole('dialog', { name: 'Members', exact: true }).locator('.mobile-participants button').filter({ hasText: name });
     await expect(participant.getByRole('img', { name: 'Deafened', exact: true })).toBeVisible();

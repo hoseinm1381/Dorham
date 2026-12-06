@@ -42,11 +42,52 @@ export async function proveDeferredTts(page: Page, server: string, listenerToken
     await page.getByRole('button', { name: 'Open Owned speech lifecycle', exact: true }).click();
     await page.getByRole('button', { name: 'Lounge', exact: true }).click();
     await expect(page.locator('.voice-panel')).toContainText('Listening only', { timeout: 20000 });
-    await api('/messages', speaker.accessToken, { conversationId: chat.conversationId, content: 'Owned voice TTS fixture', tts: true });
-    await expect.poll(() => page.evaluate<number[]>('window.__ownedSpeechPlayback.map(clip => clip.seconds)'), { timeout: 15000 }).toContain(0.5);
+    const speechRoute = '**/api/v1/voice/tts/*/audio';
+    let weakAttempts = 0;
+    await page.route(speechRoute, async route => {
+      if (++weakAttempts === 1) {
+        await route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': 'https://localhost', 'Access-Control-Allow-Credentials': 'true' } });
+        return;
+      }
+      const response = await route.fetch();
+      await new Promise(resolve => setTimeout(resolve, 10500));
+      await route.fulfill({ response });
+    });
+    await api('/messages', speaker.accessToken, {
+      conversationId: chat.conversationId, content: 'Owned voice TTS fixture',
+      speech: { channelId: voice.id, epoch: joined.data.epoch, sentAt: Date.now() },
+    });
+    await expect.poll(() => page.evaluate<number[]>('window.__ownedSpeechPlayback.map(clip => clip.seconds)'), { timeout: 22000 }).toContain(0.5);
+    expect(weakAttempts).toBe(2);
+    await page.unroute(speechRoute);
     await page.getByRole('button', { name: 'Disconnect voice', exact: true }).click();
     await expect.poll(() => page.evaluate<string[]>('window.__ownedSpeechPlayback.map(clip => clip.context.state)')).toEqual(['closed']);
-    console.log(JSON.stringify({ packagedTtsPlayed: true, ttsContextClosedOnLeave: true }));
+
+    const sentSpeech = new Set<string>();
+    actor.on('voice:tts', ({ messageId }: { messageId: string }) => sentSpeech.add(messageId));
+    await page.getByRole('button', { name: 'Lounge', exact: true }).click();
+    await expect(page.locator('.voice-panel')).toContainText('Listening only', { timeout: 20000 });
+    const checkbox = page.getByRole('checkbox', { name: 'Send as TTS', exact: true });
+    const input = page.getByRole('textbox', { name: 'Message', exact: true });
+    const send = page.getByRole('button', { name: 'Send message', exact: true });
+    await checkbox.check();
+    await input.fill('First Windows speech message');
+    const firstSentAt = Date.now();
+    await send.click();
+    await expect.poll(() => sentSpeech.size, { timeout: 15000 }).toBe(1);
+    await expect(checkbox).toBeChecked();
+    await input.fill('Second Windows speech message');
+    await page.waitForTimeout(Math.max(0, 4100 - (Date.now() - firstSentAt)));
+    await input.press('Enter');
+    await expect.poll(() => sentSpeech.size, { timeout: 15000 }).toBe(2);
+    await expect(checkbox).toBeChecked();
+    await checkbox.uncheck();
+    await input.fill('Windows speech is off');
+    await send.click();
+    await expect(page.getByTestId('message').last()).toContainText('Windows speech is off');
+    await expect(checkbox).not.toBeChecked();
+    console.log(JSON.stringify({ packagedTtsPlayedAfterSlowRetry: true, ttsContextClosedOnLeave: true,
+      consecutiveWindowsSpeechMessages: sentSpeech.size, checkboxStayedChecked: true, checkboxStaysOff: true }));
   } finally {
     actor.disconnect();
   }

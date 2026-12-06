@@ -38,7 +38,7 @@ export class DeferredTransport implements MediaTransport {
     }
     return this.loading;
   }
-  async join(channelId: string) { const epoch = this.generation, inner = await this.load(); if (epoch !== this.generation || this.destroyed) return; await inner.join(channelId); }
+  async join(channelId: string, transferEpoch?: string) { const epoch = this.generation, inner = await this.load(); if (epoch !== this.generation || this.destroyed) return; await inner.join(channelId, transferEpoch); }
   async leave() { this.generation++; await this.inner?.leave(); }
   async destroy() { this.destroyed = true; this.generation++; await this.inner?.destroy(); this.inner = null; }
   async reconnect() { await this.inner?.reconnect(); }

@@ -55,6 +55,8 @@ export async function prepareBrowserDownload() {
 }
 
 export async function writeBrowserDownload(folder: Directory, name: string, data: Blob | ReadableStream<Uint8Array>, signal?: AbortSignal) {
+  // Windows-compatible filenames also exclude every ASCII control character.
+  // eslint-disable-next-line no-control-regex
   const clean = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').slice(0, 180) || 'download';
   const dot = clean.lastIndexOf('.');
   const base = dot > 0 ? clean.slice(0, dot) : clean;

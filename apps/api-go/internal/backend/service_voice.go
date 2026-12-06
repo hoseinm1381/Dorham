@@ -9,7 +9,7 @@ import (
 
 func ShareView(row M, c Config) M {
 	fps := int64(15)
-	if S(row["tier"]) == "standard" {
+	if S(row["tier"]) == "standard" || N(row["quality_height"]) == 1080 {
 		fps = 30
 	}
 	result := M{"id": row["id"], "channelId": row["channel_id"], "userId": row["user_id"], "expiresAt": N(row["expires_at"]), "tier": row["tier"], "startedAt": N(row["started_at"]), "requestedFrameRate": N(row["requested_fps"]), "maxFrameRate": min(fps, int64(c.ScreenMaxFrameRate)), "includeAudio": B(row["include_audio"]), "policyRevision": N(row["policy_revision"])}
@@ -20,7 +20,6 @@ func ShareView(row M, c Config) M {
 }
 func ReconcileShares(tx *DB, c Config) {
 	tx.Run("DELETE FROM share_leases WHERE expires_at<?", Now())
-	reconcileHD(tx, c)
 	available := max(0, int64(c.StandardShareSlots)-N(tx.One("SELECT COUNT(*) AS count FROM share_leases WHERE tier='standard'")["count"]))
 	if available == 0 {
 		return
@@ -63,9 +62,12 @@ func (s *Service) MaintainRoom(tx *DB, id string, sweep ...bool) {
 	}
 	tx.Run("INSERT INTO coordinators(channel_id,user_id,epoch,expires_at) VALUES(?,?,?,?) ON CONFLICT(channel_id) DO UPDATE SET user_id=excluded.user_id,epoch=excluded.epoch,expires_at=excluded.expires_at", id, serviceNullString(S(chosen["user_id"])), epoch, expiry)
 }
+
+const voiceSessionStart = "MIN(COALESCE(NULLIF(session_started_at,0),joined_at)) AS started_at"
+
 func (s *Service) voiceDirectoryAt(uid string, tx *DB, now int64) []M {
 	rooms := []M{}
-	for _, ch := range tx.All("SELECT DISTINCT channel_id FROM voice_members WHERE heartbeat>=?", now-30000) {
+	for _, ch := range tx.All("SELECT channel_id,"+voiceSessionStart+" FROM voice_members WHERE heartbeat>=? GROUP BY channel_id", now-30000) {
 		id := S(ch["channel_id"])
 		if serviceAttempt(func() { s.Channel(tx, uid, id) }) != nil {
 			continue
@@ -80,7 +82,7 @@ func (s *Service) voiceDirectoryAt(uid string, tx *DB, now int64) []M {
 				members = append(members, M{"user": bot["user"], "kind": "music", "muted": false, "deafened": false, "serverMuted": false, "serverDeafened": bot["serverDeafened"]})
 			}
 		}
-		rooms = append(rooms, M{"channelId": id, "members": members, "shares": N(shares["count"])})
+		rooms = append(rooms, M{"channelId": id, "members": members, "shares": N(shares["count"]), "startedAt": N(ch["started_at"])})
 	}
 	return rooms
 }
@@ -106,6 +108,9 @@ func (s *Service) RoomView(tx *DB, id string) M {
 	}
 	coordinator := tx.One("SELECT * FROM coordinators WHERE channel_id=?", id)
 	result := M{"channelId": id, "members": members, "shares": shares, "coordinatorId": serviceNullString(S(coordinator["user_id"])), "coordinatorEpoch": N(coordinator["epoch"]), "transport": s.C.MediaTransport}
+	if startedAt := N(tx.One("SELECT "+voiceSessionStart+" FROM voice_members WHERE channel_id=? AND heartbeat>=?", id, Now()-30000)["started_at"]); startedAt > 0 {
+		result["startedAt"] = startedAt
+	}
 	if s.MusicEnabled {
 		bot := musicRoster(tx, id)
 		if bot != nil {
@@ -164,6 +169,10 @@ func (s *Service) IceServers(uid string) []M {
 	return out
 }
 func (s *Service) JoinVoice(uid, socket, id string, eligible bool, session ...string) M {
+	return s.joinVoice(uid, socket, id, eligible, "", session...)
+}
+
+func (s *Service) joinVoice(uid, socket, id string, eligible bool, transferEpoch string, session ...string) M {
 	access := s.Channel(s.DB, uid, id)
 	Check(S(access["kind"]) == "voice", 400, "NOT_VOICE", "Select a voice channel.")
 	ice := s.IceServers(uid)
@@ -180,18 +189,27 @@ func (s *Service) JoinVoice(uid, socket, id string, eligible bool, session ...st
 		Check(N(ch["timeoutUntil"]) <= Now(), 403, "TIMED_OUT", "You are timed out in this server.")
 		s.MaintainRoom(tx, id)
 		previous := tx.One("SELECT * FROM voice_members WHERE user_id=?", uid)
+		if transferEpoch != "" {
+			Check(Str(previous, "epoch") == transferEpoch && Str(previous, "socket_id") != socket && Str(previous, "channel_id") == id, 409, "VOICE_TRANSFER_CHANGED", "The call changed on your other device. Try again.")
+		}
 		if previous != nil && S(previous["socket_id"]) == socket && S(previous["channel_id"]) == id {
 			return M{"epoch": previous["epoch"], "room": s.RoomView(tx, id)}
 		}
 		count := N(tx.One("SELECT COUNT(*) AS count FROM voice_members WHERE channel_id=? AND user_id<>?", id, uid)["count"])
 		Check(!B(ch["locked"]) || serviceIn(S(ch["role"]), "owner", "administrator"), 403, "VOICE_LOCKED", "This voice channel is locked.")
 		Check(count < min(N(ch["user_limit"]), int64(s.C.MaxVoice)), 409, "ROOM_FULL", "Voice channel is full.")
+		now := Now()
+		// All occupants carry the original start so the room keeps it even
+		// after the first person leaves. Read it before replacing a same-room device.
+		startedAt := N(tx.One("SELECT "+voiceSessionStart+" FROM voice_members WHERE channel_id=? AND heartbeat>=?", id, now-30000)["started_at"])
+		if startedAt == 0 {
+			startedAt = now
+		}
 		tx.Run("DELETE FROM voice_members WHERE user_id=?", uid)
 		epoch := ID()
-		now := Now()
 		restriction := tx.One("SELECT * FROM voice_restrictions WHERE channel_id=? AND user_id=?", id, uid)
 		serverMuted := !B(Obj(ch["permissions"])["speak"]) || B(restriction["muted"])
-		tx.Run("INSERT INTO voice_members(user_id,channel_id,socket_id,epoch,server_muted,server_deafened,eligible,heartbeat,joined_at) VALUES(?,?,?,?,?,?,?,?,?)", uid, id, socket, epoch, serviceBoolInt(serverMuted), serviceBoolInt(B(restriction["deafened"])), serviceBoolInt(eligible), now, now)
+		tx.Run("INSERT INTO voice_members(user_id,channel_id,socket_id,epoch,server_muted,server_deafened,eligible,heartbeat,joined_at,session_started_at) VALUES(?,?,?,?,?,?,?,?,?,?)", uid, id, socket, epoch, serviceBoolInt(serverMuted), serviceBoolInt(B(restriction["deafened"])), serviceBoolInt(eligible), now, now, startedAt)
 		if previous != nil && S(previous["channel_id"]) != id {
 			s.MaintainRoom(tx, S(previous["channel_id"]))
 		}
@@ -291,7 +309,7 @@ func (s *Service) Share(uid, socket, rid string, stop, includeAudio bool, reques
 		lease := ID()
 		bitrate := int64(0)
 		if height == 1080 {
-			bitrate = screenHDAdmission(tx, uid, s.C)
+			bitrate = screenHDBitrate(tx, s.C)
 		}
 		tx.Run("INSERT INTO share_leases(id,user_id,channel_id,expires_at,tier,started_at,requested_fps,include_audio,policy_revision,quality_height,quality_bitrate) VALUES(?,?,?,?,?,?,15,?,1,?,?)", lease, uid, id, now+30000, tier, now, serviceBoolInt(includeAudio), height, bitrate)
 		return M{"lease": ShareView(tx.One("SELECT * FROM share_leases WHERE id=?", lease), s.C)}
@@ -310,7 +328,7 @@ func (s *Service) UpdateShare(uid, socket, rid string, body M) M {
 		if requested := N(body["height"]); requested != 0 && requested != height {
 			height, bitrate = requested, 0
 			if height == 1080 {
-				bitrate = screenHDAdmission(tx, uid, s.C)
+				bitrate = screenHDBitrate(tx, s.C)
 			}
 		}
 		if N(body["frameRate"]) > 0 {

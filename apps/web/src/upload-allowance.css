@@ -3,6 +3,25 @@
 .file-composer .upload-attach { display:grid; place-items:center; width:28px; height:28px; padding:0; flex-shrink:0; border:1px solid transparent; border-radius:7px; color:#a6acc0; }
 .file-composer .upload-attach:hover,.file-composer .upload-attach:focus-within { border-color:#9184d2; color:#e0daff; background:#ffffff06; }
 .upload-attach .upload-label { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.upload-drop-hint { display:none; color:var(--muted,#a6acc0); font-size:11px; }
+@media (hover:hover) and (min-width:1000px) { .upload-drop-hint { display:inline; } }
+.chat-file-drop {
+  position:absolute;
+  inset:8px;
+  z-index:30;
+  display:grid;
+  place-items:center;
+  padding:16px;
+  border:2px dashed var(--accent,#aa9cf1);
+  border-radius:12px;
+  background:color-mix(in srgb, var(--panel,#1e2030) 92%, transparent);
+  pointer-events:none;
+  text-align:center;
+}
+.chat-file-drop>div { display:grid; justify-items:center; gap:8px; color:var(--text,#e5e1f2); }
+.chat-file-drop svg { color:var(--accent,#aa9cf1); }
+.chat-file-drop strong { font-size:18px; }
+.chat-file-drop small { color:var(--muted,#a6acc0); font-size:12px; }
 .upload-allowance { display:flex; align-items:center; gap:7px; min-width:0; color:#8f98ad; font-size:10px; line-height:1.4; }
 .upload-allowance progress { appearance:none; border:0; width:clamp(45px,9vw,120px); height:4px; border-radius:4px; overflow:hidden; background:#373a48; accent-color:#9487dc; flex-shrink:1; }
 .upload-allowance progress::-webkit-progress-bar { background:#373a48; border-radius:4px; }

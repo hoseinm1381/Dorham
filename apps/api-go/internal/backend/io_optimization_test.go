@@ -6,6 +6,44 @@ import (
 	"testing"
 )
 
+func TestVoiceSessionDurationFollowsRoomOccupancy(t *testing.T) {
+	f := newCoreFixture(t)
+	first, second := f.users["member"], f.users["second"]
+	assertStart := func(want int64) {
+		t.Helper()
+		directory := f.s.VoiceDirectory(first)
+		if want == 0 {
+			if len(directory) != 0 || f.s.Room(first, f.voice)["startedAt"] != nil {
+				t.Fatal("an empty room still exposes a start time")
+			}
+			return
+		}
+		if len(directory) != 1 || N(directory[0]["startedAt"]) != want || N(f.s.Room(first, f.voice)["startedAt"]) != want {
+			t.Fatalf("room and directory must both report %d, got %v", want, directory)
+		}
+	}
+	assertStart(0)
+	f.s.JoinVoice(first, "first", f.voice, true)
+	started := Now() - 65000
+	f.db.Run("UPDATE voice_members SET session_started_at=? WHERE user_id=?", started, first)
+	f.s.JoinVoice(second, "second", f.voice, true)
+	assertStart(started)
+	f.s.VoiceAction(first, "first", "leave")
+	assertStart(started)
+	f.s.JoinVoice(second, "second-device", f.voice, true)
+	assertStart(started)
+	f.db.Run("UPDATE voice_members SET heartbeat=? WHERE user_id=?", Now()-31000, second)
+	assertStart(0)
+	joined := f.s.JoinVoice(first, "new", f.voice, true)
+	newStart := N(Obj(joined["room"])["startedAt"])
+	if newStart <= started {
+		t.Fatalf("room reused the previous session start, got %d", newStart)
+	}
+	assertStart(newStart)
+	f.s.VoiceAction(first, "new", "leave")
+	assertStart(0)
+}
+
 func TestRuntimeVoiceHeartbeatsDoNotWriteWALAndCascadesRollback(t *testing.T) {
 	f := newCoreFixture(t)
 	f.s.C.MediaTransport = "livekit"

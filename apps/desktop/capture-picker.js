@@ -3,7 +3,7 @@ let model, selected = '', tab = 'window', busy = false;
 const byId = id => document.getElementById(id);
 const previews = new Map();
 let previewGeneration = 0, previewLoading = false, previewActive = false, previewTimer;
-const translations = { 'Choose what to share': 'انتخاب منبع اشتراک‌گذاری', 'Refresh': 'تازه‌سازی', 'Applications': 'برنامه‌ها', 'Screens': 'نمایشگرها', 'Search sources': 'جست‌وجوی منبع', 'Share sound': 'اشتراک صدا', 'No sound': 'بدون صدا', 'Selected application only': 'فقط برنامهٔ انتخاب‌شده', 'Computer sound, excluding Dorham': 'صدای رایانه به‌جز دورهم', 'Cancel': 'لغو', 'Share': 'اشتراک‌گذاری', 'Choose a source to continue.': 'برای ادامه یک منبع انتخاب کنید.', 'No matching sources. Try Refresh.': 'منبعی یافت نشد. فهرست را تازه‌سازی کنید.', 'Only sound from the selected application is shared.': 'فقط صدای برنامهٔ انتخاب‌شده به اشتراک گذاشته می‌شود.', 'Other apps may be audible. Dorham call audio is excluded.': 'صدای برنامه‌های دیگر ممکن است شنیده شود. صدای تماس دورهم ارسال نمی‌شود.', 'Video only. No application or computer sound is shared.': 'فقط تصویر ارسال می‌شود؛ صدای برنامه یا رایانه ارسال نمی‌شود.', 'Unable to list sources. Try Refresh.': 'فهرست منابع در دسترس نیست. دوباره تازه‌سازی کنید.', 'The source could not be shared. Refresh and choose again.': 'اشتراک این منبع ممکن نشد. فهرست را تازه‌سازی و دوباره انتخاب کنید.' };
+const translations = { 'Choose what to share': 'انتخاب منبع اشتراک‌گذاری', 'Refresh': 'تازه‌سازی', 'Applications': 'برنامه‌ها', 'Screens': 'نمایشگرها', 'Search sources': 'جست‌وجوی منبع', 'Share sound': 'اشتراک صدا', 'No sound': 'بدون صدا', 'Selected application only': 'فقط برنامهٔ انتخاب‌شده', 'Computer sound, excluding Dorham': 'صدای رایانه به‌جز دورهم', 'Cancel': 'لغو', 'Share': 'اشتراک‌گذاری', 'Choose a source to continue.': 'برای ادامه یک منبع انتخاب کنید.', 'No matching sources. Try Refresh.': 'منبعی یافت نشد. فهرست را تازه‌سازی کنید.', 'Only sound from the selected application is shared.': 'فقط صدای برنامهٔ انتخاب‌شده به اشتراک گذاشته می‌شود.', 'Other apps may be audible. Dorham call audio is excluded.': 'صدای برنامه‌های دیگر ممکن است شنیده شود. صدای تماس دورهم ارسال نمی‌شود.', 'Video only. No application or computer sound is shared.': 'فقط تصویر ارسال می‌شود؛ صدای برنامه یا رایانه ارسال نمی‌شود.', 'Finding screens and windows…': 'در حال یافتن نمایشگرها و پنجره‌ها…', 'Unable to list sources. Try Refresh.': 'فهرست منابع در دسترس نیست. دوباره تازه‌سازی کنید.', 'The source could not be shared. Refresh and choose again.': 'اشتراک این منبع ممکن نشد. فهرست را تازه‌سازی و دوباره انتخاب کنید.' };
 const text = value => model?.language === 'fa-IR' ? translations[value] || value : value;
 translations['Loading preview…'] = 'در حال بارگیری پیش‌نمایش…';
 translations['Preview unavailable'] = 'پیش‌نمایش در دسترس نیست';
@@ -121,6 +121,7 @@ function render() {
 }
 async function refresh() {
   if (busy) return; busy = true; byId('refresh').disabled = true;
+  byId('status').textContent = text('Finding screens and windows…');
   try {
     model = await window.capturePicker.model(); document.documentElement.lang = model.language; document.documentElement.dir = model.language === 'fa-IR' ? 'rtl' : 'ltr';
     previewGeneration++; previews.clear();

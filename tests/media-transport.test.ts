@@ -137,11 +137,11 @@ it('simulates independent uplink and downlink congestion through the screen tran
     expect(video.setVideoFPS).toHaveBeenLastCalledWith(0);
     uplink = 262000;
     await sample();
-    expect(encoding).toMatchObject({ maxBitrate: 160000, maxFramerate: 14, scaleResolutionDownBy: 720 / 432 });
+    expect(encoding).toMatchObject({ maxBitrate: 160000, maxFramerate: 10, scaleResolutionDownBy: 1 });
     expect(video.setVideoFPS).toHaveBeenLastCalledWith(0);
     uplink = 149000;
     await sample();
-    expect(encoding).toMatchObject({ maxBitrate: 40000, maxFramerate: 6, scaleResolutionDownBy: 3 });
+    expect(encoding).toMatchObject({ maxBitrate: 40000, maxFramerate: 3, scaleResolutionDownBy: 1 });
     uplink = 700000;
     await sample();
     expect(encoding.maxBitrate).toBeGreaterThan(40000);
@@ -150,9 +150,9 @@ it('simulates independent uplink and downlink congestion through the screen tran
     expect(encoding).toEqual(baseline);
     const writesBeforeViewerLoss = sender.setParameters.mock.calls.length;
     await sample(95, 5);
-    expect(video.setVideoFPS).toHaveBeenLastCalledWith(10);
+    expect(video.setVideoFPS).toHaveBeenLastCalledWith(9);
     await sample(80, 20);
-    expect(video.setVideoFPS).toHaveBeenLastCalledWith(4);
+    expect(video.setVideoFPS).toHaveBeenLastCalledWith(1);
     expect(sound.setEnabled).toHaveBeenLastCalledWith(false);
     expect(video.setEnabled).not.toHaveBeenCalledWith(false);
     expect(mic.setEnabled).not.toHaveBeenCalled();
@@ -187,6 +187,7 @@ it('passes selected-window audio to native Chrome and publishes screen audio ind
   const video = { kind: 'video', readyState: 'live', clone: vi.fn(() => videoClone), stop: vi.fn(), getSettings: () => ({ displaySurface: 'window' }) };
   const audio = { kind: 'audio', clone: vi.fn(() => audioClone), stop: vi.fn(), getSettings: () => ({ channelCount: 2 }) };
   try {
+    const joining = f.transport.join('room'); f.release(); await joining;
     const participant = (f.transport as any).media.localParticipant, published = new Map();
     participant.permissions = { canPublish: true, canPublishSources: [] };
     const capture = vi.fn(async (options: any) => ({ getVideoTracks: () => [video], getAudioTracks: () => options.audio ? [audio] : [], getTracks: () => options.audio ? [video, audio] : [video] }));
@@ -232,6 +233,7 @@ it('stops native window tracks and releases the lease if publication fails', asy
   const f = fixture(), stop = vi.fn(), stopClone = vi.fn();
   const video = { kind: 'video', readyState: 'live', stop, clone: () => ({ stop: stopClone }), getSettings: () => ({ displaySurface: 'window' }) };
   try {
+    const joining = f.transport.join('room'); f.release(); await joining;
     (navigator.mediaDevices as any).getDisplayMedia = async () => ({ getVideoTracks: () => [video], getAudioTracks: () => [], getTracks: () => [video] });
     const participant = (f.transport as any).media.localParticipant;
     participant.permissions = { canPublish: true, canPublishSources: [] };
@@ -246,15 +248,50 @@ it('cancelling a native picker stops its late tracks without publishing them', a
   const f = fixture(), stop = vi.fn(), video = { kind: 'video', stop, getSettings: () => ({}) };
   let acquired!: (stream: any) => void;
   try {
+    const joining = f.transport.join('room'); f.release(); await joining;
     const capture = vi.fn(() => new Promise(resolve => { acquired = resolve; }));
     (navigator.mediaDevices as any).getDisplayMedia = capture;
     const participant = (f.transport as any).media.localParticipant;
     participant.permissions = { canPublish: true, canPublishSources: [] };
-    (f.socket as any).timeout = () => ({ emit: (_name: string, _body: any, reply: any) => reply(null, { ok: true, data: { lease: { id: 'screen', includeAudio: true, policyRevision: 1 } } }) });
+    participant.publishTrack.mockClear();
+    const control = vi.fn((_name, _body, reply) => reply(null, { ok: true, data: {} }));
+    (f.socket as any).timeout = () => ({ emit: control });
     const pending = f.transport.startShare('720p15', { includeAudio: true }), rejected = expect(pending).rejects.toThrow('cancelled');
-    await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce()); await f.transport.stopShare();
+    expect(capture).toHaveBeenCalledOnce();
+    expect(control).not.toHaveBeenCalled();
+    await f.transport.stopShare();
     acquired({ getVideoTracks: () => [video], getAudioTracks: () => [], getTracks: () => [video] });
     await rejected; expect(stop).toHaveBeenCalled(); expect(participant.publishTrack).not.toHaveBeenCalled();
+    expect(control).not.toHaveBeenCalled();
+  } finally { await f.transport.destroy(); }
+});
+it('opens the picker before a slow server reply and applies the granted quality before sending', async () => {
+  const f = fixture();
+  const video = { kind: 'video', readyState: 'live', applyConstraints: vi.fn(async () => {}), stop: vi.fn(), clone: () => ({ stop: vi.fn() }), getSettings: () => ({}) };
+  let choose!: (stream: unknown) => void;
+  let grant!: (err: null, result: unknown) => void;
+  try {
+    const joining = f.transport.join('room'); f.release(); await joining;
+    const capture = vi.fn(() => new Promise(resolve => { choose = resolve; }));
+    (navigator.mediaDevices as any).getDisplayMedia = capture;
+    const participant = (f.transport as any).media.localParticipant;
+    participant.permissions = { canPublish: true, canPublishSources: [] };
+    participant.publishTrack.mockClear();
+    const control = vi.fn((name, _body, reply) => {
+      if (name === 'share:start') grant = reply;
+      else reply(null, { ok: true, data: {} });
+    });
+    (f.socket as any).timeout = () => ({ emit: control });
+    const pending = f.transport.startShare('720p30');
+    expect(capture).toHaveBeenCalledOnce();
+    expect(control).not.toHaveBeenCalled();
+    choose({ getVideoTracks: () => [video], getAudioTracks: () => [], getTracks: () => [video] });
+    await vi.waitFor(() => expect(grant).toBeDefined());
+    expect(participant.publishTrack).not.toHaveBeenCalled();
+    grant(null, { ok: true, data: { lease: { id: 'screen', includeAudio: false, maxFrameRate: 15 } } });
+    await pending;
+    expect(video.applyConstraints).toHaveBeenCalledWith(expect.objectContaining({ frameRate: { ideal: 15, max: 15 } }));
+    expect(participant.publishTrack).toHaveBeenCalledOnce();
   } finally { await f.transport.destroy(); }
 });
 it('coalesces overlapping microphone state acknowledgements without losing the final mute', async () => {
@@ -341,6 +378,7 @@ it('applies live screen limits and keeps the new bandwidth for later quality and
     let parameters:any={encodings:[{active:true,maxBitrate:402000,maxFramerate:15}]};
     const sender={getParameters:()=>structuredClone(parameters),setParameters:vi.fn(async(value:any)=>{parameters=value;})};
     const track={sender,mediaStreamTrack:{applyConstraints:vi.fn(async()=>{})}},publication={videoTrack:track,options:{screenShareEncoding:{maxBitrate:402000,maxFramerate:15}}};media.localParticipant.getTrackPublication=()=>publication;
+    transport.screenCapture = { getVideoTracks: () => [track.mediaStreamTrack], getTracks: () => [] };
     await f.transport.setShareQuality('480p30',1500000);
     expect(parameters.encodings).toEqual([{active:true,maxBitrate:1452000,maxFramerate:30,scaleResolutionDownBy:1}]);
     expect(publication.options.screenShareEncoding).toEqual({maxBitrate:1452000,maxFramerate:30,priority:'low'});

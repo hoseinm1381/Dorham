@@ -31,6 +31,9 @@
 .phone-web .topbar .icon-button,.phone-web .screen-controls button { flex:none; min-width:44px; min-height:44px; }
 .phone-web .topbar .connection-pill { white-space:nowrap; }
 .phone-web .topbar:has(.chat-block-button) .connection-pill { display:none; }
+@media (max-width:360px) {
+  .phone-web .topbar .connection-pill { font-size:0; gap:4px; padding-inline:4px; }
+}
 .phone-web .composer textarea { font-size:16px; }
 .phone-web .modal { max-width:100%; max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
 .phone-web dialog.modal-backdrop {
@@ -54,10 +57,7 @@
 .gaming-voice .web-stream-dialog .screen-controls { gap:8px; }
 .web-stream-dialog .screen-controls bdi { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .web-stream-dialog .screen-controls>span { flex:none; }
-.screen-video-only { display:none; }
 .phone-web .web-stream-dialog .screen-controls bdi { flex:1; font-size:12px; }
-.phone-web .screen-video-only { display:inline; font-size:11px; }
-.phone-web .web-stream-dialog .screen:has(.screen-video-only) + .stream-no-audio { display:none; }
 .gaming-voice .web-stream-dialog:modal,
 .gaming-voice .web-stream-dialog>.stream-view:fullscreen {
   position:fixed;
@@ -80,6 +80,7 @@
 .phone-web .viewer-open>.mobile-voice-people { display:none; }
 .phone-web .gaming-voice-header strong,.phone-web .gaming-voice .share-list bdi { min-width:0; overflow-wrap:anywhere; }
 .phone-web .gaming-voice .share-list { max-height:110px; overflow:auto; }
+.phone-web .gaming-voice .share-list:has(.own-share) { max-height:min(34dvh,170px); }
 .phone-web .gaming-voice .share-list>div { max-width:100%; }
 .phone-web .stream-volume { flex-shrink:0; }
 .phone-web .stream-volume input { flex:1 1 90px; min-width:0; }
@@ -89,8 +90,8 @@
 .phone-web-landscape .topbar { min-height:44px; }
 .phone-web-landscape .voice-stage.gaming-voice { padding:4px 8px; }
 .phone-web-landscape .voice-stage.gaming-voice:not(.viewer-open) { max-height:46%; }
-.phone-web-landscape .gaming-voice .share-list { flex-wrap:nowrap; margin-block-start:3px; }
-.phone-web-landscape .gaming-voice .share-list>div { flex:0 0 auto; width:auto; flex-wrap:nowrap; padding:2px 8px; }
+.phone-web-landscape .gaming-voice .share-list { margin-block-start:3px; }
+.phone-web-landscape .gaming-voice .share-list>.remote-share { width:auto; }
 .phone-web-landscape .viewer-open>.share-list:has(>div:only-child>.watch-stream[data-watching=true]) { display:none; }
 .phone-web-landscape .gaming-voice .screens { margin-block-start:4px; }
 .phone-web-landscape .gaming-voice .screens.multi-streams {

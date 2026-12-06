@@ -87,7 +87,8 @@ class DorhamMediaPlugin : Plugin() {
     private var sfuScreenPriority = ScreenPlayback.FULL
     private var dataSaver = false
     private var outgoingScreenRatio = 1.0
-    private var appliedOutgoingScreenFormat: Triple<Int, Int, Int>? = null
+    private var appliedScreenEncoding: Pair<Int, Int>? = null
+    private var appliedScreenSender: RtpSender? = null
     private var receiveScreenFps: Int? = null
     private var incomingScreenLoss = 0.0
     private var incomingScreenPackets = emptyMap<String, Pair<Double, Double>>()
@@ -116,7 +117,7 @@ class DorhamMediaPlugin : Plugin() {
         val shares = room.optJSONArray("shares") ?: JSONArray()
         val allowed = (0 until shares.length()).any { shares.getJSONObject(it).let { share -> share.optString("id") == lease && share.optString("userId") == user } }
         if (!allowed || (!local && lease !in watched)) null else if (local && user == selfId && lease == screenLease) sfu?.localParticipant?.trackPublications?.values?.mapNotNull { it.track as? LocalScreencastVideoTrack }?.firstOrNull() ?: screenTrack else sfuVideos[user] ?: peers[user]?.video
-    }, { id, value -> emit("videoView", JSONObject().put("id", id).put("ready", value)) }) }
+    }, { id, value, width, height -> emit("videoView", JSONObject().put("id", id).put("ready", value).put("width", width).put("height", height)) }) }
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private data class Peer(val id: String, val epoch: String, val pc: PeerConnection, var makingOffer: Boolean = false, var ignoreOffer: Boolean = false, var metadata: JSONArray = JSONArray(), val pendingIce: MutableList<IceCandidate> = mutableListOf(), var audio: AudioTrack? = null, val screenAudios: MutableMap<String, AudioTrack> = mutableMapOf(), var video: VideoTrack? = null, var screenSender: RtpSender? = null, var subscribed: Boolean = true)
     private fun emit(name: String, value: JSONObject) = notifyListeners(name, JSObject.fromJSONObject(value))
@@ -126,7 +127,7 @@ class DorhamMediaPlugin : Plugin() {
     private fun prepared(call: PluginCall) { call.resolve(JSObject().put("microphoneAvailable", canUseMicrophone()).put("sharedAudio", canUseMicrophone() && Build.VERSION.SDK_INT >= 29)) }
     private suspend fun applySfuMicrophone(live: Room) = microphoneLock.withLock {
         if (sfu !== live || !sfuReady) return@withLock
-        val enabled = microphoneAvailable && !muted && !deafened && !selfMuted() && !selfDeafened()
+        val enabled = microphoneAvailable && !muted && !selfMuted() && !selfDeafened()
         try { live.localParticipant.setMicrophoneEnabled(enabled) }
         catch (e: Exception) {
             if (!enabled) throw e
@@ -156,7 +157,7 @@ class DorhamMediaPlugin : Plugin() {
         }
         val audioManager = context.getSystemService(AudioManager::class.java); previousAudioMode = audioManager.mode; previousSpeaker = audioManager.isSpeakerphoneOn; audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         audioManager.registerAudioDeviceCallback(routesCallback, main)
-        VoiceService.instance?.details(language, callName, muted)
+        VoiceService.instance?.details(language, callName, muted, deafened)
         if (call.getObject("credentials") == null) {
             val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setOnAudioFocusChangeListener { change -> if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) { muted = true; updatePeers(); emit("nativeMuted", JSONObject().put("muted", true)) } }.build()
             if (audioManager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) throw IllegalStateException("Another call is using audio. Try again when it finishes.")
@@ -272,7 +273,7 @@ class DorhamMediaPlugin : Plugin() {
         val config = PeerConnection.RTCConfiguration(ice).apply { sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN; continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY }
         val pc = factory!!.createPeerConnection(config, observer(userId)) ?: throw IllegalStateException("Could not create media connection")
         val peer = Peer(userId, epoch, pc); peers[userId] = peer
-        if (microphone != null) pc.addTrack(microphone!!, listOf(micStream)) else pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)); screenTrack?.let { peer.screenSender = pc.addTrack(it, listOf(screenStream)) }; return peer
+        if (microphone != null) pc.addTrack(microphone!!, listOf(micStream)) else pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)); screenTrack?.let { peer.screenSender = pc.addTrack(it, listOf(screenStream)).also { sender -> setScreenEncoding(sender, screenBitrate to screenFps) } }; return peer
     }
     private fun sdp(success: (SessionDescription?) -> Unit = {}, failure: (String) -> Unit = { error(it) }): SdpObserver = object : SdpObserver {
         override fun onCreateSuccess(description: SessionDescription) { main.post { success(description) } }
@@ -311,9 +312,9 @@ class DorhamMediaPlugin : Plugin() {
         val ids = members().filter { it.getJSONObject("user").getString("id") != selfId }.associateBy { it.getJSONObject("user").getString("id") }
         peers.keys.toList().forEach { id -> val p = peers[id]!!; if (ids[id]?.optString("epoch") != p.epoch) { p.pc.close(); p.pc.dispose(); peers.remove(id) } }
         if (factory != null) ids.forEach { (id, member) -> if (!peers.containsKey(id)) newPeer(id, member.getString("epoch")) }
-        microphone?.setEnabled(!muted && !deafened && !selfMuted() && !selfDeafened()); peers.values.forEach { applyVolume(it) }
+        microphone?.setEnabled(!muted && !selfMuted() && !selfDeafened()); peers.values.forEach { applyVolume(it) }
         if (deafened || selfDeafened()) { speechPlayer.stop(); soundboardPlayer.stop() }
-        updateSubscriptions(); VoiceService.instance?.details(language, callName, muted)
+        updateSubscriptions(); VoiceService.instance?.details(language, callName, muted, deafened)
         sfu?.let { live -> scope.launch { try { applySfuMicrophone(live) } catch (e: Exception) { error(e.message ?: "Microphone state failed") }; live.remoteParticipants.values.forEach { p -> p.trackPublications.values.forEach { pub -> (pub.track as? RemoteAudioTrack)?.setVolume(sfuVolume(p.identity?.value?.substringBefore(":") ?: "", pub.source)) } } } }
     }
     private fun shareFor(user: String): JSONObject? { val shares = room.optJSONArray("shares") ?: JSONArray(); return (0 until shares.length()).map { shares.getJSONObject(it) }.firstOrNull { it.optString("userId") == user } }
@@ -333,7 +334,7 @@ class DorhamMediaPlugin : Plugin() {
             !(0 until shares.length()).any { shares.getJSONObject(it).optString("id") == lease }
         }
         val live = sfu ?: return
-        val relayLeases = if (sfuScreenPriority == ScreenPlayback.REDUCED || SystemClock.elapsedRealtime() < lowBandwidthUntil) {
+        val relayLeases = if (SystemClock.elapsedRealtime() < lowBandwidthUntil) {
             live.remoteParticipants.values.mapNotNull { participant ->
                 if (participant.trackPublications.values.none { it.source == LiveTrack.Source.CAMERA && !it.muted }) null
                 else videoShare(participant.identity?.value.orEmpty(), LiveTrack.Source.CAMERA)?.optString("id")
@@ -360,7 +361,7 @@ class DorhamMediaPlugin : Plugin() {
     private fun updateSfuScreenPriority(quality: ConnectionQuality, sampled: Boolean) {
         val poor = quality == ConnectionQuality.LOST || quality == ConnectionQuality.POOR
         val constrained = poor || speechLoss >= .035 || dataSaver || incomingScreenLoss >= .035
-        if (constrained && watched.isNotEmpty()) lowBandwidthUntil = SystemClock.elapsedRealtime() + 30000
+        if (incomingScreenLoss >= .18 && watched.isNotEmpty()) lowBandwidthUntil = SystemClock.elapsedRealtime() + 30000
         if (watched.isEmpty()) lowBandwidthUntil = 0L
         emit("networkPressure", JSONObject().put("poor", poor || speechLoss >= .035))
         val pressure = when {
@@ -387,7 +388,7 @@ class DorhamMediaPlugin : Plugin() {
             else -> 1.0
         }
         val receiveFactor = minOf(connectionFactor, maxOf(0.0, 1 - incomingScreenLoss * 8))
-        receiveScreenFps = if (sfuScreenPriority == ScreenPlayback.FULL) null else maxOf(4, kotlin.math.round(16 * receiveFactor).toInt())
+        receiveScreenFps = if (sfuScreenPriority == ScreenPlayback.FULL) null else maxOf(1, (16 * receiveFactor).toInt())
         if (previous != sfuScreenPriority || previousFps != receiveScreenFps || sampled) updateSubscriptions()
     }
 
@@ -455,22 +456,31 @@ class DorhamMediaPlugin : Plugin() {
         }
     }
 
+    @Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
     private fun applyOutgoingScreen(live: io.livekit.android.room.Room, available: Double?) {
         val quality = live.localParticipant.connectionQuality
         val poor = dataSaver || quality == ConnectionQuality.POOR || quality == ConnectionQuality.LOST
         val ratio = ((available ?: screenBitrate.toDouble()) / screenBitrate).coerceIn(0.0, if (poor) .55 else 1.0)
         outgoingScreenRatio = minOf(ratio, outgoingScreenRatio + .1)
-        val track = live.localParticipant.trackPublications.values.firstNotNullOfOrNull { it.track as? LocalScreencastVideoTrack } ?: return
-        val shortEdge = minOf(screenWidth, screenHeight)
-        val targetEdge = minOf(shortEdge, maxOf(240, kotlin.math.round(shortEdge * kotlin.math.sqrt(outgoingScreenRatio) / 16).toInt() * 16))
-        val scale = if (outgoingScreenRatio >= 1) 1.0 else targetEdge.toDouble() / shortEdge
-        val width = (screenWidth * scale).toInt().coerceAtLeast(2) / 2 * 2
-        val height = (screenHeight * scale).toInt().coerceAtLeast(2) / 2 * 2
-        val fps = minOf(screenFps, maxOf(4, kotlin.math.round(screenFps * Math.pow(outgoingScreenRatio, .75)).toInt()))
-        val format = Triple(width, height, fps)
-        if (appliedOutgoingScreenFormat == format) return
-        runCatching { track.capturer.changeCaptureFormat(width, height, fps) }
-            .onSuccess { appliedOutgoingScreenFormat = format }
+        val track = live.localParticipant.getTrackPublication(LiveTrack.Source.SCREEN_SHARE)?.track as? LocalScreencastVideoTrack
+        val sender = track?.sender ?: return
+        val encoding = AndroidMediaPolicy.screenEncoding(screenBitrate, screenFps, outgoingScreenRatio)
+        if (sender === appliedScreenSender && encoding == appliedScreenEncoding) return
+        if (setScreenEncoding(sender, encoding)) {
+            appliedScreenSender = sender
+            appliedScreenEncoding = encoding
+        }
+    }
+
+    private fun setScreenEncoding(sender: RtpSender, encoding: Pair<Int, Int>): Boolean {
+        val parameters = sender.parameters
+        parameters.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        for (layer in parameters.encodings) {
+            layer.maxBitrateBps = encoding.first
+            layer.maxFramerate = encoding.second
+            layer.scaleResolutionDownBy = 1.0
+        }
+        return parameters.encodings.isNotEmpty() && sender.setParameters(parameters)
     }
 
 
@@ -488,7 +498,7 @@ class DorhamMediaPlugin : Plugin() {
         }
     }
     private fun speaking(id: String, value: Boolean) { if (speakingStates[id] != value) { speakingStates[id] = value; emit("speaking", JSONObject().put("userId", id).put("speaking", value)) } }
-    private fun applyVolume(p: Peer) { p.screenAudios.forEach { (lease, track) -> track.setVolume(if (deafened || selfDeafened() || lease !in watched || shareFor(p.id)?.optString("id") != lease) 0.0 else streamVolumes[lease] ?: 1.0) }; val m = members().firstOrNull { it.getJSONObject("user").getString("id") == p.id }; p.audio?.setVolume(if (deafened || selfDeafened() || m?.optBoolean("serverMuted") == true || m?.optBoolean("muted") == true || m?.optBoolean("deafened") == true) 0.0 else volumes[p.id] ?: 1.0) }
+    private fun applyVolume(p: Peer) { p.screenAudios.forEach { (lease, track) -> track.setVolume(if (deafened || selfDeafened() || lease !in watched || shareFor(p.id)?.optString("id") != lease) 0.0 else streamVolumes[lease] ?: 1.0) }; val m = members().firstOrNull { it.getJSONObject("user").getString("id") == p.id }; p.audio?.setVolume(if (deafened || selfDeafened() || m?.optBoolean("serverMuted") == true || m?.optBoolean("muted") == true) 0.0 else volumes[p.id] ?: 1.0) }
     @PluginMethod fun playSpeech(call: PluginCall) = ui(call) { require(active === this && !deafened && !selfDeafened()) { "Speech playback is unavailable" }; val self = members().firstOrNull { it.optJSONObject("user")?.optString("id") == selfId }; require(self?.optString("epoch") == call.getString("epoch") && room.optString("channelId") == call.getString("channelId")) { "Voice session changed" }; speechPlayer.play(call) }
     @PluginMethod fun playSoundboard(call: PluginCall) = ui(call) {
         require(active === this && !deafened && !selfDeafened()) { "Soundboard playback is unavailable" }
@@ -519,8 +529,33 @@ class DorhamMediaPlugin : Plugin() {
     @PluginMethod fun setDataSaver(call: PluginCall) = ui(call) { dataSaver = call.getBoolean("enabled") == true; sfu?.let { updateSfuScreenPriority(it.localParticipant.connectionQuality, sampled = false) }; call.resolve() }
     @PluginMethod fun setVideoView(call: PluginCall) = ui(call) { require(active === this) { "Join voice first" }; videoViews.update(call.data); call.resolve() }
     @PluginMethod fun removeVideoView(call: PluginCall) = ui(call) { videoViews.remove(call.getString("id") ?: ""); call.resolve() }
+    @PluginMethod fun setVideoPointer(call: PluginCall) = ui(call) {
+        videoViews.marker(call.getString("id") ?: "", call.data.optJSONObject("marker"))
+        call.resolve()
+    }
+    @PluginMethod fun enterStreamMini(call: PluginCall) = ui(call) {
+        require(android.os.Build.VERSION.SDK_INT >= 26 && activity.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) { "Floating outside Dorham is unavailable on this device." }
+        val ratio = videoViews.prepareMini(call.getString("id") ?: "")
+        val params = android.app.PictureInPictureParams.Builder().setAspectRatio(ratio).build()
+        try {
+            require(activity.enterPictureInPictureMode(params)) { "Enable picture-in-picture for Dorham in Android settings." }
+        } catch (error: Exception) {
+            videoViews.miniChanged(false)
+            throw error
+        }
+        call.resolve()
+    }
+    fun streamMiniChanged(active: Boolean) { videoViews.miniChanged(active) }
     fun visibility(visible: Boolean) { main.post { videoViews.visibility(visible) } }
-    fun toggleMuteFromSystem() { main.post { muted = !muted; updatePeers(); emit("nativeMuted", JSONObject().put("muted", muted)) } }
+    fun toggleMuteFromSystem() = main.post {
+        if (muted && deafened) {
+            emit("nativeMuted", JSONObject().put("muted", false))
+        } else {
+            muted = !muted
+            updatePeers()
+            emit("nativeMuted", JSONObject().put("muted", muted))
+        }
+    }
     fun stopShareFromSystem() { main.post { stopCapture(); emit("captureStopped", JSONObject()) } }
     private fun shareSettings(call: PluginCall) {
         val quality = call.getString("quality") ?: "720p15"
@@ -530,17 +565,17 @@ class DorhamMediaPlugin : Plugin() {
         screenWidth = (call.getInt("width") ?: width).coerceIn(160, width)
         screenHeight = (call.getInt("height") ?: height).coerceIn(90, height)
         val display = activity.resources.displayMetrics
-        val dimensions = AndroidMediaPolicy.captureSize(maxOf(screenWidth, screenHeight), display.widthPixels, display.heightPixels)
+        val dimensions = AndroidMediaPolicy.captureSize(maxOf(screenWidth, screenHeight), screenHeight, display.widthPixels, display.heightPixels)
         screenWidth = dimensions.first; screenHeight = dimensions.second
         screenFps = (call.getInt("fps") ?: if (quality.endsWith("15")) 15 else 30).coerceIn(1, if (quality.endsWith("15")) 15 else 30)
-        appliedOutgoingScreenFormat = null
+        appliedScreenEncoding = null
         screenBitrate = (call.getInt("bitrate") ?: 800000).coerceIn(64000, 1500000)
         sfu?.localParticipant?.let { participant ->
             participant.screenShareTrackCaptureDefaults = LocalVideoTrackOptions(isScreencast = true, captureParams = VideoCaptureParameter(screenWidth, screenHeight, screenFps))
             val options = sfuShareOptions()
             participant.screenShareTrackPublishDefaults = participant.screenShareTrackPublishDefaults.copy(
                 videoEncoding = options.videoEncoding, simulcast = options.simulcast, videoCodec = options.videoCodec,
-                backupCodec = null, simulcastLayers = emptyList(),
+                backupCodec = null, simulcastLayers = emptyList(), degradationPreference = options.degradationPreference,
             )
         }
     }
@@ -551,6 +586,7 @@ class DorhamMediaPlugin : Plugin() {
             videoCodec = "vp8",
             backupCodec = null,
             source = LiveTrack.Source.SCREEN_SHARE,
+            degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
         )
     }
     @PluginMethod fun setShareQuality(call: PluginCall) = ui(call) {
@@ -568,7 +604,7 @@ class DorhamMediaPlugin : Plugin() {
             } catch (e: Exception) { stopCapture(); emit("captureStopped", JSONObject()); call.reject(e.message) } }
         } else {
             capturer?.changeCaptureFormat(screenWidth, screenHeight, screenFps)
-            peers.values.forEach { p -> p.screenSender?.let { sender -> val params = sender.parameters; params.encodings.forEach { it.maxBitrateBps = screenBitrate; it.maxFramerate = screenFps }; sender.parameters = params } }
+            peers.values.forEach { it.screenSender?.let { sender -> setScreenEncoding(sender, screenBitrate to screenFps) } }
             call.resolve()
         }
     }
@@ -592,14 +628,15 @@ class DorhamMediaPlugin : Plugin() {
         val helper = SurfaceTextureHelper.create("DorhamScreen", shared.eglBaseContext); texture = helper; capture.initialize(helper, context, videoSource.capturerObserver)
         capture.startCapture(screenWidth, screenHeight, screenFps)
         val track = fac.createVideoTrack(UUID.randomUUID().toString(), videoSource); screenTrack = track
-        peers.values.forEach { p -> p.subscribed = true; if (p.screenSender == null) p.screenSender = p.pc.addTrack(track, listOf(screenStream)) else { p.screenSender!!.setStreams(listOf(screenStream)); p.screenSender!!.setTrack(track, false) }; val params = p.screenSender!!.parameters; params.encodings.forEach { it.maxBitrateBps = screenBitrate; it.maxFramerate = screenFps }; p.screenSender!!.parameters = params; signal(p.id, JSONObject()) }
+        peers.values.forEach { p -> p.subscribed = true; if (p.screenSender == null) p.screenSender = p.pc.addTrack(track, listOf(screenStream)) else { p.screenSender!!.setStreams(listOf(screenStream)); p.screenSender!!.setTrack(track, false) }; setScreenEncoding(p.screenSender!!, screenBitrate to screenFps); signal(p.id, JSONObject()) }
         call.resolve()
     }
     @PluginMethod fun stopShare(call: PluginCall) = ui(call) { stopCapture(); call.resolve() }
     private fun stopCapture() {
         pendingProjectionGeneration = -1
         outgoingScreenRatio = 1.0
-        appliedOutgoingScreenFormat = null
+        appliedScreenEncoding = null
+        appliedScreenSender = null
         screenAudio?.close(); screenAudio = null
         if (screenLease == null && capturer == null) return
         screenLease = null; peers.values.forEach { it.screenSender?.setTrack(null, false) }; screenTrack?.dispose(); screenTrack = null
@@ -636,11 +673,13 @@ class DorhamMediaPlugin : Plugin() {
                 val congested = reports.any { it.type == "remote-inbound-rtp" && (((it.members["roundTripTime"] as? Number)?.toDouble() ?: 0.0) > 0.4 || ((it.members["fractionLost"] as? Number)?.toDouble() ?: 0.0) > 0.08) }
                 main.post {
                     if (peers[p.id] !== p) return@post
-                    speaking(p.id, speaking && !deafened)
-                    if (adapt) p.screenSender?.let { sender ->
-                        val params = sender.parameters
-                        params.encodings.forEach { it.maxBitrateBps = if (congested) minOf(450000, screenBitrate) else screenBitrate; it.maxFramerate = if (congested) minOf(10, screenFps) else screenFps }
-                        sender.parameters = params
+                    speaking(p.id, speaking && !deafened && !selfDeafened())
+                    if (adapt && screenLease != null) p.screenSender?.let { sender ->
+                        val pairId = reports.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId") as? String
+                        val estimate = (stats.statsMap[pairId]?.members?.get("availableOutgoingBitrate") as? Number)?.toDouble()
+                        val available = estimate?.takeIf { it.isFinite() && it >= 0 }?.let { maxOf(0.0, it - 100_000) } ?: screenBitrate.toDouble()
+                        val ratio = (available / screenBitrate).coerceIn(0.0, if (congested) .55 else 1.0)
+                        setScreenEncoding(sender, AndroidMediaPolicy.screenEncoding(screenBitrate, screenFps, ratio))
                     }
                 }
             } }

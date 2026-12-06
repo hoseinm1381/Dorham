@@ -2,16 +2,19 @@ import { AttachmentCard } from './AttachmentMedia';
 import { compressPicture } from './image-compression';
 import { t as tr, formatFileSize } from './i18n';
 import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import type { Attachment, Channel, PublicUser, Tag, VoiceRoom } from '@dorham/contracts';
 import { cancelAttachmentUpload, request, uploadAttachment, type UploadDraft } from './api';
 import { readLocal, saveUpload, storageScope, subscribeStorage } from './offline-storage';
-import { FolderOpen, Images, Paperclip, X } from 'lucide-react';
+import { FolderOpen, Images, Paperclip, Upload, X } from 'lucide-react';
 import { UploadAllowance } from './UploadAllowance';
+import { useChatFileDrop } from './file-drop';
 import './android-attachments.css';
 
 const fileTypes = '.pdf,.txt,.md,.csv,.json,.zip,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp3,.ogg,.wav,.mp4,.webm';
+const allowedExtensions = new Set(fileTypes.split(','));
 type AndroidPicker = { open: boolean; close: () => void; setPending: (pending: boolean) => void };
-const activeUploads = new Map<string, { scope: string; controller: AbortController; draft: UploadDraft; uploaded: number }>();
+const activeUploads = new Map<string, { scope: string; controller: AbortController; draft: UploadDraft; uploaded: number; cancelRequested: boolean }>();
 const announceUpload = (key: string) => window.dispatchEvent(new CustomEvent('dorham-upload-state', { detail: key }));
 subscribeStorage(() => {
   const current = storageScope();
@@ -20,12 +23,13 @@ subscribeStorage(() => {
   }
 });
 
-export function FileComposer({ conversationId, files, change, error, androidPicker, fileInput, setPending, sharedImage, clearSharedImage }: { conversationId: string; files: Attachment[]; change: (files: Attachment[] | ((previous: Attachment[]) => Attachment[])) => void; error: (e: unknown) => void; androidPicker?: AndroidPicker; fileInput?: RefObject<HTMLInputElement | null>; setPending?: (pending: boolean) => void; sharedImage?: File; clearSharedImage?: () => void }) {
+export function FileComposer({ conversationId, files, change, error, androidPicker, fileInput, setPending, sending = false, sharedImage, clearSharedImage }: { conversationId: string; files: Attachment[]; change: (files: Attachment[] | ((previous: Attachment[]) => Attachment[])) => void; error: (e: unknown) => void; androidPicker?: AndroidPicker; fileInput?: RefObject<HTMLInputElement | null>; setPending?: (pending: boolean) => void; sending?: boolean; sharedImage?: File; clearSharedImage?: () => void }) {
   const [busy, setBusy] = useState(false), [abort, setAbort] = useState<AbortController | null>(null), [picture, setPicture] = useState<{ original: File; compressed: File; url: string } | null>(null);
   const [usageRevision, setUsageRevision] = useState(0);
   const [paused, setPaused] = useState<UploadDraft>();
   const [uploaded, setUploaded] = useState(0);
   const [queued, setQueued] = useState(0);
+  const [cancelling, setCancelling] = useState(false);
   const scope = storageScope();
   const transferKey = JSON.stringify([scope, conversationId]);
   const element = useRef<HTMLDivElement>(null), locked = useRef(false), mounted = useRef(true);
@@ -33,6 +37,10 @@ export function FileComposer({ conversationId, files, change, error, androidPick
   const queue = useRef<{ items: File[]; gallery: boolean }>({ items: [], gallery: false });
   const updatePending = setPending ?? androidPicker?.setPending;
   const pending = busy || Boolean(picture || paused) || queued > 0;
+  const dropTarget = useChatFileDrop(element, !androidPicker, dropped => {
+    if (dropped.length) selectFiles(dropped, false, true);
+    else error(new Error(tr('Drop individual files to attach them.')));
+  });
   useEffect(() => { updatePending?.(pending); return () => updatePending?.(false); }, [pending, updatePending]);
   useEffect(() => {
     const sheet = dialog.current;
@@ -47,6 +55,7 @@ export function FileComposer({ conversationId, files, change, error, androidPick
       const running = activeUploads.get(transferKey);
       setAbort(running?.controller ?? null);
       setBusy(Boolean(running));
+      setCancelling(Boolean(running?.cancelRequested));
       if (running) { setPaused(running.draft); setUploaded(running.uploaded); }
       else void readLocal<UploadDraft>(scope, 'upload', conversationId).then(draft => {
         if (mounted.current && !activeUploads.has(transferKey)) setPaused(draft);
@@ -75,33 +84,70 @@ export function FileComposer({ conversationId, files, change, error, androidPick
     if (storageScope() !== scope || activeUploads.has(transferKey)) return;
     const controller = new AbortController(); setAbort(controller); setBusy(true); setPicture(null);
     locked.current = true; setPaused(draft);
-    const upload = { scope, controller, draft, uploaded: 0 };
+    const upload = { scope, controller, draft, uploaded: 0, cancelRequested: false };
     activeUploads.set(transferKey, upload);
     announceUpload(transferKey);
     let advance = false;
     void uploadAttachment(file, conversationId, controller.signal, bytes => {
       upload.uploaded = bytes; announceUpload(transferKey);
     }, draft).then(value => {
-      if (storageScope() !== scope) return;
+      if (storageScope() !== scope || upload.cancelRequested) return;
       advance = true;
       change(previous => previous.length < 4 && !previous.some(file => file.id === value.id) ? [...previous, value] : previous);
     }).catch(async cause => {
-      if (storageScope() !== scope) return;
-      if (cause.status === 410 || draft.reserved && !draft.reserved.resumable) {
+      if (storageScope() !== scope || upload.cancelRequested) return;
+      if (!draft.reserved && cause.status >= 400 && cause.status < 500 && cause.status !== 408) {
+        // A rejected reservation has no server progress to resume.
+        await cancelAttachmentUpload(conversationId, draft);
+        if (mounted.current) setPaused(undefined);
+      } else if (cause.status === 410 || draft.reserved && !draft.reserved.resumable) {
         await cancelAttachmentUpload(conversationId, draft).catch(() => {});
         const restart = { file, requestId: crypto.randomUUID() };
         await saveUpload(scope, conversationId, restart).catch(() => {});
       }
       if (!controller.signal.aborted) error(cause);
-    }).finally(() => {
+    }).finally(async () => {
+      if (upload.cancelRequested && storageScope() === scope) {
+        try {
+          await cancelAttachmentUpload(conversationId, draft);
+          if (mounted.current) setPaused(undefined);
+          advance = true;
+        } catch (cause) {
+          if (mounted.current) error(cause);
+        }
+      }
       activeUploads.delete(transferKey);
       locked.current = false;
       announceUpload(transferKey);
-      if (mounted.current) { setBusy(false); setAbort(null); setUploaded(0); setUsageRevision(value => value + 1); }
-      if (advance && storageScope() === scope) void nextAndroidFile();
+      if (mounted.current) { setBusy(false); setAbort(null); setCancelling(false); setUploaded(0); setUsageRevision(value => value + 1); }
+      if (advance && storageScope() === scope) void nextQueuedFile();
     });
   }
-  async function nextAndroidFile() {
+  function cancelActiveUpload() {
+    const upload = activeUploads.get(transferKey);
+    if (!upload || upload.cancelRequested) return;
+    upload.cancelRequested = true;
+    upload.controller.abort();
+    announceUpload(transferKey);
+  }
+  async function cancelPausedUpload(draft: UploadDraft) {
+    if (locked.current) return;
+    locked.current = true;
+    setCancelling(true);
+    setBusy(true);
+    let advance = false;
+    try {
+      await cancelAttachmentUpload(conversationId, draft);
+      if (mounted.current) { setPaused(undefined); setUploaded(0); setUsageRevision(value => value + 1); }
+      advance = true;
+    } catch (cause) { if (mounted.current) error(cause); }
+    finally {
+      locked.current = false;
+      if (mounted.current) { setBusy(false); setCancelling(false); }
+      if (advance && storageScope() === scope) void nextQueuedFile();
+    }
+  }
+  async function nextQueuedFile() {
     const file = queue.current.items.shift();
     if (mounted.current) setQueued(queue.current.items.length);
     if (!file) return;
@@ -110,17 +156,35 @@ export function FileComposer({ conversationId, files, change, error, androidPick
     const upload = queue.current.gallery ? await compressPicture(file).catch(() => null) || file : file;
     if (storageScope() === scope) transfer(upload);
   }
-  function selectAndroidFiles(input: HTMLInputElement, gallery: boolean) {
-    const picked = [...(input.files || [])];
-    input.value = '';
-    if (locked.current || pending || !picked.length) return;
+  function selectFiles(picked: File[], gallery: boolean, reviewSingle = false) {
+    if (!picked.length) return;
+    if (locked.current || pending || sending || activeUploads.has(transferKey)) {
+      error(new Error(tr('Finish or cancel the current attachment first.')));
+      return;
+    }
     const valid = picked.filter(file => file.size > 0 && file.size <= 100 * 1048576 &&
-      fileTypes.split(',').includes(file.name.slice(file.name.lastIndexOf('.')).toLowerCase()));
+      allowedExtensions.has(file.name.slice(file.name.lastIndexOf('.')).toLowerCase()));
+    const remaining = Math.max(0, 4 - files.length);
+    if (picked.length === 1 && !valid.length) {
+      const file = picked[0];
+      const label = file.size > 100 * 1048576 ? 'Files must be at most 100 MiB.'
+        : !file.size ? 'This file is empty.' : 'This file type is not supported.';
+      error(new Error(tr(label)));
+      return;
+    }
     if (valid.length !== picked.length) error(new Error(tr('Some files were skipped. Choose a supported format up to 100 MiB.')));
-    const remaining = 4 - files.length;
     if (valid.length > remaining) error(new Error(tr('You can attach up to four files to one message.')));
+    if (reviewSingle && picked.length === 1 && valid.length === 1 && remaining) {
+      void choose(valid[0]);
+      return;
+    }
     queue.current = { items: valid.slice(0, remaining), gallery };
-    void nextAndroidFile();
+    void nextQueuedFile();
+  }
+  function pickFiles(input: HTMLInputElement, gallery: boolean, reviewSingle = false) {
+    const picked = Array.from(input.files || []);
+    input.value = '';
+    selectFiles(picked, gallery, reviewSingle);
   }
   function showPicker(input: HTMLInputElement | null) {
     dialog.current?.close();
@@ -141,10 +205,12 @@ export function FileComposer({ conversationId, files, change, error, androidPick
     clearSharedImage?.();
     void choose(sharedImage);
   }
-  return <div className="file-composer" ref={element}>{sharedImage && <div className="upload-tools"><button type="button" className="secondary" disabled={pending || files.length >= 4} onClick={attachSharedImage}>{tr('Attach shared photo')}</button><button type="button" className="icon-button" aria-label={tr('Dismiss shared photo')} onClick={clearSharedImage}><X size={16}/></button></div>}<div className="upload-tools">{!androidPicker && <label className="upload-attach" title={tr('Attach file')}><Paperclip size={16}/><span className="upload-label">{tr('Attach file')}</span><input ref={fileInput} type="file" disabled={busy || Boolean(picture || paused) || files.length >= 4} accept={fileTypes} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void choose(file); }}/></label>}{busy && abort && <button type="button" className="secondary" onClick={() => abort.abort()}>{tr('Pause upload')}</button>}<UploadAllowance revision={usageRevision}/></div>
+  return <div className="file-composer" ref={element}>
+    {dropTarget && createPortal(<div className="chat-file-drop" role="status"><div><Upload size={24} aria-hidden="true"/><strong>{tr(pending || sending ? 'Finish or cancel the current attachment first.' : files.length >= 4 ? 'You can attach up to four files to one message.' : 'Drop to attach files')}</strong>{!pending && !sending && files.length < 4 && <small>{tr('Review your files, then send your message.')}</small>}</div></div>, dropTarget)}
+    {sharedImage && <div className="upload-tools"><button type="button" className="secondary" disabled={pending || files.length >= 4} onClick={attachSharedImage}>{tr('Attach shared photo')}</button><button type="button" className="icon-button" aria-label={tr('Dismiss shared photo')} onClick={clearSharedImage}><X size={16}/></button></div>}<div className="upload-tools">{!androidPicker && <label className="upload-attach" title={tr('Attach file')}><Paperclip size={16}/><span className="upload-label">{tr('Attach file')}</span><input ref={fileInput} type="file" multiple disabled={pending || sending || files.length >= 4} accept={fileTypes} onChange={e => pickFiles(e.currentTarget, false, true)}/></label>}{!androidPicker && !pending && files.length < 4 && <span className="upload-drop-hint">{tr('Drop files in this chat')}</span>}<UploadAllowance revision={usageRevision}/></div>
     {androidPicker && <>
-      <input ref={galleryInput} type="file" hidden multiple accept="image/*,video/*" onChange={e => selectAndroidFiles(e.currentTarget, true)}/>
-      <input ref={filesInput} type="file" hidden multiple accept={fileTypes} onChange={e => selectAndroidFiles(e.currentTarget, false)}/>
+      <input ref={galleryInput} type="file" hidden multiple accept="image/*,video/*" onChange={e => pickFiles(e.currentTarget, true)}/>
+      <input ref={filesInput} type="file" hidden multiple accept={fileTypes} onChange={e => pickFiles(e.currentTarget, false)}/>
       <dialog ref={dialog} className="android-attachment-sheet" aria-label={tr('Add attachments')}
         onCancel={e => { e.preventDefault(); androidPicker.close(); }}
         onClick={e => { if (e.target === e.currentTarget) androidPicker.close(); }}>
@@ -157,12 +223,12 @@ export function FileComposer({ conversationId, files, change, error, androidPick
           </div>
         </div>
       </dialog>
-      {queued > 0 && <div className="attachment-queue">
-        <span role="status">{tr('{count} attachments waiting', { count: String(queued) })}</span>
-        <button type="button" className="secondary" onClick={() => { queue.current.items = []; setQueued(0); }}>{tr('Clear queue')}</button>
-      </div>}
     </>}
-    {paused && <div className="compression-preview"><strong dir="auto">{paused.file.name}</strong><progress aria-label={tr("Upload progress")} max={paused.file.size} value={uploaded}/>{!busy && <><button type="button" className="secondary" onClick={() => transfer(paused.file, paused)}>{tr("Resume upload")}</button><button type="button" className="secondary" onClick={() => { void cancelAttachmentUpload(conversationId, paused).then(() => { setPaused(undefined); setUploaded(0); setUsageRevision(value => value + 1); void nextAndroidFile(); }).catch(error); }}>{tr("Cancel upload")}</button></>}</div>}{picture && <div className="compression-preview"><img src={picture.url} alt={tr('Compressed picture preview')}/><p>{tr('Picture compressed on this device. Review quality before uploading.')}</p><p className="compression-sizes"><span>{tr("Original: {size}", { size: formatFileSize(picture.original.size) })}</span><br/><span>{tr("Compressed: {size}", { size: formatFileSize(picture.compressed.size) })}</span></p><button type="button" className="secondary" onClick={() => transfer(picture.compressed)}>{tr('Upload compressed picture')}</button><button type="button" className="secondary" onClick={() => transfer(picture.original)}>{tr('Upload original')}</button><button type="button" className="secondary" onClick={() => { locked.current = false; setPicture(null); }}>{tr('Cancel upload')}</button></div>}{files.map(a => <span className="attachment-draft" key={a.id}>{a.name}<button type="button" aria-label={tr('Remove attachment')} onClick={() => { void request(`/attachments/${a.id}`, {}, 'DELETE').then(() => change(previous => previous.filter(f => f.id !== a.id))).catch(error); }}>×</button></span>)}</div>;
+    {queued > 0 && <div className="attachment-queue">
+      <span role="status">{tr('{count} attachments waiting', { count: String(queued) })}</span>
+      <button type="button" className="secondary" onClick={() => { queue.current.items = []; setQueued(0); }}>{tr('Clear queue')}</button>
+    </div>}
+    {paused && <div className="compression-preview"><strong dir="auto">{paused.file.name}</strong><progress aria-label={tr("Upload progress")} max={paused.file.size} value={uploaded}/>{cancelling && <small role="status">{tr("Cancelling upload…")}</small>}{busy && abort && !cancelling && <><button type="button" className="secondary" onClick={() => abort.abort()}>{tr("Pause upload")}</button><button type="button" className="secondary" onClick={cancelActiveUpload}>{tr("Cancel upload")}</button></>}{!busy && <><button type="button" className="secondary" onClick={() => transfer(paused.file, paused)}>{tr("Resume upload")}</button><button type="button" className="secondary" onClick={() => { void cancelPausedUpload(paused); }}>{tr("Cancel upload")}</button></>}</div>}{picture && <div className="compression-preview"><img src={picture.url} alt={tr('Compressed picture preview')}/><p>{tr('Picture compressed on this device. Review quality before uploading.')}</p><p className="compression-sizes"><span>{tr("Original: {size}", { size: formatFileSize(picture.original.size) })}</span><br/><span>{tr("Compressed: {size}", { size: formatFileSize(picture.compressed.size) })}</span></p><button type="button" className="secondary" onClick={() => transfer(picture.compressed)}>{tr('Upload compressed picture')}</button><button type="button" className="secondary" onClick={() => transfer(picture.original)}>{tr('Upload original')}</button><button type="button" className="secondary" onClick={() => { locked.current = false; setPicture(null); }}>{tr('Cancel upload')}</button></div>}{files.map(a => <span className="attachment-draft" key={a.id}>{a.name}<button type="button" aria-label={tr('Remove attachment')} onClick={() => { void request(`/attachments/${a.id}`, {}, 'DELETE').then(() => change(previous => previous.filter(f => f.id !== a.id))).catch(error); }}>×</button></span>)}</div>;
 }
 export function MessageAttachments({ files, conversation, error }: { files?: Attachment[]; conversation: string; error: (e: unknown) => void }) {
   return <div className="message-attachments">{files?.map(file => <AttachmentCard key={file.id} file={file} conversation={conversation} error={error}/>)}</div>;

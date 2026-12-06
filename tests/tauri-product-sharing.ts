@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { completeRecovery } from './browser/recovery-helper';
 import { usePackagedListenOnly } from './tauri-test-microphone';
+import { version as webVersion } from '../apps/web/package.json';
 
 const run = promisify(execFile);
 
@@ -24,6 +25,7 @@ export async function proveProductSharing(host: Page, server: string, ownerToken
   try {
     await once(source.stdout, 'data', { signal: AbortSignal.timeout(10000) });
     const receiver = await viewer.newPage();
+    await receiver.addInitScript(version => localStorage.setItem('dorham.whats-new-seen', version), webVersion);
     await receiver.addInitScript(() => {
       const tracks = new Set<MediaStreamTrack>();
       Object.defineProperty(window, '__ownedDecodedAudio', { value: tracks });
@@ -67,6 +69,10 @@ export async function proveProductSharing(host: Page, server: string, ownerToken
     await receiver.getByLabel('Password', { exact: true }).fill(password);
     await receiver.getByRole('button', { name: 'Let’s get you in', exact: true }).click();
     await completeRecovery(receiver);
+    await host.evaluate(async () => {
+      const app = await window.desktop?.getAppInfo?.();
+      if (app?.version) localStorage.setItem('dorham.whats-new-seen', app.version);
+    });
     await host.reload();
     await usePackagedListenOnly(host);
     for (const page of [host, receiver]) {
@@ -77,13 +83,23 @@ export async function proveProductSharing(host: Page, server: string, ownerToken
     await expect(host.locator('.voice-panel')).toContainText('Listening only', { timeout: 25000 });
     await host.getByRole('button', { name: 'Share screen', exact: true }).click();
     const dialog = host.getByRole('dialog', { name: 'Screen sharing', exact: true });
+    const pickerOpeningMs: number[] = [];
     const choose = async () => {
       const shareSound = dialog.getByRole('checkbox', { name: 'Share sound', exact: true });
-      await expect(shareSound).toBeChecked();
       if (videoOnly) await shareSound.uncheck();
-      const opening = host.context().waitForEvent('page', { timeout: 15000 });
+      else await expect(shareSound).toBeChecked();
+      const existing = new Set(host.context().pages());
+      const started = performance.now();
       await dialog.getByRole('button', { name: 'Choose screen', exact: true }).click();
-      return opening;
+      const findPicker = () => host.context().pages().find(page => !existing.has(page) && page.url() === 'https://localhost/capture-picker.html');
+      await expect.poll(() => Boolean(findPicker()), { timeout: 15000 }).toBe(true);
+      const picker = findPicker()!;
+      await expect(picker.getByRole('heading', { name: 'Choose what to share', exact: true })).toBeVisible({ timeout: 15000 });
+      const openingMs = Math.round(performance.now() - started);
+      pickerOpeningMs.push(openingMs);
+      console.log(JSON.stringify({ pickerOpeningMs: openingMs }));
+      await expect(receiver.getByRole('button', { name: 'Watch stream', exact: true })).toHaveCount(0);
+      return picker;
     };
     let picker = await choose();
     await picker.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -92,7 +108,13 @@ export async function proveProductSharing(host: Page, server: string, ownerToken
     for (let attempt = 0; attempt < 2; attempt++) {
       await receiver.evaluate(() => (window as unknown as { __ownedDecodedAudio: Set<MediaStreamTrack> }).__ownedDecodedAudio.clear());
       picker = await choose();
-      await picker.getByRole('option', { name: 'Dorham owned capture fixture selected', exact: true }).click();
+      const sourceOption = picker.getByRole('option', { name: 'Dorham owned capture fixture selected', exact: true });
+      try {
+        await sourceOption.click({ timeout: 12000 });
+      } catch (error) {
+        const pickerState = await picker.locator('#status').innerText().catch(() => 'Picker closed');
+        throw new Error('The picker could not select the owned fixture. ' + pickerState, { cause: error });
+      }
       await expect(picker.locator('#scope')).toHaveValue(videoOnly ? 'none' : 'application');
       await picker.getByRole('button', { name: 'Share', exact: true }).click();
       await expect(dialog).toBeHidden({ timeout: 15000 });
@@ -128,7 +150,7 @@ export async function proveProductSharing(host: Page, server: string, ownerToken
       await expect.poll(captureHelpers, { timeout: 10000 }).toEqual([]);
       if (attempt === 0) await host.getByRole('button', { name: 'Share screen', exact: true }).click();
     }
-    console.log(JSON.stringify({ transport, realOwnedWindow: true, receiverDecodedVideo: true, ...(!videoOnly && { receiverDecodedSelectedAppTone: true }), cancel: true, stopRestart: true, sourceClosureStopsShare: true, captureHelpersExited: true, permissionDeniedListenOnly: true }));
+    console.log(JSON.stringify({ transport, pickerOpeningMs, realOwnedWindow: true, receiverDecodedVideo: true, ...(!videoOnly && { receiverDecodedSelectedAppTone: true }), cancel: true, stopRestart: true, sourceClosureStopsShare: true, captureHelpersExited: true, permissionDeniedListenOnly: true }));
   } finally {
     if (source.exitCode === null) source.kill();
     await viewer.close();
