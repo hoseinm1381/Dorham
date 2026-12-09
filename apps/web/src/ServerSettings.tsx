@@ -1,5 +1,5 @@
-import { canManage, type Channel, type Server, type ServerMember } from '@dorham/contracts';
-import { Check, Copy, Hash, LayoutGrid, Link, Plus, Shield, SlidersHorizontal, Trash2, Users, Volume2, X } from 'lucide-react';
+import { canManage, type Channel, type ChannelCategory, type Server, type ServerMember } from '@dorham/contracts';
+import { Check, Copy, FolderPlus, Hash, LayoutGrid, Link, Plus, Shield, SlidersHorizontal, Trash2, Users, Volume2, X } from 'lucide-react';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { normalizePeopleSearch } from '../../../packages/contracts/src/persian';
 import { channelLink } from '../../../packages/contracts/src/links';
@@ -17,8 +17,9 @@ import { t } from './i18n';
 export type ServerSection = 'overview' | 'channels' | 'permissions' | 'roles' | 'members' | 'invites' | 'bans' | 'moderation-log';
 const memberRoles = ['administrator', 'moderator', 'member'] as const;
 
-export function ServerSettings({ server, channels, members, account, instanceAdmin, refresh, error, leave, close, initial, initialKind = 'text', notice }: {
+export function ServerSettings({ server, categories = [], channels, members, account, instanceAdmin, refresh, error, leave, close, initial, initialKind = 'text', notice }: {
   server: Server;
+  categories?: ChannelCategory[];
   channels: Channel[];
   members: ServerMember[];
   account: string;
@@ -33,6 +34,8 @@ export function ServerSettings({ server, channels, members, account, instanceAdm
 }) {
   const [name, setName] = useState(server.name);
   const [channelName, setChannelName] = useState('');
+  const [channelCategory, setChannelCategory] = useState('');
+  const [categoryName, setCategoryName] = useState('');
   const [kind, setKind] = useState(initialKind);
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [busy, setBusy] = useState(false);
@@ -43,13 +46,14 @@ export function ServerSettings({ server, channels, members, account, instanceAdm
   const manage = Boolean(server.permissions?.manageChannels);
   const manageRoles = server.role === 'owner' || server.role === 'administrator';
   const manageMembers = Boolean(server.permissions?.manageMembers);
+  const discoverableChannels = manageMembers ? channels.filter(channel => channel.permissions.manageChannels) : [];
   const actor = members.find(member => member.user.id === account);
   const authority = actor?.authority ?? server.role;
   const groups: SettingsGroup<ServerSection>[] = [
     { label: 'Server', sections: [
       { id: 'overview', label: 'overview', icon: LayoutGrid },
       { id: 'channels', label: 'channels', icon: Hash },
-      ...(server.permissions?.createInvites ? [{ id: 'invites' as const, label: 'Invitations', icon: Link }] : []),
+      ...(server.permissions?.createInvites || discoverableChannels.length ? [{ id: 'invites' as const, label: 'Invitations', icon: Link }] : []),
     ] },
     { label: 'Community', sections: [
       { id: 'members', label: 'members', icon: Users },
@@ -92,26 +96,47 @@ export function ServerSettings({ server, channels, members, account, instanceAdm
           {manage && <form className="channel-form" onSubmit={event => {
             event.preventDefault();
             void save(async () => {
-              await request(`${serverPath}/channels`, { name: channelName.trim(), kind });
+              await request(`${serverPath}/channels`, { name: channelName.trim(), kind, ...(channelCategory ? { categoryId: channelCategory } : {}) });
               setChannelName('');
             });
           }}>
             <label>{t('Channel name')}<input required maxLength={64} value={channelName} onChange={event => setChannelName(event.target.value)} placeholder={t('A new conversation')}/></label>
             <label>{t('Type')}<select value={kind} onChange={event => setKind(event.target.value as typeof kind)}><option value="text">{t('Text')}</option><option value="voice">{t('Voice')}</option></select></label>
+            {categories.length > 0 && <label>{t('Category')}<select value={channelCategory} onChange={event => setChannelCategory(event.target.value)}><option value="">{t('None')}</option>{categories.map(cat => <option key={cat.id} value={cat.id}>{cat.name}</option>)}</select></label>}
             <button className="primary" disabled={busy || !channelName.trim()}><Plus size={17}/> {t('Add')}</button>
           </form>}
+          {manage && <form className="channel-form category-add-form" onSubmit={event => {
+            event.preventDefault();
+            void save(async () => {
+              await request(`${serverPath}/categories`, { name: categoryName.trim() });
+              setCategoryName('');
+            });
+          }}>
+            <label>{t('Category name')}<input required maxLength={64} value={categoryName} onChange={event => setCategoryName(event.target.value)} placeholder={t('New category')}/></label>
+            <button className="secondary" disabled={busy || !categoryName.trim()}><FolderPlus size={16}/> {t('Create category')}</button>
+          </form>}
+          {categories.length > 0 && <section className="settings-channel-group">
+            <h4>{t('CATEGORIES')}</h4>
+            {categories.map(cat => <div className="settings-channel-row" key={cat.id}>
+              <FolderPlus size={16}/>
+              <span style={{ flex: 1 }} dir="auto">{cat.name}</span>
+              {manage && <button type="button" className="icon-button danger" title={t('Delete category')} aria-label={t('Delete category')} disabled={busy}
+                onClick={() => { void save(() => request(`/categories/${cat.id}`, { delete: true }, 'PATCH')); }}><Trash2 size={16}/></button>}
+            </div>)}
+          </section>}
           {(['text', 'voice'] as const).map(type => {
             const group = channels.filter(channel => channel.kind === type);
             return group.length > 0 && <section className="settings-channel-group" key={type}>
               <h4>{t(type === 'text' ? 'TEXT CHANNELS' : 'VOICE LOUNGES')}</h4>
-              {group.map(channel => <ChannelEditor key={channel.id} channel={channel} canList={Boolean(server.permissions?.manageMembers)} refresh={refresh} error={error}/>)}
+              {group.map(channel => <ChannelEditor key={channel.id} channel={channel} categories={categories} refresh={refresh} error={error}/>)}
             </section>;
           })}
         </>;
         case 'permissions': return <ChannelPermissions channels={channels.filter(channel => channel.permissions.manageChannels)} role={server.role} error={error} refresh={refresh}/>;
         case 'invites': return <>
+          {discoverableChannels.length > 0 && <PublicChannelDiscovery channels={discoverableChannels} refresh={refresh} error={error}/>}
           {owner && <MemberInviteSetting server={server} refresh={refresh} error={error}/>}
-          <InvitationManager serverId={server.id} channels={channels} error={error}/>
+          {server.permissions?.createInvites && <InvitationManager serverId={server.id} channels={channels} error={error}/>}
         </>;
         case 'roles': return <MemberAccessSettings server={server} members={members} account={account} instanceAdmin={instanceAdmin}
           manageTags={manage} manageRoles={manageRoles} refresh={refresh} error={error}/>;
@@ -177,7 +202,7 @@ function ModerationLog({ server }: { server: string }) {
   </li>)}</ul>;
 }
 
-function ChannelEditor({ channel, canList, refresh, error }: { channel: Channel; canList: boolean; refresh: () => Promise<void>; error: (error: unknown) => void }) {
+function ChannelEditor({ channel, categories = [], refresh, error }: { channel: Channel; categories?: ChannelCategory[]; refresh: () => Promise<void>; error: (error: unknown) => void }) {
   const policyId = useId();
   const [draft, setDraft] = useState<string>();
   const [remove, setRemove] = useState(false);
@@ -185,7 +210,7 @@ function ChannelEditor({ channel, canList, refresh, error }: { channel: Channel;
   const [busy, setBusy] = useState(false);
   const canEdit = channel.permissions.manageChannels;
   const name = draft ?? channel.name;
-  async function change(body: { name: string } | { delete: true }) {
+  async function change(body: { name: string } | { delete: true } | { categoryId: string }) {
     setBusy(true);
     try {
       await request(`/channels/${channel.id}`, body, 'PATCH');
@@ -201,6 +226,10 @@ function ChannelEditor({ channel, canList, refresh, error }: { channel: Channel;
     <form className="settings-channel-row" onSubmit={event => { event.preventDefault(); if (canEdit && !busy && name.trim() && name.trim() !== channel.name) void change({ name: name.trim() }); }}>
       {channel.kind === 'text' ? <Hash size={18}/> : <Volume2 size={18}/>}
       <input dir="auto" aria-label={t('Rename {name}', { name: channel.name })} value={name} maxLength={64} required readOnly={!canEdit} disabled={busy} onChange={event => setDraft(event.target.value)}/>
+      {canEdit && categories.length > 0 && <select className="settings-channel-cat" aria-label={t('Category')} value={channel.categoryId || ''} disabled={busy} onChange={event => { void change({ categoryId: event.target.value }); }}>
+        <option value="">{t('None')}</option>
+        {categories.map(cat => <option key={cat.id} value={cat.id}>{cat.name}</option>)}
+      </select>}
       <div className="settings-channel-actions">
       {canEdit && <>
         <button className="icon-button" title={t('Save {name}', { name: channel.name })} aria-label={t('Save {name}', { name: channel.name })} disabled={busy || !name.trim() || name.trim() === channel.name}><Check size={18}/></button>
@@ -214,7 +243,6 @@ function ChannelEditor({ channel, canList, refresh, error }: { channel: Channel;
       }}><Copy size={17}/></button>
       </div>
     </form>
-    {canEdit && canList && <PublicChannelSettings channel={channel} refresh={refresh} error={error}/>}
     {remove && <div className="settings-delete-channel">
       <button className="secondary" disabled={busy} onClick={() => setRemove(false)}>{t('Cancel')}</button>
       <button className="danger-button" disabled={busy} onClick={() => { void change({ delete: true }); }}>{t('Confirm delete')}</button>
@@ -223,6 +251,23 @@ function ChannelEditor({ channel, canList, refresh, error }: { channel: Channel;
       {policyOpen && <VoicePolicy key={JSON.stringify([channel.requiredTags, channel.locked, channel.userLimit, channel.tagMode])} channel={channel} refresh={refresh} error={error}/>}
     </div>}
   </div>;
+}
+
+function PublicChannelDiscovery({ channels, refresh, error }: { channels: Channel[]; refresh: () => Promise<void>; error: (cause: unknown) => void }) {
+  const [selectedId, setSelectedId] = useState(() => (channels.find(channel => channel.publicId) || channels[0]).id);
+  const channel = channels.find(item => item.id === selectedId) || channels[0];
+  return <section className="channel-public-settings" aria-label={t('Public discovery')}>
+    <h3>{t('Public discovery')}</h3>
+    <p>{t('People can find this channel by name or ID. Joining also adds them to the server.')}</p>
+    <label>{t('Channel for public discovery')}
+      <select value={channel.id} onChange={event => setSelectedId(event.target.value)}>
+        {channels.map(item => <option key={item.id} value={item.id}>
+          {item.kind === 'voice' ? '♪' : '#'} {item.name}{item.publicId ? ' · ' + item.publicId : ''}
+        </option>)}
+      </select>
+    </label>
+    <PublicChannelSettings key={channel.id} channel={channel} refresh={refresh} error={error}/>
+  </section>;
 }
 
 function PublicChannelSettings({ channel, refresh, error }: { channel: Channel; refresh: () => Promise<void>; error: (cause: unknown) => void }) {
@@ -234,17 +279,13 @@ function PublicChannelSettings({ channel, refresh, error }: { channel: Channel; 
     setId(channel.publicId || '');
   }, [channel.publicId]);
   const next = enabled ? id.trim().toLowerCase() : '';
-  return <details className="channel-public-settings">
-    <summary>{t('Public discovery')}{channel.publicId && <> · <bdi dir="ltr">{channel.publicId}</bdi></>}</summary>
-    <form onSubmit={event => {
+  return <form onSubmit={event => {
       event.preventDefault();
       setBusy(true);
       void request('/channels/' + channel.id, { publicId: next }, 'PATCH').then(refresh).catch(error).finally(() => setBusy(false));
     }}>
       <label className="check-row"><input type="checkbox" checked={enabled} disabled={busy} onChange={event => setEnabled(event.target.checked)}/>{t('List this channel in public search')}</label>
       {enabled && <label>{t('Public channel ID')}<input dir="ltr" autoCapitalize="none" spellCheck={false} minLength={3} maxLength={32} placeholder="board-games" required value={id} disabled={busy} onChange={event => setId(event.target.value)}/></label>}
-      <p>{t('People can find this channel by name or ID. Joining also adds them to the server.')}</p>
       <button className="secondary" disabled={busy || next === (channel.publicId || '') || (enabled && !/^[a-z0-9][a-z0-9-]{2,31}$/.test(next))}>{t('Save discovery settings')}</button>
-    </form>
-  </details>;
+  </form>;
 }

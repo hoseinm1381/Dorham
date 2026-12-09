@@ -49,14 +49,20 @@ test('finds public channels by ID and accepts channel invitations in chat', asyn
     const publicServer = await api(owner, '/servers', { name: 'Public channel lab' });
     await owner.getByRole('button', { name: 'Open Public channel lab', exact: true }).click();
     await owner.locator('.space-heading').click();
-    await owner.getByRole('tab', { name: /^channels$/i }).click();
-    const publicSettings = owner.locator('.channel-manager-wrap').filter({ has: owner.getByRole('textbox', { name: 'Rename general', exact: true }) });
-    await publicSettings.getByText('Public discovery', { exact: true }).click();
+    await owner.getByRole('tab', { name: 'Invitations', exact: true }).click();
+    const publicSettings = owner.getByRole('region', { name: 'Public discovery', exact: true });
+    const discoverChannel = publicSettings.getByLabel('Channel for public discovery');
+    await expect(discoverChannel).toBeVisible();
+    await discoverChannel.selectOption({ label: '# general' });
     await publicSettings.getByRole('checkbox', { name: 'List this channel in public search' }).check();
     const publicId = 'public-' + suffix;
     await publicSettings.getByLabel('Public channel ID').fill(publicId);
     await publicSettings.getByRole('button', { name: 'Save discovery settings' }).click();
-    await expect(publicSettings.locator('summary')).toContainText(publicId);
+    await expect(discoverChannel.getByRole('option', { name: '# general · ' + publicId })).toHaveCount(1);
+    await discoverChannel.selectOption({ label: '♪ Lounge' });
+    await expect(publicSettings.getByRole('checkbox', { name: 'List this channel in public search' })).not.toBeChecked();
+    await discoverChannel.selectOption({ label: '# general · ' + publicId });
+    await expect(publicSettings.getByLabel('Public channel ID')).toHaveValue(publicId);
 
     await recipient.getByRole('button', { name: 'Join a server', exact: true }).click();
     const join = recipient.getByRole('dialog', { name: 'Join a server', exact: true });

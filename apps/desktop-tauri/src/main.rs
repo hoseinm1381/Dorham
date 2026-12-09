@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod audio_session;
 mod capture;
 mod downloads;
 mod hotkeys;
@@ -47,6 +48,7 @@ struct Host {
     hotkeys: Mutex<hotkeys::Hotkeys>,
     capture: Mutex<capture::Capture>,
     updater: updater::Updater,
+    auto_update: AtomicBool,
     browser_process: AtomicU32,
     overlay: Mutex<Option<Value>>,
     overlay_creating: AtomicBool,
@@ -163,6 +165,8 @@ enum DesktopRequest {
     ConfigureVoiceHotkey(hotkeys::Preferences),
     SetLanguage(String),
     SetMiniWindow(bool),
+    CancelUpdate,
+    SetAutoUpdate(bool),
     IsVisible,
 }
 
@@ -207,6 +211,17 @@ fn desktop_command(window: WebviewWindow, request: DesktopRequest) -> Result<Val
             Ok(Value::Null)
         }
         DesktopRequest::GetUpdateState => Ok(json!(host.updater.state())),
+        DesktopRequest::CancelUpdate => {
+            host.updater.pause();
+            Ok(Value::Null)
+        }
+        DesktopRequest::SetAutoUpdate(enabled) => {
+            host.auto_update.store(enabled, Ordering::Release);
+            if !enabled {
+                host.updater.pause();
+            }
+            Ok(Value::Null)
+        }
         DesktopRequest::GetCaptureCapabilities => Ok(json!({
             "sharedAudio": host.capture.lock().map_err(|_| "Screen capture unavailable")?.shared_audio(),
         })),
@@ -406,6 +421,7 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
         )),
         capture: Mutex::new(capture::Capture::new(&app.path().resource_dir()?)),
         updater: updater::Updater::new(profile.join("updates"))?,
+        auto_update: AtomicBool::new(true),
         browser_process: AtomicU32::new(0),
         overlay: Mutex::new(None),
         overlay_creating: AtomicBool::new(false),
@@ -433,6 +449,7 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
             })
             .build()?;
     session::register(&main)?;
+    audio_session::start(app.handle().clone());
     let show = main.clone();
     let app_handle = app.handle().clone();
     main.with_webview(move |view| {
@@ -547,6 +564,9 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
 }
 
 fn main() {
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(windows_core::w!("Dorham"));
+    }
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     if command.as_deref() == Some(std::ffi::OsStr::new("--validate-electron-export")) {

@@ -20,15 +20,19 @@ func (s *Service) Bootstrap(uid string) M {
 			}
 			servers = append(servers, server)
 		}
+		categories := []M{}
+		for _, r := range tx.All("SELECT cat.* FROM channel_categories cat LEFT JOIN members m ON cat.server_id=m.server_id AND m.user_id=? WHERE m.user_id IS NOT NULL OR ?=1 ORDER BY cat.position,cat.created_at", uid, admin) {
+			categories = append(categories, M{"id": r["id"], "serverId": r["server_id"], "name": r["name"], "position": N(r["position"])})
+		}
 		channels := []M{}
-		for _, r := range tx.All("SELECT c.* FROM channels c LEFT JOIN members m ON c.server_id=m.server_id AND m.user_id=? WHERE m.user_id IS NOT NULL OR ?=1 ORDER BY c.created_at", uid, admin) {
+		for _, r := range tx.All("SELECT c.* FROM channels c LEFT JOIN members m ON c.server_id=m.server_id AND m.user_id=? WHERE m.user_id IS NOT NULL OR ?=1 ORDER BY c.position,c.created_at", uid, admin) {
 			serviceAttempt(func() {
 				access := s.Channel(tx, uid, S(r["id"]))
 				tags := []string{}
 				for _, t := range tx.All("SELECT tag_id FROM channel_tags WHERE channel_id=?", r["id"]) {
 					tags = append(tags, S(t["tag_id"]))
 				}
-				channels = append(channels, M{"id": r["id"], "serverId": r["server_id"], "name": r["name"], "kind": r["kind"], "conversationId": r["conversation_id"], "permissions": access["permissions"], "locked": B(r["locked"]), "userLimit": min(N(r["user_limit"]), int64(s.C.MaxVoice)), "tagMode": r["tag_mode"], "timeoutUntil": access["timeoutUntil"], "requiredTags": tags, "publicId": r["public_id"]})
+				channels = append(channels, M{"id": r["id"], "serverId": r["server_id"], "name": r["name"], "kind": r["kind"], "conversationId": r["conversation_id"], "categoryId": r["category_id"], "position": N(r["position"]), "permissions": access["permissions"], "locked": B(r["locked"]), "userLimit": min(N(r["user_limit"]), int64(s.C.MaxVoice)), "tagMode": r["tag_mode"], "timeoutUntil": access["timeoutUntil"], "requiredTags": tags, "publicId": r["public_id"]})
 			})
 		}
 		blocked := []M{}
@@ -82,18 +86,22 @@ func (s *Service) Bootstrap(uid string) M {
 			deletedUsers = append(deletedUsers, Str(u, "id"))
 		}
 		capacity := readCapacity(tx, s.C)
-		return M{"me": PublicUser(me), "servers": servers, "channels": channels, "voicePresence": s.VoiceDirectory(uid, tx), "dms": dms, "blockedUsers": blocked, "users": users, "deletedUserIds": deletedUsers, "unread": unread, "mediaTransport": s.C.MediaTransport, "directCalls": s.C.MediaTransport == "livekit", "screenPolicy": M{"maxBitrate": s.C.ScreenMaxBitrate, "maxFrameRate": s.C.ScreenMaxFrameRate}, "limits": M{"users": capacity.Users, "online": capacity.Connections, "voice": s.C.MaxVoice, "roomShares": s.C.RoomShares, "globalShares": s.C.GlobalShares}}
+		return M{"me": PublicUser(me), "servers": servers, "categories": categories, "channels": channels, "voicePresence": s.VoiceDirectory(uid, tx), "dms": dms, "blockedUsers": blocked, "users": users, "deletedUserIds": deletedUsers, "unread": unread, "mediaTransport": s.C.MediaTransport, "directCalls": s.C.MediaTransport == "livekit", "screenPolicy": M{"maxBitrate": s.C.ScreenMaxBitrate, "maxFrameRate": s.C.ScreenMaxFrameRate}, "limits": M{"users": capacity.Users, "online": capacity.Connections, "voice": s.C.MaxVoice, "roomShares": s.C.RoomShares, "globalShares": s.C.GlobalShares}}
 	}))
 }
-func (s *Service) InsertChannel(tx *DB, server, name, kind string) M {
+func (s *Service) InsertChannel(tx *DB, server, name, kind string, categoryID ...string) M {
 	id := ID()
-	var conversation any
-	if kind == "text" {
-		conversation = ID()
-		tx.Run("INSERT INTO conversations(id,kind,created_at) VALUES(?,?,?)", conversation, "channel", Now())
+	now := Now()
+	conversation := ID()
+	tx.Run("INSERT INTO conversations(id,kind,created_at) VALUES(?,?,?)", conversation, "channel", now)
+	var cat any
+	if len(categoryID) > 0 && categoryID[0] != "" {
+		Check(tx.One("SELECT id FROM channel_categories WHERE id=? AND server_id=?", categoryID[0], server) != nil, 404, "NOT_FOUND", "Category not found.")
+		cat = categoryID[0]
 	}
-	tx.Run("INSERT INTO channels(id,server_id,name,kind,conversation_id,created_at) VALUES(?,?,?,?,?,?)", id, server, name, kind, conversation, Now())
-	return M{"id": id}
+	pos := N(tx.One("SELECT COALESCE(MAX(position), -1) + 1 AS next_pos FROM channels WHERE server_id=?", server)["next_pos"])
+	tx.Run("INSERT INTO channels(id,server_id,name,kind,conversation_id,category_id,position,created_at) VALUES(?,?,?,?,?,?,?,?)", id, server, name, kind, conversation, cat, pos, now)
+	return M{"id": id, "conversationId": conversation}
 }
 func (s *Service) CreateServer(uid, rid, name string) M {
 	r := s.Mutate(uid, rid, "server.create", M{"name": name}, func(tx *DB) any {
@@ -150,11 +158,52 @@ func (s *Service) ChangeServer(uid, rid, id string, body M) M {
 	s.Notify("voice:changed", M{})
 	return serviceResult(r)
 }
-func (s *Service) CreateChannel(uid, rid, server, name, kind string) M {
-	r := s.Mutate(uid, rid, "channel.create", M{"serverId": server, "name": name, "kind": kind}, func(tx *DB) any {
+func (s *Service) CreateChannel(uid, rid, server, name, kind string, categoryID ...string) M {
+	cat := ""
+	if len(categoryID) > 0 {
+		cat = categoryID[0]
+	}
+	payload := M{"serverId": server, "name": name, "kind": kind}
+	if cat != "" {
+		payload["categoryId"] = cat
+	}
+	r := s.Mutate(uid, rid, "channel.create", payload, func(tx *DB) any {
 		s.Member(tx, uid, server, "manageChannels")
 		Check(N(tx.One("SELECT COUNT(*) AS count FROM channels WHERE server_id=?", server)["count"]) < 50, 409, "LIMIT", "Server channel limit reached.")
-		return s.InsertChannel(tx, server, name, kind)
+		return s.InsertChannel(tx, server, name, kind, cat)
+	})
+	s.Notify("state:changed", M{})
+	return serviceResult(r)
+}
+func (s *Service) CreateCategory(uid, rid, server, name string) M {
+	r := s.Mutate(uid, rid, "category.create", M{"serverId": server, "name": name}, func(tx *DB) any {
+		s.Member(tx, uid, server, "manageChannels")
+		Check(N(tx.One("SELECT COUNT(*) AS count FROM channel_categories WHERE server_id=?", server)["count"]) < 25, 409, "LIMIT", "Server category limit reached.")
+		id := ID()
+		pos := N(tx.One("SELECT COALESCE(MAX(position), -1) + 1 AS next_pos FROM channel_categories WHERE server_id=?", server)["next_pos"])
+		tx.Run("INSERT INTO channel_categories(id,server_id,name,position,created_at) VALUES(?,?,?,?,?)", id, server, name, pos, Now())
+		return M{"id": id, "serverId": server, "name": name, "position": pos}
+	})
+	s.Notify("state:changed", M{})
+	return serviceResult(r)
+}
+func (s *Service) ChangeCategory(uid, rid, id string, body M) M {
+	r := s.Mutate(uid, rid, "category.change", servicePayload(M{"categoryId": id}, body), func(tx *DB) any {
+		cat := tx.One("SELECT * FROM channel_categories WHERE id=?", id)
+		Check(cat != nil, 404, "NOT_FOUND", "Category not found.")
+		s.Member(tx, uid, S(cat["server_id"]), "manageChannels")
+		if B(body["delete"]) {
+			tx.Run("UPDATE channels SET category_id=NULL WHERE category_id=?", id)
+			tx.Run("DELETE FROM channel_categories WHERE id=?", id)
+		} else {
+			if name := S(body["name"]); name != "" {
+				tx.Run("UPDATE channel_categories SET name=? WHERE id=?", name, id)
+			}
+			if pos, ok := body["position"]; ok {
+				tx.Run("UPDATE channel_categories SET position=? WHERE id=?", N(pos), id)
+			}
+		}
+		return M{"success": true}
 	})
 	s.Notify("state:changed", M{})
 	return serviceResult(r)
@@ -183,6 +232,16 @@ func (s *Service) ChangeChannel(uid, rid, id string, body M) M {
 		} else {
 			if name := S(body["name"]); name != "" {
 				tx.Run("UPDATE channels SET name=? WHERE id=?", name, id)
+			}
+			if catVal, ok := body["categoryId"]; ok {
+				catID := S(catVal)
+				if catID != "" {
+					Check(tx.One("SELECT id FROM channel_categories WHERE id=? AND server_id=?", catID, ch["server_id"]) != nil, 404, "NOT_FOUND", "Category not found.")
+				}
+				tx.Run("UPDATE channels SET category_id=? WHERE id=?", serviceNullString(catID), id)
+			}
+			if pos, ok := body["position"]; ok {
+				tx.Run("UPDATE channels SET position=? WHERE id=?", N(pos), id)
 			}
 			if role := S(body["role"]); role != "" && body["permissions"] != nil {
 				revision, ok := body["expectedRevision"]

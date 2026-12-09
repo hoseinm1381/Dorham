@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "dorham-desktop"
-version = "1.6.9"
+version = "2.0.4"
 dependencies = [
  "base64 0.23.1",
  "reqwest 0.12.28",

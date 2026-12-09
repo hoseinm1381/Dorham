@@ -332,7 +332,7 @@ func (d *DB) Backup(destination string) {
 	d.Run("VACUUM INTO ?", destination)
 }
 func (d *DB) migrate() {
-	for version := 2; version <= 22; version++ {
+	for version := 2; version <= 23; version++ {
 		v := version
 		d.Tx(func(tx *DB) any {
 			if tx.One("SELECT version FROM schema_migrations WHERE version=?", v) != nil {
@@ -340,6 +340,18 @@ func (d *DB) migrate() {
 			}
 			for _, q := range expansionSchema[v] {
 				tx.Run(q)
+			}
+			if v == 23 {
+				tx.Run("CREATE TABLE IF NOT EXISTS channel_categories (id TEXT PRIMARY KEY, server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE, name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)")
+				tx.Run("CREATE INDEX IF NOT EXISTS channel_categories_server ON channel_categories(server_id,position,created_at)")
+				tx.Run("ALTER TABLE channels ADD COLUMN category_id TEXT REFERENCES channel_categories(id) ON DELETE SET NULL")
+				tx.Run("ALTER TABLE channels ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+				now := Now()
+				for _, ch := range tx.All("SELECT id FROM channels WHERE conversation_id IS NULL") {
+					cid := ID()
+					tx.Run("INSERT INTO conversations(id,kind,created_at) VALUES(?,?,?)", cid, "channel", now)
+					tx.Run("UPDATE channels SET conversation_id=? WHERE id=?", cid, ch["id"])
+				}
 			}
 			if v == 14 {
 				for _, q := range featureSchema {

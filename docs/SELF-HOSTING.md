@@ -93,7 +93,7 @@ If readiness fails, check `sudo journalctl -u dorham -n 50` and verify DNS, TLS,
 ## First sign-in and clients
 
 1. Visit your HTTPS URL, create your account, then open **Account settings → Instance administration** to claim instance administration with the bootstrap secret. Remove the secret from the environment file and restart Dorham after claiming it.
-2. Create a server and send an invite to another account. **Server Settings → Channels → Public discovery** can give an eligible channel a searchable ID. A Dorham invite pasted into chat becomes an in-app join card.
+2. Create a server and send an invite to another account. **Server Settings → Invitations → Public discovery** can give an eligible channel a searchable ID. A Dorham invite pasted into chat becomes an in-app join card.
 3. Have another account sign in from a separate browser. Test chat, invite acceptance, voice and screen sharing. For Windows or Android, enter the HTTPS URL in the app's custom server address field. Native app installers and their publisher-managed update feeds are distributed separately from the self-hosted web server.
 
 Browsers require a secure origin for microphone and screen capture. Loopback works for local testing. For restrictive networks, configure `TURN_URLS` with TURN credentials, or provision LiveKit and set `MEDIA_TRANSPORT=livekit`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET`. Test with users on different networks. See [TURN and LiveKit configuration](DEPLOYMENT.md#turn-and-livekit) and [optional speech setup](TTS.md).

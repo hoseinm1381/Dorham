@@ -7,6 +7,7 @@ import './style.css';
 import './persian.css';
 import './usability.css';
 import './phone-web.css';
+import './discord-ui.css';
 import { Capacitor } from '@capacitor/core';
 import { preventFileNavigation } from './file-drop';
 

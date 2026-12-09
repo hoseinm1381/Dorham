@@ -11,7 +11,7 @@
 .channel-card-icon { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: #ffffff10; color: var(--accent, #bba8ff); overflow: hidden; }
 .channel-card-icon img { width: 100%; height: 100%; object-fit: cover; }
 .channel-discovery button, .inline-channel-invite button { min-block-size: 44px; flex: none; }
-.channel-public-settings { padding: 8px 0 12px; }
-.channel-public-settings summary { cursor: pointer; }
-.channel-public-settings form { display: grid; gap: 8px; margin-block-start: 8px; }
+.channel-public-settings { display: grid; gap: 10px; padding-block-end: 16px; margin-block-end: 16px; border-block-end: 1px solid var(--border, #ffffff24); }
+.channel-public-settings :is(h3, p) { margin: 0; }
+.channel-public-settings form { display: grid; gap: 8px; }
 .channel-public-settings button { justify-self: start; }

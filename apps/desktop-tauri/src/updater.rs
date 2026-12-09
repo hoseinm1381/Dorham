@@ -512,6 +512,7 @@ pub fn schedule(app: &AppHandle, check: bool) {
             let _ = host.updater.check(&app).await;
         }
         if !host.in_call.load(Ordering::Acquire)
+            && host.auto_update.load(Ordering::Acquire)
             && host.updater.state().available
             && host.updater.state().phase != "ready"
         {

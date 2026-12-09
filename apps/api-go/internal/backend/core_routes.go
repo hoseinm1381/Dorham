@@ -173,28 +173,58 @@ func (a *App) registerCore() {
 		Check(S(b["name"]) != "" || B(b["delete"]) || guests || invites, 400, "VALIDATION", "Choose a server change.")
 		return s.ChangeServer(r.UID(), rid, r.Param("id"), b)
 	})
+	a.Route("POST", "/api/v1/servers/{id}/categories", true, func(r *Request) any {
+		b := corePick(r.Body, "name", "requestId")
+		rid := RID(b)
+		name := coreString(b, "name", 1, 64, true)
+		return s.CreateCategory(r.UID(), rid, r.Param("id"), name)
+	})
+	a.Route("PATCH", "/api/v1/categories/{id}", true, func(r *Request) any {
+		b := corePick(r.Body, "name", "position", "delete", "requestId")
+		rid := RID(b)
+		coreString(b, "name", 1, 64, true, true)
+		VInt(b, "position", 0, 1000, true)
+		VBool(b, "delete", true)
+		_, hasPos := b["position"]
+		Check(S(b["name"]) != "" || hasPos || B(b["delete"]), 400, "VALIDATION", "Choose a category change.")
+		return s.ChangeCategory(r.UID(), rid, r.Param("id"), b)
+	})
 	a.Route("POST", "/api/v1/servers/{id}/channels", true, func(r *Request) any {
-		b := corePick(r.Body, "name", "kind", "requestId")
+		b := corePick(r.Body, "name", "kind", "categoryId", "requestId")
 		rid := RID(b)
 		name := coreString(b, "name", 1, 64, true)
 		kind := VEnum(b, "kind", []string{"text", "voice"})
-		return s.CreateChannel(r.UID(), rid, r.Param("id"), name, kind)
+		cat := ""
+		if v, ok := b["categoryId"]; ok && v != nil {
+			cat = coreID(b, "categoryId", true)
+		}
+		return s.CreateChannel(r.UID(), rid, r.Param("id"), name, kind, cat)
 	})
 	a.Route("PATCH", "/api/v1/channels/{id}", true, func(r *Request) any {
-		b := corePick(r.Body, "name", "delete", "role", "permissions", "expectedRevision", "publicId", "requestId")
+		b := corePick(r.Body, "name", "delete", "role", "permissions", "expectedRevision", "publicId", "categoryId", "position", "requestId")
 		rid := RID(b)
 		coreString(b, "name", 1, 64, true, true)
 		VBool(b, "delete", true)
 		VEnum(b, "role", coreRoles, true)
 		coreOptionalPermissions(b)
 		VInt(b, "expectedRevision", 0, 9007199254740991, true)
+		VInt(b, "position", 0, 1000, true)
+		_, hasCategory := b["categoryId"]
+		if hasCategory {
+			if b["categoryId"] == nil {
+				b["categoryId"] = ""
+			} else {
+				coreString(b, "categoryId", 0, 80, true)
+			}
+		}
+		_, hasPos := b["position"]
 		_, listing := b["publicId"]
 		if listing {
 			id := strings.ToLower(coreString(b, "publicId", 0, 32, true))
 			Check(id == "" || publicChannelID.MatchString(id), 400, "VALIDATION", "Use 3–32 letters, numbers, or hyphens for the public ID.")
 			b["publicId"] = id
 		}
-		Check(listing || S(b["name"]) != "" || B(b["delete"]) || (S(b["role"]) != "" && b["permissions"] != nil), 400, "VALIDATION", "Choose a channel change.")
+		Check(listing || hasCategory || hasPos || S(b["name"]) != "" || B(b["delete"]) || (S(b["role"]) != "" && b["permissions"] != nil), 400, "VALIDATION", "Choose a channel change.")
 		return s.ChangeChannel(r.UID(), rid, r.Param("id"), b)
 	})
 	a.Route("POST", "/api/v1/servers/{id}/invites", true, func(r *Request) any {

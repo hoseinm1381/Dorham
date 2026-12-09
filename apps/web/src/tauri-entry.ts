@@ -50,6 +50,8 @@ async function start() {
     getAppInfo: () => desktop('getAppInfo'),
     checkUpdate: () => invoke('update_check'),
     prepareUpdate: () => invoke('update_prepare'),
+    cancelUpdate: () => desktop('cancelUpdate'),
+    setAutoUpdate: value => desktop('setAutoUpdate', value),
     installUpdate: () => invoke('update_install'),
     getUpdateState: () => desktop('getUpdateState'),
     onUpdateState: listener => subscribe('desktop-update-state', listener),

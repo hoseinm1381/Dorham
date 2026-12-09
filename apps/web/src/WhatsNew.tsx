@@ -29,8 +29,25 @@ const voiceDuration = { version: '1.6.5', notes: ['See how long an active voice 
 const easierAttachments = { version: '1.6.3', notes: ['Drop files anywhere in a chat on web or Windows, then review them before sending.', 'Cancel file uploads while they’re in progress.'] };
 const compactSharing = { version: '1.6.2', notes: ['Screen share controls fit in a compact toolbar, leaving more room for the stream.', 'Choose screen share presets in a shorter setup dialog.'] };
 const sharperSharing = { version: '1.6.1', notes: ['On weak connections, Dorham sends fewer frames to keep text readable.', 'Everyone can choose 1080p at 30 FPS for screen sharing.'] };
+const dorham203 = { version: '2.0.3', notes: [
+  'Everyone in a voice channel can now freely control the Music Bot without DJ restrictions.',
+  'Added an Update popup and a Cancel / Disable Auto-Update option on Windows and Android.',
+  'Improved Windows app branding in Task Manager and audio mixer.',
+] };
+const dorham201 = { version: '2.0.1', notes: [
+  'Fixed user profile popout layout so avatars, action buttons, and roles display cleanly without overlapping the banner.',
+  'Refined voice stage, screen sharing cards, mini player, composer, and unread indicators to match Discord’s modern style.',
+] };
+const dorham200 = { version: '2.0.0', notes: [
+  'Brand-new Discord-style 2.0 interface with Dark, Ash, Onyx, and Light themes, plus a setting to switch back to the Legacy UI anytime.',
+  'Organize servers with Server Folders and group server channels into collapsible Channel Categories.',
+  'Chat inside every voice channel with dedicated Voice Text Chat, floating User Profile Popouts, and a Discord-style Friends & Active Now home.',
+] };
 const changes: Record<Platform, { version: string; notes: string[] }[]> = {
   Web: [
+    dorham203,
+    dorham201,
+    dorham200,
     { version: '1.6.6', notes: ['Tap a shared screen on your phone to show or hide player controls.'] },
     voiceDuration,
     easierAttachments,
@@ -54,6 +71,10 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to music together in voice and set your own listening volume.'] },
   ],
   Android: [
+    dorham203,
+    { version: '2.0.2', notes: ['Completely rebuilt the Android mobile layout for Discord 2.0: full-width chat, clean slide-out server and channel drawer, Discord-style bottom navigation, pill message composer, and polished voice/call controls.'] },
+    dorham201,
+    dorham200,
     { version: '1.6.6', notes: ['Tap a shared screen on your phone to show or hide player controls.'] },
     voiceDuration,
     easierAttachments,
@@ -79,6 +100,9 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to Dorham Music with friends in a voice channel.'] },
   ],
   Windows: [
+    dorham203,
+    dorham201,
+    dorham200,
     { version: '1.6.6', notes: ['Choose a voice overlay layout, shape, and size in Game Overlay settings. Preview your changes before applying them.'] },
     voiceDuration,
     { version: '1.6.4', notes: ['Dorham reopens with your last window size, position, and maximized state.'] },
