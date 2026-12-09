@@ -39,4 +39,6 @@ For developer tests, install with plain `npm ci` so the legacy Node test depende
 
 ## License
 
-This repository does not currently include a project-wide license. Contact the repository owner about terms for use or redistribution. Bundled third-party components have their own notices. [Third-party notices](docs/README.md#third-party-notices)
+Dorham's original software and documentation are available under the [MIT License](LICENSE). Bundled third-party components remain under their respective licenses. [Third-party notices](docs/README.md#third-party-notices)
+
+If you self-host Dorham or build on it, we’d appreciate an optional credit in your About page or footer. [Powered by Dorham](https://github.com/hoseinm1381/Dorham)
