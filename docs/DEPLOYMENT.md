@@ -7,7 +7,7 @@ Use the [self-hosting guide](SELF-HOSTING.md) to install a fresh instance. Publi
 From the repository root, install the prerequisites from the [self-hosting guide](SELF-HOSTING.md) and make Python 3 available for ZIP packaging.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run build:server
 npm run deploy:bundle
 ```

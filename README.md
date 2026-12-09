@@ -14,19 +14,19 @@ Dorham is a self-hosted chat, voice, and screen-sharing app for communities and 
 
 ## Run locally
 
-Install Git, Node.js 24 LTS (24.22.1 or later in the 24.x line), npm, and Go 1.26.8 or later. Some systems need Python and a C/C++ toolchain for npm dependencies.
+Install Git, Node.js 24 LTS (24.22.1 or later in the 24.x line), npm, and Go 1.26.8 or later.
 
 ```sh
 git clone https://github.com/hoseinm1381/Dorham.git
 cd Dorham
-npm ci
+npm ci --ignore-scripts
 cp .env.example .env
 npm run build:api:go
 npm run build:web
 npm start
 ```
 
-On Windows PowerShell, use `Copy-Item .env.example .env` in place of `cp`. Open [http://localhost:3001](http://localhost:3001), create an account, and save the recovery codes. Local state goes in `data/`. For a public instance, follow the [HTTPS and persistence setup](docs/SELF-HOSTING.md#2-host-on-a-linux-server).
+On Windows PowerShell, use `Copy-Item .env.example .env` in place of `cp`. The Go hosting build skips npm dependency install hooks for the legacy Node backend. Open [http://localhost:3001](http://localhost:3001), create an account, and save the recovery codes. Local state goes in `data/`. For a public instance, follow the [HTTPS and persistence setup](docs/SELF-HOSTING.md#2-host-on-a-linux-server).
 
 ## Development
 
@@ -35,7 +35,7 @@ On Windows PowerShell, use `Copy-Item .env.example .env` in place of `cp`. Open 
 - `apps/desktop-tauri` and `apps/android` contain the Windows and Android clients. The Node backend and Electron client are maintained separately in `apps/api` and `apps/desktop` for compatibility.
 - `packages/contracts` and `packages/media` contain shared validation and media transports.
 
-Run `npm run typecheck`, `npm test`, and `npm run test:api:go` before submitting changes. See the [testing guide](docs/TESTING.md) for the isolated browser and media fixtures. Keep environment files, private data, generated builds, and signing keys outside commits.
+For developer tests, install with plain `npm ci` so the legacy Node test dependencies can set up. Run `npm run typecheck`, `npm test`, and `npm run test:api:go` before submitting changes. Keep environment files, private data, generated builds, and signing keys outside commits. [Testing guide and build tools](docs/TESTING.md)
 
 ## License
 

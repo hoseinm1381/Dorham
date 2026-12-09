@@ -1,8 +1,9 @@
 # Development and verification
 
-Run the following from the source checkout after installing the [development prerequisites](SELF-HOSTING.md#1-try-it-locally).
+Run the following from the source checkout after installing the [Go and Node prerequisites](SELF-HOSTING.md#1-try-it-locally). The Node tests use native dependencies. Install Python and a C/C++ toolchain when a prebuilt addon is unavailable. On Windows, this means Visual Studio C++ Build Tools with a Windows SDK.
 
 ```sh
+npm ci
 npm run lint
 npm run typecheck
 npm test

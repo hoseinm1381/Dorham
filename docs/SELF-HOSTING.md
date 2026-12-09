@@ -4,12 +4,12 @@ Dorham's Go backend serves the web app, API, and WebSockets on one port. Start w
 
 ## 1. Try it locally
 
-Install Git, Node.js 24 LTS (24.22.1 or later in 24.x), npm, and Go 1.26.8 or later. Some npm dependencies require Python 3 and a C/C++ toolchain. On Linux, install your distribution's compiler and make packages. On Windows, use Visual Studio C++ Build Tools and the Windows SDK if native dependency installation requires them. Put Go on PATH or set `DORHAM_GO` to the compiler executable.
+Install Git, Node.js 24 LTS (24.22.1 or later in 24.x), npm, and Go 1.26.8 or later. Put Go on PATH or set `DORHAM_GO` to the compiler executable. The Go hosting build uses `npm ci --ignore-scripts` to avoid building native Node addons used by the legacy backend. For development that needs those addons, use the [testing setup](TESTING.md).
 
 ```sh
 git clone https://github.com/hoseinm1381/Dorham.git
 cd Dorham
-npm ci
+npm ci --ignore-scripts
 cp .env.example .env
 npm run build:api:go
 npm run build:web
@@ -25,7 +25,7 @@ The example uses a Linux x86-64 VPS with systemd, Caddy, SSH access, and a DNS n
 Build the Linux binary and the web app. On another build machine, use the same commands and transfer the two outputs to the server first. The runtime needs the compiled binary and web files. Node, npm, Go, and source are build-time dependencies.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run build:server
 ```
 
