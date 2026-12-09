@@ -493,8 +493,8 @@ export class Service {
     for (const ch of await tx.all('SELECT DISTINCT channel_id FROM voice_members WHERE heartbeat>=?', [now - 30000])) {
       try { await this.channel(tx, userId, ch.channel_id); } catch { continue; }
       const members = (await tx.all('SELECT v.*,u.username,u.display_name,u.bio,u.avatar,u.status FROM voice_members v JOIN users u ON u.id=v.user_id WHERE v.channel_id=? AND v.heartbeat>=? ORDER BY v.joined_at', [ch.channel_id, now - 30000])).map(vm => ({ user: publicUser({ ...vm, id: vm.user_id }), muted: Boolean(vm.muted), deafened: Boolean(vm.deafened), serverMuted: Boolean(vm.server_muted), serverDeafened: Boolean(vm.server_deafened) }));
-      const shares = await tx.one('SELECT COUNT(*) AS count FROM share_leases WHERE channel_id=? AND expires_at>=?', [ch.channel_id, now]);
-      rooms.push({ channelId: ch.channel_id, members, shares: Number(shares!.count) });
+      const sharing = await tx.all('SELECT l.user_id FROM share_leases l JOIN voice_members v ON v.channel_id=l.channel_id AND v.user_id=l.user_id WHERE l.channel_id=? AND l.expires_at>=? AND v.heartbeat>=? ORDER BY l.user_id', [ch.channel_id, now, now - 30000]);
+      rooms.push({ channelId: ch.channel_id, members, shares: sharing.length, sharingUserIds: sharing.map(row => String(row.user_id)) });
     }
     return rooms;
   }

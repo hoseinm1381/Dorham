@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, FolderPlus, Hash, MessageSquare, Plus, Volume2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, FolderPlus, Hash, MessageSquare, Plus } from 'lucide-react';
 import type { Channel, ChannelCategory, Server, VoiceRoom } from '@dorham/contracts';
 import { request } from './api';
 import { t } from './i18n';
 import { VoiceDuration } from './VoiceDuration';
+import { VoiceChannelIcon } from './CallParticipants';
 
 const COLLAPSED_KEY = 'dorham.collapsed-categories';
 
@@ -25,6 +26,7 @@ export function DiscordChannelSidebar({
   connected,
   voiceBusy,
   voiceStarts,
+  voiceCount,
   unread,
   canManageChannels,
   onSelectText,
@@ -44,6 +46,7 @@ export function DiscordChannelSidebar({
   connected: boolean;
   voiceBusy: boolean;
   voiceStarts: Map<string, number | undefined>;
+  voiceCount: (channelId: string) => number;
   unread: (cv: string | null) => boolean;
   canManageChannels: boolean;
   onSelectText: (channel: Channel) => void;
@@ -96,6 +99,7 @@ export function DiscordChannelSidebar({
     const isSelected = conversationId === channel.conversationId;
     const isInVoice = room?.channelId === channel.id;
     const hasUnread = unread(channel.conversationId);
+    const occupants = !isText ? voiceCount(channel.id) : 0;
 
     return (
       <div key={channel.id} className="discord-channel-wrap">
@@ -104,11 +108,13 @@ export function DiscordChannelSidebar({
             type="button"
             {...dropProps(channel)}
             className="discord-channel-main"
+            aria-label={isText ? undefined : channel.name}
+            aria-description={occupants ? t('People in voice: {count}', { count: occupants }) : undefined}
             disabled={!isText && voiceBusy}
             onClick={() => (isText ? onSelectText(channel) : onSelectVoice(channel))}
           >
             {hasUnread && <span className="discord-unread-pill" aria-hidden="true" />}
-            {isText ? <Hash size={18} className="discord-ch-icon" /> : <Volume2 size={18} className="discord-ch-icon" />}
+            {isText ? <Hash size={18} className="discord-ch-icon" /> : <VoiceChannelIcon count={occupants}/>}
             <span className="discord-ch-name" dir="auto">{channel.name}</span>
             {!isText && connected && <VoiceDuration startedAt={voiceStarts.get(channel.id)} />}
           </button>
@@ -118,6 +124,7 @@ export function DiscordChannelSidebar({
               className={`discord-voice-chat-btn ${isSelected ? 'active' : ''}`}
               title={t('Open voice text chat')}
               aria-label={t('Open voice text chat')}
+              aria-description={hasUnread ? t('Unread voice messages') : undefined}
               onClick={e => {
                 e.stopPropagation();
                 onOpenVoiceChat(channel);

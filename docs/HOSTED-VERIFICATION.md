@@ -1,5 +1,7 @@
 # Hosted verification — 28 October 2026
 
+This report records an earlier Botkeep deployment. For current Go build and hosting instructions, see [Self-host Dorham](SELF-HOSTING.md).
+
 Authorized public deployment: https://dorham.bot-keep.xyz/ (client default), https://qrmtdd.bot-keep.xyz/ (permanent address). Source: https://github.com/hoseinm1381/Dorham, branch `main`; compiled runtime branch `codex/botkeep`. No paid service was enabled. The backup operation cleared, and support ticket #65cfa669 is **closed at the user's request**.
 
 Latest follow-up: deployment `eba59f5` from source `fc950cd` remains live with observer voice membership and truthful media-status/stream-timeout UI. Hosted observer join/leave visibility passed without microphone capture. Free external ExpressTURN credentials were saved privately, then the application restarted with ordinary `npm start`. Forced-relay Chrome/Chrome and installed Windows/Chrome tests through the real HTTPS backend pass decoded bidirectional audio, two simultaneous decoded non-black screens and unsubscribe/resubscribe. `/ready` returns SQLite ready. No Premium purchase or billing activation occurred. The operator subsequently confirmed the follow-up call worked. See [relay configuration and evidence](EXPRESSTURN.md). Cloudflare's adapter (`8949409` / `5facd31`) remains prepared but disabled/not deployed. The earlier results below remain historical evidence.

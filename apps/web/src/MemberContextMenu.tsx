@@ -10,7 +10,8 @@ import './member-moderation.css';
 
 type Target = { user: PublicUser; serverId: string | null; x: number; y: number; trigger: HTMLElement; openRosterProfile?: () => void };
 type LocalAudio = { level: number; restore: number; change: (level: number) => void };
-type Options = { me?: PublicUser; serverId: string | null; servers: Server[]; channels: Channel[]; members: ServerMember[]; presence: VoicePresence[]; room: VoiceRoom | null; transport: MediaTransport | null; volumes: Record<string, number>; setVolume: (id: string, level: number) => void; profile: (user: PublicUser) => void; soundboard?: { mutedSenders: ReadonlySet<string>; toggleSender: (id: string) => void }; error: (error: unknown) => void; changed: () => Promise<void> };
+type StreamAudio = { level: number; muted: boolean; change: (level: number, muted: boolean) => void };
+type Options = { me?: PublicUser; serverId: string | null; servers: Server[]; channels: Channel[]; members: ServerMember[]; presence: VoicePresence[]; room: VoiceRoom | null; transport: MediaTransport | null; volumes: Record<string, number>; streamAudio?: (id: string) => StreamAudio | undefined; setVolume: (id: string, level: number) => void; profile: (user: PublicUser) => void; soundboard?: { mutedSenders: ReadonlySet<string>; toggleSender: (id: string) => void }; error: (error: unknown) => void; changed: () => Promise<void> };
 export function useMemberModeration(o: Options) {
  const [target, setTarget] = useState<Target | null>(null), [drag, setDrag] = useState<{ userId: string; channelId: string; serverId: string } | null>(null), [over, setOver] = useState('');
  const closeMenu = () => setTarget(null);
@@ -73,14 +74,14 @@ export function useMemberModeration(o: Options) {
  const rosterServer = target?.openRosterProfile && o.servers.find(server => server.id === target.serverId);
  const rosterMember = rosterServer && rosterServer.ownerId === o.me?.id && rosterServer.memberListRevision !== undefined
   ? o.members.find(member => member.user.id === audioId) : undefined;
- return { bind, bindRoster, drop, closeMenu, openProfileActions: (user: PublicUser, trigger: HTMLElement) => openMenu(user, o.serverId, trigger, undefined, undefined, () => o.profile(user)), menuOpen: Boolean(target), menu: target && <MemberContextMenu key={`${target.serverId}:${target.user.id}:${Boolean(target.openRosterProfile)}`} target={target} channels={o.channels} audio={audio} soundboard={soundboard} microphone={target.user.id === o.me?.id ? { transport: o.transport, error: o.error } : undefined} rosterMember={rosterMember} close={closeMenu} profile={o.profile} changed={o.changed}/> };
+ return { bind, bindRoster, drop, closeMenu, openProfileActions: (user: PublicUser, trigger: HTMLElement) => openMenu(user, o.serverId, trigger, undefined, undefined, () => o.profile(user)), menuOpen: Boolean(target), menu: target && <MemberContextMenu key={`${target.serverId}:${target.user.id}:${Boolean(target.openRosterProfile)}`} target={target} channels={o.channels} audio={audio} streamAudio={o.streamAudio?.(target.user.id)} soundboard={soundboard} microphone={target.user.id === o.me?.id ? { transport: o.transport, error: o.error } : undefined} rosterMember={rosterMember} close={closeMenu} profile={o.profile} changed={o.changed}/> };
 }
 
-function MemberContextMenu({ target, channels, audio, soundboard, microphone, rosterMember, close, profile, changed }: { target: Target; channels: Channel[]; audio?: LocalAudio; soundboard?: { muted: boolean; toggle: () => void }; microphone?: { transport: MediaTransport | null; error: (error: unknown) => void }; rosterMember?: ServerMember; close: () => void; profile: (user: PublicUser) => void; changed: () => Promise<void> }) {
+function MemberContextMenu({ target, channels, audio, streamAudio, soundboard, microphone, rosterMember, close, profile, changed }: { target: Target; channels: Channel[]; audio?: LocalAudio; streamAudio?: StreamAudio; soundboard?: { muted: boolean; toggle: () => void }; microphone?: { transport: MediaTransport | null; error: (error: unknown) => void }; rosterMember?: ServerMember; close: () => void; profile: (user: PublicUser) => void; changed: () => Promise<void> }) {
  const ref = useRef<HTMLDivElement>(null), [info, setInfo] = useState<MemberModerationInfo | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [moving, setMoving] = useState(false), [confirm, setConfirm] = useState<'kick' | 'ban' | 'timeout' | null>(null), [seconds, setSeconds] = useState(600), [reason, setReason] = useState('');
  const [position, setPosition] = useState({ left: target.x, top: target.y });
  useEffect(() => { if (microphone || !target.serverId) return; let active = true; void request<MemberModerationInfo>(`/servers/${target.serverId}/members/${target.user.id}/moderation`).then(value => { if (active) setInfo(value); }).catch(() => { if (active) setError('Member controls are unavailable.'); }); return () => { active = false; }; }, []);
- useLayoutEffect(() => { const rect = ref.current?.getBoundingClientRect(); if (rect) setPosition({ left: Math.max(8, Math.min(target.x, innerWidth - rect.width - 8)), top: Math.max(8, Math.min(target.y, innerHeight - rect.height - 8)) }); }, [info, moving, confirm, target.x, target.y]);
+ useLayoutEffect(() => { const rect = ref.current?.getBoundingClientRect(); if (rect) setPosition({ left: Math.max(8, Math.min(target.x, innerWidth - rect.width - 8)), top: Math.max(8, Math.min(target.y, innerHeight - rect.height - 8)) }); }, [info, moving, confirm, target.x, target.y, Boolean(streamAudio)]);
  useEffect(() => {
   const outside = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) close(); };
   const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); target.trigger.focus(); } };
@@ -110,6 +111,10 @@ function MemberContextMenu({ target, channels, audio, soundboard, microphone, ro
     void action(memberPath + '/visibility', { hidden: !rosterMember.hiddenFromMemberList }, 'PATCH');
    }}>{t(rosterMember.hiddenFromMemberList ? 'Show in member list' : 'Hide from member list')}</button>}
    {microphone && <MicrophoneGainControl transport={microphone.transport} onError={microphone.error} compact/>}
+   {streamAudio && <div className="member-local-audio" role="group" aria-label={t('Stream audio')}>
+    <label><span>{t('Stream volume')}<output>{formatNumber(streamAudio.level)}%</output></span><input type="range" min={0} max={200} value={streamAudio.level} onChange={event => streamAudio.change(Number(event.target.value), streamAudio.muted)}/></label>
+    <button type="button" aria-pressed={streamAudio.muted} onClick={() => streamAudio.change(streamAudio.level, !streamAudio.muted)}>{t(streamAudio.muted ? 'Unmute stream sound' : 'Mute stream sound')}</button>
+   </div>}
    {audio && <div className="member-local-audio" role="group" aria-label={t('Personal voice volume')}>
     <label><span>{t('Voice volume for {name}', { name: target.user.displayName })}<output>{formatNumber(audio.level)}%</output></span><input type="range" min={0} max={200} step={1} value={audio.level} aria-label={t('Voice volume for {name}', { name: target.user.displayName })} title={t('0% mutes this person; 100% is original volume; 200% doubles the audio signal.')} onChange={e => audio.change(Number(e.target.value))}/></label>
     <small>{t('Only changes what you hear.')}</small>

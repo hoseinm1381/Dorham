@@ -36,7 +36,17 @@ func TestShareAudiencePrivacyAndMembership(t *testing.T) {
 	sync("c", "screen") // Other voice channel.
 	sync("b", "screen", "screen")
 	check("a", "b")
-	check("d") // A bystander in the room receives no viewer identity.
+	check("d") // The legacy publisher field still contains only the caller's audience.
+	if got := sync("d")["roomViewers"].(map[string][]string)["screen"]; !reflect.DeepEqual(got, []string{"b"}) {
+		t.Fatalf("room member sees audience %v, expected only b", got)
+	}
+	if got := sync("c", "screen")["roomViewers"].(map[string][]string); len(got) != 0 {
+		t.Fatalf("other room received audience data: %v", got)
+	}
+	stale := &peer{id: "replaced-socket", uid: "d"}
+	if got := h.shareAudience(stale, M{"requestId": ID()})["roomViewers"].(map[string][]string); len(got) != 0 {
+		t.Fatalf("unjoined socket received audience data: %v", got)
+	}
 	sync("b")
 	check("a")
 	sync("b", "screen")
@@ -48,4 +58,7 @@ func TestShareAudiencePrivacyAndMembership(t *testing.T) {
 	sync("b", "screen")
 	db.Run("DELETE FROM share_leases WHERE id='screen'")
 	check("a")
+	if got := sync("d")["roomViewers"].(map[string][]string); len(got) != 0 {
+		t.Fatalf("expired share still has audience data: %v", got)
+	}
 }

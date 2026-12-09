@@ -21,7 +21,7 @@ await mkdir(path.join(output, 'apps/api-go/dist'), { recursive: true });
 await cp('apps/api-go/dist/dorham', path.join(output, 'apps/api-go/dist/dorham'));
 for (const entry of ['apps/web/dist', 'docs', 'deployment', '.env.example', '.dockerignore']) await cp(entry, path.join(output, entry), { recursive: true });
 await writeFile(path.join(output, 'package.json'), JSON.stringify({ name: 'dorham-go-server', version: source.version, private: true, scripts: { start: './apps/api-go/dist/dorham' } }, null, 2));
-await writeFile(path.join(output, 'README.txt'), 'Dorham Go server for Linux x86-64.\nRun ./apps/api-go/dist/dorham directly; Node and a Go compiler are not required.\nConfigure the existing environment and persistent DATA_DIR first.\nPiper speech requires the separately installed Python environment and model files.\nSee docs/MIGRATION-1.1.0.md and docs/DEPLOYMENT.md.\nNo database, credentials, signing keys or native client installers are included.\n');
+await writeFile(path.join(output, 'README.txt'), 'Dorham Go server for Linux x86-64.\nStart with docs/SELF-HOSTING.md and docs/DEPLOYMENT.md.\nRun ./apps/api-go/dist/dorham from this directory after configuring HTTPS and a persistent DATA_DIR.\nPiper speech requires a separately installed Python environment and model files.\nThe bundle contains the Go executable, web app and deployment examples.\n');
 const files = {};
 async function inventory(dir) {
   for (const name of (await readdir(dir)).sort()) {

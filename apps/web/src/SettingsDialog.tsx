@@ -59,6 +59,17 @@ export function SettingsDialog<Id extends string>({
 
   return <dialog ref={dialog} aria-label={title} className="modal-backdrop settings-backdrop"
     onCancel={event => { event.preventDefault(); if (mobile() && showingSection) back(); else close(); }}
+    onKeyDown={event => {
+      if (event.key !== 'Tab') return;
+      const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, summary, [tabindex]')]
+        .filter(control => control.tabIndex >= 0 && !control.matches(':disabled') && control.getClientRects().length > 0);
+      const edge = event.shiftKey ? controls[0] : controls.at(-1);
+      const next = event.shiftKey ? controls.at(-1) : controls[0];
+      if (next && (document.activeElement === edge || !controls.includes(document.activeElement as HTMLElement))) {
+        event.preventDefault();
+        next.focus();
+      }
+    }}
     onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
     <div className="modal settings-dialog" data-show-section={showingSection}>
       <header className="settings-header">

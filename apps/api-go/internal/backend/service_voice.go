@@ -76,13 +76,16 @@ func (s *Service) voiceDirectoryAt(uid string, tx *DB, now int64) []M {
 		for _, vm := range tx.All("SELECT v.*,u.username,u.display_name,u.bio,u.avatar,u.status,u.rank_badge,u.profile_frame,u.profile_badge,u.profile_badge_award,u.catalog_avatar FROM voice_members v JOIN users u ON u.id=v.user_id WHERE v.channel_id=? AND v.heartbeat>=? ORDER BY v.joined_at", id, now-30000) {
 			members = append(members, M{"user": PublicUser(Merge(vm, M{"id": vm["user_id"]})), "muted": B(vm["muted"]), "deafened": B(vm["deafened"]), "serverMuted": B(vm["server_muted"]), "serverDeafened": B(vm["server_deafened"])})
 		}
-		shares := tx.One("SELECT COUNT(*) AS count FROM share_leases WHERE channel_id=? AND expires_at>=?", id, now)
+		sharing := []string{}
+		for _, share := range tx.All("SELECT l.user_id FROM share_leases l JOIN voice_members v ON v.channel_id=l.channel_id AND v.user_id=l.user_id WHERE l.channel_id=? AND l.expires_at>=? AND v.heartbeat>=? ORDER BY l.user_id", id, now, now-30000) {
+			sharing = append(sharing, S(share["user_id"]))
+		}
 		if s.MusicEnabled {
 			if bot := musicRoster(tx, id); bot != nil {
 				members = append(members, M{"user": bot["user"], "kind": "music", "muted": false, "deafened": false, "serverMuted": false, "serverDeafened": bot["serverDeafened"]})
 			}
 		}
-		rooms = append(rooms, M{"channelId": id, "members": members, "shares": N(shares["count"]), "startedAt": N(ch["started_at"])})
+		rooms = append(rooms, M{"channelId": id, "members": members, "shares": len(sharing), "sharingUserIds": sharing, "startedAt": N(ch["started_at"])})
 	}
 	return rooms
 }

@@ -756,13 +756,15 @@ html[dir="rtl"] .discord-unread-pill {
 html[dir="rtl"]:root[data-ui="discord"] .voice-mini-members {
   margin: 2px 24px 6px 0;
 }
-:root[data-ui="discord"] .voice-mini-members > button {
+:root[data-ui="discord"] .voice-mini-members > button,
+:root[data-ui="discord"] .voice-mini-members .voice-member-profile {
   border-radius: 5px;
   padding: 4px 8px;
   font-size: 13px;
   color: var(--dc-text-secondary);
 }
-:root[data-ui="discord"] .voice-mini-members > button:hover {
+:root[data-ui="discord"] .voice-mini-members > button:hover,
+:root[data-ui="discord"] .voice-mini-members .voice-member-profile:hover {
   background: var(--dc-hover);
   color: var(--dc-text);
 }
@@ -1684,7 +1686,6 @@ html[dir="rtl"]:root[data-ui="discord"] .voice-mini-members {
   padding: 5px 14px;
   font-size: 12px;
   font-weight: 650;
-  min-height: 30px;
 }
 :root[data-ui="discord"] .gaming-voice .share-list .watch-stream:hover {
   background: var(--dc-blurple-hover);

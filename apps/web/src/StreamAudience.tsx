@@ -4,12 +4,12 @@ import type { Socket } from 'socket.io-client';
 import { ack } from '../../../packages/media/src/signaling';
 import { formatNumber, t } from './i18n';
 
-type Audience = { shareId: string; viewers: string[]; pointers?: string[] };
+type Audience = { shareId: string; viewers: string[]; roomViewers?: Record<string, string[]>; pointers?: string[] };
 export type StreamPointer = { leaseId: string; x: number; y: number; name: string };
 const nobody: string[] = [];
 
-export function useStreamAudience(socket: RefObject<Socket | null>, connected: boolean, channel: string | undefined, ownShare: string | undefined, watching: readonly string[]) {
-  const [audience, setAudience] = useState<Audience>();
+export function useStreamAudience(socket: RefObject<Socket | null>, connected: boolean, channel: string | undefined, ownShare: string | undefined, watching: readonly string[], hasShares: boolean) {
+  const [audience, setAudience] = useState<{ channel: string; data: Audience }>();
   const [policy, setPolicy] = useState<string[]>([]);
   const [marker, setMarker] = useState<StreamPointer>();
   const watchedKey = JSON.stringify(watching);
@@ -39,12 +39,12 @@ export function useStreamAudience(socket: RefObject<Socket | null>, connected: b
       const revision = policyRevision;
       try {
         const result = await ack<Audience>(connection!, 'share:audience', { watching: watched });
-        if (active && ownShare) setAudience(old => old?.shareId === result.shareId && old.viewers.join() === result.viewers.join() ? old : result);
+        if (active) setAudience({ channel: channel!, data: result });
         if (active && revision === policyRevision) setPolicy(result.pointers || []);
       } catch {
-        if (active && ownShare) setAudience(undefined);
+        if (active) setAudience(undefined);
       } finally {
-        if (active && (ownShare || watched.length)) timer = setTimeout(sync, ownShare ? 3000 : 5000);
+        if (active && (hasShares || watched.length)) timer = setTimeout(sync, ownShare ? 3000 : 5000);
       }
     }
     void sync();
@@ -57,9 +57,10 @@ export function useStreamAudience(socket: RefObject<Socket | null>, connected: b
       window.removeEventListener('dorham-local-pointer', localPointer);
       setMarker(undefined);
     };
-  }, [socket, connected, channel, ownShare, watchedKey]);
+  }, [socket, connected, channel, ownShare, watchedKey, hasShares]);
+  const current = connected && audience?.channel === channel ? audience?.data : undefined;
   return {
-    viewers: connected && ownShare && audience?.shareId === ownShare ? audience.viewers : nobody,
+    viewersFor: (leaseId: string) => current?.roomViewers?.[leaseId] ?? (current?.shareId === leaseId ? current.viewers : undefined),
     policy: connected ? policy : nobody,
     marker: connected ? marker : undefined,
     enable: async (leaseId: string, enabled: boolean) => {

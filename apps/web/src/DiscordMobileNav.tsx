@@ -4,6 +4,7 @@ import { t } from './i18n';
 export function DiscordMobileNav({
   activeTab,
   unreadDms,
+  voiceActive,
   onServers,
   onMessages,
   onMembers,
@@ -11,6 +12,7 @@ export function DiscordMobileNav({
 }: {
   activeTab: 'servers' | 'messages' | 'members' | 'you';
   unreadDms: boolean;
+  voiceActive?: boolean;
   onServers: () => void;
   onMessages: () => void;
   onMembers: () => void;
@@ -19,7 +21,7 @@ export function DiscordMobileNav({
   return (
     <nav className="discord-mobile-nav" aria-label={t('Navigation')}>
       <button type="button" className={activeTab === 'servers' ? 'active' : ''} onClick={onServers}>
-        <Home size={20} />
+        <span className="voice-navigation-icon"><Home size={20}/>{voiceActive && <i title={t('Active voice channels')}/>}</span>
         <span>{t('Servers')}</span>
       </button>
       <button type="button" className={activeTab === 'messages' ? 'active' : ''} onClick={onMessages}>

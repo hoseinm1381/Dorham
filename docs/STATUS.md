@@ -1,3 +1,7 @@
+# Historical release and verification status
+
+For current instructions, use the [documentation index](README.md).
+
 **Released Android 1.1.4:** built-in DM/mention notifications connect directly to Dorham without Firebase or a companion app. Each chat has its own 15-second alert gap and a persistent Mute/Unmute button. Android notification settings include a shortcut to hide only the connection notice. Signed APKs and Android update/download feeds are published. The user confirmed notification receipt on 1.1.3 and waived further handset testing for 1.1.4. See [release verification](RELEASE-1.1.4-ANDROID.md).
 
 **Released Android 1.1.1:** channel occupants/Members sheet, persistent call controls, native screen preview/viewers, phone audio/lifecycle and update/download improvements. Preliminary Poco F3 / Android 13 acceptance received; signed APKs, Android feed and auxiliary sound-sharing backend are published. Unit/native/Linux and live voice/TTS/grant checks pass. The user also confirmed post-activation playback sound alongside the microphone works. The next-version updater install and extended device measurements remain pending. Closed-app notifications are released in Android 1.1.4. See [Android release verification](RELEASE-1.1.1-ANDROID.md).
