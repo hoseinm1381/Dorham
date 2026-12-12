@@ -488,7 +488,8 @@ impl Publisher {
                                 replacement=Some(v);
                             }
                             if next.quality!=self.state.options.quality{
-                                self.update(json!({"height":next.quality.height,"frameRate":next.quality.fps})).await?;
+                                // The lease is a ceiling. Capture 480p within the standard 720p tier.
+                                self.update(json!({"height":next.quality.height.max(720),"frameRate":next.quality.fps})).await?;
                                 if !replacing{video.change(next.quality)?}
                             }
                             if new==AudioScope::None && old!=new{self.silence().await?}

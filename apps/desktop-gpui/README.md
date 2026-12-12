@@ -1,14 +1,16 @@
 # Dorham for Windows 2.5
 
-The Windows port uses Rust, GPUI and Win32 with LiveKit for calls. The [2.5.1 Windows installer](https://dorhamapp.ir/downloads/2.5.1/Dorham-2.5.1-Windows-x64.exe) replaces the Tauri client. Exit Dorham from the system tray before manually installing. The installer stores the previous 2.5.0 installer in `%LOCALAPPDATA%\com.dorham.chat\recovery`. [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the previous source. For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
+The Windows port uses Rust, GPUI and Win32 with LiveKit for calls. The [2.5.2 Windows installer](https://dorhamapp.ir/downloads/2.5.2/Dorham-2.5.2-Windows-x64.exe) replaces the Tauri client. Exit Dorham from the system tray before manually installing. The installer stores the previous 2.5.1 installer in `%LOCALAPPDATA%\com.dorham.chat\recovery`. [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the previous source. For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
 
 ## Using the installed app and portable previews
 
 Keep the extracted folder together and run `Dorham-2.5-Preview.exe`. Read [START-HERE](PREVIEW.md) before signing in. The portable client reaches the real Dorham server by default and has a separate profile under `%LOCALAPPDATA%\DorhamGPUI-Preview`. To use another deployment, select **Change server** on the sign-in screen and enter its HTTPS origin.
 
 - Choose a voice channel to join. Its chat bubble opens the conversation without joining. Use the microphone and headphones in the lower left. The connection indicator opens route, latency and audio diagnostics.
+- New application shares default to **Application** sound on supported Windows systems. Whole-screen shares start silent. **System audio** must be selected explicitly. Use **480p · 15** for lower bandwidth or switch between 480p, 720p and 1080p during a share.
+- Voice alerts play an ascending tone when someone joins your channel and a descending tone when someone leaves. Adjust the volume or switch voice alerts off under **Notifications**.
 - The right member list shows each online user's round trip to the chat server. Green is under 150 ms, amber is 150 through 299 ms and red starts at 300 ms. A dash means no sample is available. Offline users have no ping. The **Direct** and **Backup** labels describe the current connection. Open connection details for voice packet loss.
-- Leave voice and finish transfers before using **Settings → Windows & overlay → Updates**. Check for updates, download the release, then select **Install and restart**.
+- Leave voice and finish transfers before using **Settings → Windows & overlay → Updates**. On 2.5.0 or 2.5.1, check for updates, download the release, then select **Install and restart**. From 2.5.2 onward, the top bar shows progress and offers **Install now** once verified. Automatic installs count down for 30 seconds when idle. **Later** delays the countdown for an hour in the current session. Turn off automatic installation in Updates to keep downloading without restarting.
 - **Notifications → Show sender and message preview** controls whether Windows alerts include message text.
 - The gear opens account, appearance, voice, privacy, notifications, storage and Windows controls. Choose between the modern and legacy layouts.
 - Press Ctrl+K to find a conversation, Ctrl+I for unread messages, Ctrl+F to search and Ctrl+U to attach files. Drop files onto chat or paste a screenshot. In a call, choose **Share screen** to select a source and quality.

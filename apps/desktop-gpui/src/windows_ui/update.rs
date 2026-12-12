@@ -417,17 +417,20 @@ pub(super) struct Updater {
     pub failed: bool,
     pub paused: bool,
     pub install_pending: bool,
+    pub interrupted: bool,
     generation: u64,
     stop: Arc<AtomicBool>,
 }
 impl Default for Updater {
     fn default() -> Self {
+        let mut interrupted = false;
         let mut message = "No update check yet.".to_owned();
         if allowed() {
             if let Ok(folder) = directory() {
                 let path = folder.join("pending-install");
                 if let Ok(s) = fs::read_to_string(&path) {
                     if version(s.trim()) > version(CURRENT) {
+                        interrupted = true;
                         message =
                             "The previous installation didn’t finish. You can try it again.".into()
                     } else {
@@ -448,6 +451,7 @@ impl Default for Updater {
             failed: false,
             paused: false,
             install_pending: false,
+            interrupted,
             generation: 0,
             stop: Arc::default(),
         }
@@ -583,10 +587,11 @@ impl Updater {
             return None;
         }
         let job = self.job.take();
-        self.next = Instant::now() + Duration::from_secs(4 * 3600);
+        self.next = Instant::now() + Duration::from_secs(15 * 60);
         match event {
             Report::Current(release) => {
                 self.candidate = None;
+                self.failed = false;
                 self.ready = false;
                 self.progress = 0;
                 self.message = if release == CURRENT {
@@ -597,6 +602,7 @@ impl Updater {
             }
             Report::Available(release) => {
                 if self.candidate.as_ref() != Some(&release) {
+                    self.failed = false;
                     self.ready = false;
                     self.progress = 0
                 }

@@ -23,6 +23,7 @@ mod notices;
 mod paint;
 mod settings;
 mod update;
+mod update_bar;
 
 #[derive(Default)]
 struct Flags {
@@ -93,6 +94,7 @@ struct Preferences {
     overlay: paint::Preferences,
     close: Close,
     auto: bool,
+    auto_install: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -101,6 +103,7 @@ impl Default for Preferences {
             overlay: Default::default(),
             close: Default::default(),
             auto: true,
+            auto_install: true,
         }
     }
 }
@@ -171,6 +174,7 @@ pub struct Integration {
     displays: Vec<String>,
     updater: update::Updater,
     install_panel: Option<String>,
+    restart: update_bar::Restart,
     preview: RefCell<Option<Preview>>,
     shell: Option<std::thread::JoinHandle<()>>,
     warning: String,
@@ -200,6 +204,7 @@ impl Integration {
             preview: RefCell::default(),
             updater: Default::default(),
             install_panel: None,
+            restart: Default::default(),
             shell: None,
             warning: String::new(),
         };
@@ -296,6 +301,7 @@ impl Desktop {
             || self.rt.call.connecting
             || self.rt.sending.is_some()
             || self.files.running()
+            || self.files.preparing_update_blocker()
             || !self.chat.queue.is_empty()
             || self.busy
     }
@@ -419,19 +425,21 @@ impl Desktop {
         if self.windows.guard.exit.load(Ordering::Acquire) {
             return;
         }
+        self.tick_restart(cx);
         let still_confirmed = self.windows_install_confirmed();
         let available = self.updates_online() && !self.windows_busy();
         let updater = &mut self.windows.updater;
         if updater.job == Some(Job::Install) && !still_confirmed {
-            updater.pause(true);
+            updater.pause(false);
             self.windows.install_panel = None;
+            self.windows.restart.cancel();
+            cx.notify();
         } else if !available && updater.job.is_some() {
             updater.pause(false);
-            if self.panel.kind == "windows" {
-                cx.notify()
-            }
+            cx.notify();
         } else if available
             && self.windows.prefs.auto
+            && !updater.ready
             && updater.job.is_none()
             && !updater.paused
             && !updater.install_pending
@@ -443,9 +451,7 @@ impl Desktop {
                 Job::Check
             };
             updater.begin(job, self.windows.tx.clone());
-            if self.panel.kind == "windows" {
-                cx.notify()
-            }
+            cx.notify();
         }
         let c = &self.rt.call;
         let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
@@ -548,6 +554,9 @@ impl Desktop {
         }
     }
     fn windows_install_confirmed(&self) -> bool {
+        if self.windows.restart.requested {
+            return self.bar_restart_safe();
+        }
         self.panel.kind == "windows"
             && self.panel.choices["tab"] == "updates"
             && self.windows.install_panel.as_deref() == Some(self.panel.id.as_str())
@@ -562,6 +571,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let confirmed = self.windows_install_confirmed();
+        self.windows.restart.cancel();
         self.windows.install_panel = None;
         if !confirmed || self.windows_busy() || !self.updates_online() {
             return Err("Installation paused. Finish calls and transfers, then try again.".into());
@@ -674,8 +684,9 @@ impl Desktop {
                 {
                     self.windows.updater.next = Instant::now();
                 }
-                if self.panel.kind != "windows" {
-                    return;
+                if self.windows.updater.job != Some(Job::Install) {
+                    self.windows.install_panel = None;
+                    self.windows.restart.requested = false;
                 }
             }
             Event::InstallFailed => {
@@ -745,7 +756,10 @@ mod tests {
         assert_eq!(snapshot["overlay"]["opacity"], 60);
         assert_eq!(snapshot["keys"]["mode"], "open");
         assert_eq!(snapshot["close"], "call");
-        assert_eq!(snapshot.as_object().unwrap().len(), 4);
+        assert_eq!(snapshot.as_object().unwrap().len(), 5);
+        assert_eq!(snapshot["auto_install"], true);
+        let old: Preferences = serde_json::from_str(r#"{"auto":false}"#).unwrap();
+        assert!(!old.auto && old.auto_install);
         assert_eq!(
             serde_json::from_value::<Preferences>(snapshot).unwrap(),
             settings

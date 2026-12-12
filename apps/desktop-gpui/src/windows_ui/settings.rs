@@ -20,6 +20,7 @@ fn controls(p: &Preferences) -> Value {
     value["deaf"] = json!(p.keys.deaf);
     value["close"] = json!(p.close);
     value["auto"] = json!(p.auto);
+    value["autoInstall"] = json!(p.auto_install);
     value
 }
 fn decode(choices: &Value) -> Result<Preferences, String> {
@@ -41,6 +42,7 @@ fn decode(choices: &Value) -> Result<Preferences, String> {
         keys,
         close,
         auto: choices["auto"] == true,
+        auto_install: choices["autoInstall"] == true,
     })
 }
 pub(super) fn changed(s: &Panel, prefs: &Preferences) -> bool {
@@ -528,6 +530,17 @@ impl Desktop {
         if !update::allowed() || state.install_pending {
             return d;
         }
+        if state.ready
+            && !state.failed
+            && !state.interrupted
+            && !state.paused
+            && self.windows.prefs.auto
+            && self.windows.prefs.auto_install
+        {
+            d = d.child(hint(
+                "Close settings to start the automatic restart countdown, or install now.",
+            ));
+        }
         if state.job == Some(Job::Download) {
             d = d.child(
                 div().h(px(5.)).rounded_full().bg(rgb(0x313442)).child(
@@ -597,8 +610,15 @@ impl Desktop {
         }
         d.child(separator())
             .child(s.toggle("auto", "Check and download automatically", cx))
+            .when(s.choices["auto"] == true, |d| {
+                d.child(s.toggle(
+                    "autoInstall",
+                    "Install after a 30-second countdown when idle",
+                    cx,
+                ))
+            })
             .child(hint(
-                "You choose when to restart. Dorham checks the installer before it runs.",
+                "Dorham verifies each download. Calls and transfers pause updates.",
             ))
     }
     pub fn windows_panel(&self, d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {

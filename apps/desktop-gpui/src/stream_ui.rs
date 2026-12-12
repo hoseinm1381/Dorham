@@ -40,7 +40,16 @@ pub struct Screens {
     fixture: u8,
     mini: Option<(String, WindowHandle<Mini>)>,
 }
+fn initial_sound(kind: Kind, available: bool) -> AudioScope {
+    if kind == Kind::Window && available {
+        AudioScope::Application
+    } else {
+        AudioScope::None
+    }
+}
+
 struct Picker {
+    window_sound: AudioScope,
     items: Vec<Source>,
     tab: Kind,
     page: usize,
@@ -636,7 +645,12 @@ impl Desktop {
             })
             .unwrap_or_default()
             / 6;
+        let sound = current.as_ref().map_or_else(
+            || initial_sound(tab, capture::app_sound_available()),
+            |o| o.selection.audio_scope,
+        );
         let mut pick = Picker {
+            window_sound: sound,
             items,
             tab,
             page,
@@ -646,9 +660,7 @@ impl Desktop {
                 .map(|o| o.quality)
                 .or(self.screens.quality)
                 .unwrap_or_else(|| Settings::quality(720, 15)),
-            sound: current
-                .as_ref()
-                .map_or(AudioScope::None, |o| o.selection.audio_scope),
+            sound,
             batch: None,
             images: Default::default(),
             error: String::new(),
@@ -854,8 +866,13 @@ impl Desktop {
                         p.tab = kind;
                         p.chosen = None;
                         p.page = 0;
-                        if p.sound == AudioScope::Application {
-                            p.sound = AudioScope::None
+                        if kind == Kind::Window {
+                            p.sound = p.window_sound;
+                        } else {
+                            p.window_sound = p.sound;
+                            if p.sound == AudioScope::Application {
+                                p.sound = AudioScope::None;
+                            }
                         }
                         p.reset(cx, w);
                         cx.notify()
@@ -1013,13 +1030,16 @@ impl Desktop {
             .items_center()
             .gap_2()
             .child(label(self.tr("QUALITY")).w(px(90.)));
-        for (i, (h, r)) in [(720, 15), (720, 30), (1080, 15), (1080, 30)]
+        for (i, (h, r)) in [(480, 15), (720, 15), (720, 30), (1080, 15), (1080, 30)]
             .into_iter()
             .enumerate()
         {
             let q = Settings::quality(h, r);
             quality = quality.child(
                 chip(("quality", i), format!("{h}p · {r}"), p.quality == q)
+                    .px_1()
+                    .justify_center()
+                    .flex()
                     .flex_1()
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if let Some(p) = &mut v.screens.pick {
@@ -1574,6 +1594,13 @@ impl Desktop {
 mod tests {
     use super::{Bounds, fitted, normalized, point, px, size};
     #[test]
+    fn default_sound_is_scoped_to_a_supported_application() {
+        use super::{AudioScope, Kind, initial_sound};
+        assert_eq!(initial_sound(Kind::Window, true), AudioScope::Application);
+        assert_eq!(initial_sound(Kind::Window, false), AudioScope::None);
+        assert_eq!(initial_sound(Kind::Screen, true), AudioScope::None);
+    }
+    #[test]
     fn pointer_ignores_bars_and_preserves_crop() {
         let bounds = Bounds::new(point(px(10.), px(10.)), size(px(400.), px(400.)));
         let fit = fitted(bounds, 1920, 1080, false);
@@ -1648,6 +1675,7 @@ impl Desktop {
                 }
                 let index = if self.screens.fixture == 1 { 0 } else { 1 };
                 p.chosen = Some(p.items[index].clone());
+                p.sound = AudioScope::None; // Fixtures must never capture desktop audio.
                 p.quality = if index == 0 {
                     Settings::quality(720, 15)
                 } else {

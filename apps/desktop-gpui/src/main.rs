@@ -645,6 +645,7 @@ impl Render for Desktop {
             .flex()
             .flex_col()
             .child(self.top(room, cx, width))
+            .when_some(self.update_bar(cx), |d,bar| d.child(bar))
             .when(self.route == "Offline", |d| d.child(self.offline_bar(cx)))
             .when_some(self.local.profile_issue.clone(), |d, message| {
                 d.child(

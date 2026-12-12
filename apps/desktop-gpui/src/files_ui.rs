@@ -31,6 +31,9 @@ impl Drop for Files {
     }
 }
 impl Files {
+    pub fn preparing_update_blocker(&self) -> bool {
+        self.preparing.values().any(|count| *count > 0)
+    }
     pub fn running(&self) -> bool {
         !self.active.is_empty()
     }

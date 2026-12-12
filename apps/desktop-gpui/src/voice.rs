@@ -37,6 +37,39 @@ pub struct Call {
     pub mic_error: String,
     pub watching: HashSet<String>,
 }
+fn participant_change(old: &Value, new: &Value, me: &str) -> Option<&'static str> {
+    fn ids(room: &Value) -> Option<HashSet<&str>> {
+        room["members"]
+            .as_array()?
+            .iter()
+            .map(|m| m["user"]["id"].as_str().filter(|id| !id.is_empty()))
+            .collect()
+    }
+    let before = ids(old)?;
+    let after = ids(new)?;
+    if me.is_empty() || !before.contains(me) || !after.contains(me) {
+        return None;
+    }
+    if !after.is_subset(&before) {
+        Some("join")
+    } else if !before.is_subset(&after) {
+        Some("leave")
+    } else {
+        None
+    }
+}
+#[cfg(test)]
+#[test]
+fn member_sounds_follow_identity_changes_only() {
+    let a = json!({"members":[{"user":{"id":"a"}}]});
+    let ab = json!({"members":[{"user":{"id":"a"}},{"user":{"id":"b"}}]});
+    let ba = json!({"members":[{"user":{"id":"b"},"muted":true},{"user":{"id":"a"}}]});
+    assert_eq!(participant_change(&a, &ab, "a"), Some("join"));
+    assert_eq!(participant_change(&ab, &a, "a"), Some("leave"));
+    assert_eq!(participant_change(&ab, &ba, "a"), None);
+    assert_eq!(participant_change(&ab, &a, "b"), None);
+    assert_eq!(participant_change(&Value::Null, &ab, "a"), None);
+}
 impl Call {
     pub fn active(&self) -> bool {
         !self.channel.is_empty() || self.dm["phase"] == "active"
@@ -106,6 +139,7 @@ impl Action {
 }
 pub enum Signal {
     Meter(u32),
+    MemberCue(String, &'static str),
     Online(bool),
     Refresh,
     Call(Call),
@@ -597,6 +631,17 @@ impl Actor {
                 }
                 "voice:room" if data["channelId"] == self.call.channel => {
                     let old = (self.call.muted(), self.call.deaf());
+                    // Only live room events can signal peers. Initial join and resume
+                    // snapshots establish a baseline without replaying everyone.
+                    if self.online
+                        && self.call.connected
+                        && !self.call.channel.is_empty()
+                        && !self.call.deaf()
+                        && let Some(cue) = participant_change(&self.call.room, &data, &self.me)
+                    {
+                        self.out
+                            .send(Signal::MemberCue(self.call.epoch.clone(), cue));
+                    }
                     self.call.update(data, &self.me);
                     if let Some(m) = self.media.as_mut()
                         && m.watching != self.call.watching

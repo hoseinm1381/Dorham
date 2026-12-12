@@ -41,11 +41,15 @@ pub struct Settings {
 }
 impl Settings {
     pub fn quality(height: u32, fps: u32) -> Self {
-        let height = if height == 1080 { 1080 } else { 720 };
+        let height = match height {
+            480 => 480,
+            1080 => 1080,
+            _ => 720,
+        };
         Self {
-            width: height * 16 / 9,
+            width: if height == 480 { 854 } else { height * 16 / 9 },
             height,
-            fps: fps.clamp(1, 30),
+            fps: fps.clamp(1, if height == 480 { 15 } else { 30 }),
         }
     }
     fn packet(self) -> [u8; 12] {
@@ -318,6 +322,8 @@ mod tests {
         data.extend((4u32 | 0x8000_0000).to_le_bytes());
         data.extend(2u32.to_le_bytes());
         data.extend([128; 12]);
+        let low = Settings::quality(480, 30);
+        assert_eq!((low.width, low.height, low.fps), (854, 480, 15));
         let s = Settings::quality(1080, 30);
         assert!(read_frame(&mut data.as_slice(), &s, false, vec![]).is_err());
         let (buf, w, h) = read_frame(&mut data.as_slice(), &s, true, vec![]).unwrap();

@@ -28,6 +28,7 @@ struct Peer {
     live: voice::Live,
     events: async_channel::Receiver<Event>,
     audio: u32,
+    cues: Vec<&'static str>,
     connected: bool,
     muted: bool,
     deaf: bool,
@@ -58,6 +59,7 @@ impl Peer {
             live,
             events: rx,
             audio: 0,
+            cues: Vec::new(),
             connected: false,
             muted: true,
             deaf: false,
@@ -99,6 +101,7 @@ impl Peer {
                 Signal::Reply(tag, Ok(reply)) => self.received[tag] = reply,
                 Signal::Error(e) => self.last = e,
                 Signal::Reply(tag, Err(e)) => self.last = format!("{tag} {e}"),
+                Signal::MemberCue(_, name) => self.cues.push(name),
                 Signal::Audio(n) => self.audio = n,
                 Signal::Refresh => panic!("authentication failed on fixture server"),
                 _ => {}
@@ -345,8 +348,9 @@ fn loopback_native_screen() {
     one.wait("publisher", |p| p.online);
     two.wait("viewer", |p| p.online);
     one.live.send(Action::Join(ch.clone(), None));
-    two.live.send(Action::Join(ch.clone(), None));
     one.wait("publisher joined", |p| p.connected);
+    two.live.send(Action::Join(ch.clone(), None));
+    one.wait("viewer join sound", |p| p.cues.contains(&"join"));
     two.wait("viewer joined", |p| p.connected);
     one.controls(false, false, false);
     two.controls(false, false, false);
@@ -378,13 +382,18 @@ fn loopback_native_screen() {
     );
     two.live
         .send(Action::Watch(a.session.account.clone(), true));
+    let last_size = std::cell::Cell::new((0, 0));
     let frame = |p: &Peer, h| {
         p.live
             .frames
             .drain()
             .get(&a.session.account)
             .is_some_and(|im| {
-                im.w == h * 16 / 9
+                if last_size.replace((im.w, im.h)) != (im.w, im.h) {
+                    eprintln!("Decoded remote frame {}x{} for {h}p", im.w, im.h);
+                }
+                // The encoder may align the non-macroblock width of 16:9 480p.
+                im.w.abs_diff(Settings::quality(h, 15).width) <= if h == 480 { 6 } else { 0 }
                     && im.h == h
                     && im.image.as_bytes(0).is_some_and(|b| b[2] > b[0] + 30)
             })
@@ -417,6 +426,17 @@ fn loopback_native_screen() {
         json!({"leaseId":lease,"x":3300,"y":8400}),
     );
     two.wait("live pointer", |p| p.received["point"]["x"] == 3300);
+    opt.quality = Settings::quality(480, 15);
+    one.live.send(Action::Share(Command::Change(opt.clone())));
+    let old_revision = one.lease["policyRevision"].as_u64().unwrap();
+    one.wait("publish 480p within standard lease", |p| {
+        p.lease["policyRevision"]
+            .as_u64()
+            .is_some_and(|rev| rev > old_revision)
+            && p.lease["requestedFrameRate"] == 15
+    });
+    two.wait("receive 480p at 15 fps", |p| frame(p, 480));
+    assert_eq!(one.lease["id"], lease);
     opt.quality = Settings::quality(1080, 30);
     one.live.send(Action::Share(Command::Change(opt)));
     one.wait("seamless resolution change", |p| {
@@ -437,8 +457,10 @@ fn loopback_native_screen() {
     });
     one.receives();
     two.receives();
-    one.live.send(Action::Leave);
     two.live.send(Action::Leave);
+    one.wait("viewer leave sound", |p| p.cues.contains(&"leave"));
+    assert_eq!(one.cues, ["join", "leave"]);
+    one.live.send(Action::Leave);
     one.wait("publisher left", |p| p.channel.is_empty());
     two.wait("viewer left", |p| p.channel.is_empty());
     a.logout();

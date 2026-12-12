@@ -162,6 +162,7 @@ impl Desktop {
             );
             self.local.typing = active.then(Instant::now)
         }
+        self.update_composer_changed();
         self.local.draft_change += 1;
         let id = self.local.draft_change;
         cx.spawn_in(w, async move |this, cx| {
@@ -371,6 +372,11 @@ impl Desktop {
                 let _ = self.tx.send(Command::Renew);
             }
             Signal::Meter(n) => self.rt.peak = n,
+            Signal::MemberCue(epoch, cue) => {
+                if self.rt.call.connected && self.rt.call.epoch == epoch && !self.rt.call.deaf() {
+                    self.sound_cue(cue)
+                }
+            }
             Signal::Online(online) => {
                 let reconnect = online && !self.rt.socket;
                 self.rt.socket = online;
