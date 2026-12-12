@@ -1,3 +1,4 @@
+import { CallStrip } from './CallTools';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Check, Heart, HeadphoneOff, Headphones, Link2, ListMusic, LogOut, Music2, Pause, Play, Plus, Radio, Repeat, Repeat1, Search, Settings2, Shuffle, SkipBack, SkipForward, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
@@ -125,7 +126,7 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
           {current && !state?.disconnected && !state?.policy.disabled && <button type="button" className="secondary music-remove-bot" aria-label={t('Remove music bot from voice')} disabled={busy} onClick={() => void command('stop')}><LogOut size={15} aria-hidden="true"/>{t('Remove bot')}</button>}
           <MusicIcon label="Close music player" onClick={close}><X size={20}/></MusicIcon>
         </div>
-      </header>
+      </header><CallStrip close={close}/>
       {data && state ? <>
         {canAddLink && <form className="music-link-bar" onSubmit={submitLink}>
           <div className="music-link-field">

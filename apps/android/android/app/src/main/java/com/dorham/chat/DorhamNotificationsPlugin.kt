@@ -59,6 +59,12 @@ class DorhamNotificationsPlugin : Plugin() {
             .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).build())
         call.resolve()
     }
+    @PluginMethod fun setQuietTimes(call: PluginCall) {
+        try {
+            store().setQuietTimes(call.getString("origin") ?: "", call.getString("accountId") ?: "", call.data.getJSONObject("times"))
+            call.resolve()
+        } catch (error: Exception) { call.reject("Chat notification settings could not be saved.", error) }
+    }
     @PluginMethod fun getChatMutes(call: PluginCall) {
         try { call.resolve(JSObject().put("mutedConversationIds", JSONArray(store().mutedChats(call.getString("origin") ?: "", call.getString("accountId") ?: "").toList()))) }
         catch (error: Exception) { call.reject("Chat notification settings are unavailable.", error) }

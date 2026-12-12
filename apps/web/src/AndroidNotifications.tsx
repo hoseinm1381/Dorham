@@ -1,3 +1,5 @@
+import { activity } from './activity';
+import { storageScope } from './offline-storage';
 import { useEffect, useState } from 'react';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { request, serverUrl } from './api';
@@ -12,7 +14,19 @@ const connectionMessages: Record<string, string> = {
   reconnecting: 'Notifications are reconnecting to Dorham.',
   stopped: 'The background notification connection is stopped.'
 };
-const notifications = registerPlugin<{ info(): Promise<NotificationState>; configure(options: Record<string, unknown>): Promise<NotificationState>; consumeLink(): Promise<{ url: string | null }>; batterySettings(): Promise<void>; connectionNoticeSettings(): Promise<void>; testAlert(): Promise<void>; getChatMutes(options: { origin: string; accountId: string }): Promise<{ mutedConversationIds: string[] }>; setChatMuted(options: { origin: string; accountId: string; conversationId: string; muted: boolean }): Promise<{ mutedConversationIds: string[] }> }>('DorhamNotifications');
+const notifications = registerPlugin<{ setQuietTimes(value: { origin:string; accountId:string; times:Record<string,number> }): Promise<void>; info(): Promise<NotificationState>; configure(options: Record<string, unknown>): Promise<NotificationState>; consumeLink(): Promise<{ url: string | null }>; batterySettings(): Promise<void>; connectionNoticeSettings(): Promise<void>; testAlert(): Promise<void>; getChatMutes(options: { origin: string; accountId: string }): Promise<{ mutedConversationIds: string[] }>; setChatMuted(options: { origin: string; accountId: string; conversationId: string; muted: boolean }): Promise<{ mutedConversationIds: string[] }> }>('DorhamNotifications');
+export function syncQuietTimes(accountId:string, channels:{serverId:string; conversationId:string|null}[], dms:{id:string}[]) {
+  if (Capacitor.getPlatform() !== 'android') return Promise.resolve();
+  const rules = activity(storageScope()).alerts, times:Record<string,number> = {};
+  const add = (id:string, server:string) => {
+    const rule = rules[id] || rules[server];
+    if (rule?.mode === 'silent') times[id] = Number.MAX_SAFE_INTEGER;
+    else if (rule?.until > Date.now()) times[id] = rule.until;
+  };
+  for (const channel of channels) if (channel.conversationId) add(channel.conversationId,channel.serverId);
+  for (const dm of dms) add(dm.id,'');
+  return notifications.setQuietTimes({origin:serverUrl(),accountId,times});
+}
 let muteScope = '', mutedChats = new Set<string>();
 const foregroundAlerts = new Map<string, number>();
 function cacheMutes(account: string, values: string[]) {

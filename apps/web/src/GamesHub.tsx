@@ -1,3 +1,4 @@
+import { CallStrip } from './CallTools';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Gamepad2 } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
@@ -90,7 +91,7 @@ export default function GamesHub(props: Props) {
         <GameSoundButton sound={sound}/><GameSoundSettings sound={sound}/>
         <button className="secondary" onClick={props.close}>{t('Back to chat')}</button>
       </nav>
-    </header>
+    </header><CallStrip close={props.close}/>
     {!props.connected && <p className="game-error" role="status">{t('Reconnecting. Game controls will return when connected.')}</p>}
     {(live.length > 0 || props.games.length > 0) && <section className="game-live-list" aria-label={t('Games in this voice channel')}>
       <h3>{t('Games in this voice channel')}</h3>

@@ -12,7 +12,7 @@ export function readShareStillPreference() {
 }
 
 export function saveShareStillPreference(enabled: boolean) {
-  try { localStorage.setItem(previewKey, String(enabled)); } catch {}
+  try { localStorage.setItem(previewKey, String(enabled)); } catch { /* The live control still works for this session. */ }
 }
 
 async function captureStill(track: MediaStreamTrack, signal: AbortSignal) {
@@ -93,6 +93,8 @@ export function useSharePreviews(socket: RefObject<Socket | null>, connected: bo
       if (!ids.has(leaseId)) return;
       const request = (revision.get(leaseId) || 0) + 1;
       revision.set(leaseId, request);
+      // A changed lease can be a privacy opt-out. Never keep displaying the old image on timeout.
+      setImages(previous => previous[leaseId] ? { ...previous, [leaseId]: '' } : previous);
       void ack<{ image: string }>(connection, 'share:preview:get', { leaseId }).then(({ image }) => {
         if (!active || request !== revision.get(leaseId)) return;
         const valid = image && image.length <= 36 * 1024 && /^[A-Za-z0-9+/]+=*$/.test(image);

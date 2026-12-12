@@ -1,0 +1,61 @@
+.activity-center {
+  --surface:var(--dc-elevated,#262937);
+  --line:var(--dc-border-strong,#40445a);
+  --secondary:var(--dc-text-secondary,#bac1d6);
+  color:var(--dc-text,#f4f6ff);background:var(--dc-main,#1b1e2b);
+  width:min(530px,96vw);max-width:96vw;padding:0;border:1px solid var(--line);border-radius:18px;
+  box-shadow:0 20px 70px #0007;overflow:hidden;
+}
+.activity-center::backdrop {background:#080a12a8;backdrop-filter:blur(4px)}
+.activity-shell {display:flex;flex-direction:column;max-height:min(700px,89dvh);padding:16px;gap:12px}
+.activity-shell header,.activity-shell nav,.activity-filters,.call-strip {display:flex;align-items:center;gap:6px}
+.activity-shell header {justify-content:space-between;font-size:18px;padding-inline-start:5px}
+.activity-shell nav {border-bottom:1px solid var(--line);padding-bottom:10px}
+.activity-shell button,.call-strip button {color:inherit;background:transparent;display:flex;align-items:center;justify-content:center;gap:6px;padding:8px;border:0;border-radius:9px;min-height:36px;font:inherit;cursor:pointer}
+.activity-shell nav button {flex:1;font-size:13px;font-weight:600;min-width:0}
+.activity-shell button:hover,.activity-shell button[data-current=true],.call-strip button:hover {background:var(--dc-selected,#393f56)}
+.activity-shell button[aria-pressed=true] {background:#505bd7;color:white}
+.activity-shell input,.activity-shell select,.settings-navigation .settings-search {width:100%;min-height:42px;border-radius:10px;background:var(--dc-composer,#171a26);border:1px solid var(--dc-border-strong,#434962);color:var(--dc-text,#f5f6ff);padding:8px 12px;font:inherit;font-size:14px}
+.settings-navigation .settings-search {margin-block-end:12px;flex-shrink:0}
+.activity-shell :focus-visible,.call-strip :focus-visible {outline:2px solid #8994ff;outline-offset:-2px}
+.activity-list {overflow:auto;min-height:0;overscroll-behavior:contain}
+.activity-list .activity-item {width:100%;justify-content:space-between;text-align:start;padding:12px;flex-wrap:wrap;font-size:14px;overflow-wrap:anywhere}
+.activity-item bdi {font-weight:600}
+.activity-list small,.activity-list p,.activity-block small {font-size:13px;color:var(--dc-text-secondary,#b8bfd7);overflow-wrap:anywhere}
+.activity-list p {padding:8px}
+.activity-filters {flex-wrap:wrap;padding:4px 0}
+.activity-filters button {font-size:13px;min-height:34px;background:var(--surface,#34384d)}
+.activity-block {display:grid;grid-template-columns:minmax(0,1fr);gap:9px;font-size:14px;padding:12px;background:var(--dc-elevated,#292e40);border-radius:12px;margin-block:8px;overflow-wrap:anywhere}
+.activity-block strong {display:flex;align-items:center;gap:6px}
+.activity-block progress {width:100%;height:6px;accent-color:#7a84ff}
+.activity-trigger {position:relative}
+.activity-trigger i {position:absolute;inset-inline-end:2px;top:3px;width:7px;height:7px;border-radius:50%;background:#fd677d}
+.call-strip {flex:none;min-width:0;background:var(--dc-sidebar,#171b26);color:var(--dc-text,#f0f3ff);padding:4px 8px;gap:3px}
+dialog .call-strip {margin-block:5px 10px;border-radius:12px}
+.call-strip button {min-width:36px;flex:none}
+.call-strip button:disabled {opacity:.55}
+.call-strip svg {width:17px;height:17px;flex:none}
+.call-strip .strip-title {flex:1;min-width:0;justify-content:flex-start;font-size:13px;font-weight:600}
+.strip-title bdi {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.strip-title svg {color:#38bb8b}
+.strip-title strong,.call-strip .strip-leave {background:#c53049;color:white}
+.strip-title strong {font-size:10px;border-radius:4px;padding:2px 4px}
+.call-strip [aria-pressed=true] {color:#ed677a}
+@media(max-width:600px){
+  .activity-shell {padding:12px;gap:8px;max-height:90dvh}
+  .activity-shell nav button {flex-direction:column;gap:3px;font-size:12px;padding:6px 1px}
+  .activity-shell input,.activity-shell select {font-size:16px}
+  .activity-shell button {min-height:40px}
+  .app .main .topbar-actions {gap:2px}
+  .app .main .topbar .connection-pill:not(.disconnected) {display:none}
+  .app .main .topbar-actions > .icon-button {width:30px;min-width:30px}
+  .app .main .topbar-actions {overflow-x:auto;scrollbar-width:none;min-width:0;max-width:76vw}
+  .app .main .topbar-actions > * {flex-shrink:0}
+  .app .main .topbar-actions:has(.release-menu) {overflow:visible}
+}
+
+.activity-trigger:focus-visible {outline-offset:-3px!important}
+.activity-shell .activity-list button small {max-width:100%}
+
+/* In compact web chat the room button already returns to the full participant list. */
+.app.phone-web .main:has(> .call-strip) > .voice-stage:not(.call-view-open,.has-shares,.viewer-open) {display:none!important}

@@ -10,7 +10,7 @@ export type OutgoingMessage = { conversationId: string; requestId: string; conte
 const day = 24 * 60 * 60 * 1000;
 const retryStatus = new Set([408, 425, 429, 500, 502, 503, 504]);
 
-export function useOutbox(scope: string, ready: boolean, accepted: (event: ConversationEvent) => void) {
+export function useOutbox(scope: string, ready: boolean, accepted: (event: ConversationEvent) => void, socketConnected = false) {
   const [rows, setRows] = useState<OutgoingMessage[]>([]);
   const [sending, setSending] = useState<string>();
   const [wake, setWake] = useState(0);
@@ -37,6 +37,17 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
     return () => { current = false; pipe?.close(); };
   }, [scope]);
 
+  useEffect(() => {
+    const resume = () => {
+      if (document.hidden) return;
+      delay.current = 1000;
+      setWake(value => value + 1);
+    };
+    if (socketConnected) resume();
+    document.addEventListener('visibilitychange', resume);
+    return () => document.removeEventListener('visibilitychange', resume);
+  }, [socketConnected]);
+
   function change(update: (current: OutgoingMessage[]) => OutgoingMessage[]) {
     const owner = active.current.scope;
     const work = commitTail.current.then(async () => {
@@ -58,7 +69,8 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onOnline = () => { delay.current = 1000; setWake(value => value + 1); };
     window.addEventListener('online', onOnline);
-    if (navigator.onLine !== false) {
+    // A VPN can leave WebView reporting offline even with a working Dorham socket.
+    if (socketConnected || navigator.onLine !== false) {
       const deliver = async () => {
         if (!active.current.ready || active.current.scope !== scope || storageScope() !== scope || !reference.current.some(row => row.requestId === item.requestId)) return;
         if (Date.now() - item.createdAt >= day) {
@@ -88,7 +100,7 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
       timer = setTimeout(() => void deliver().catch(() => {}), delay.current === 1000 ? 0 : delay.current + Math.random() * 400);
     }
     return () => { clearTimeout(timer); window.removeEventListener('online', onOnline); };
-  }, [scope, ready, rows, wake]);
+  }, [scope, ready, rows, wake, socketConnected]);
 
   return {
     rows, sending,

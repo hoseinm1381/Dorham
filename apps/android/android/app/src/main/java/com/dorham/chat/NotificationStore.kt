@@ -54,8 +54,19 @@ internal class NotificationStore(context: Context) {
         require(chats.size <= 4096)
         require(prefs.edit().putStringSet("mutedChats.${chatScope(origin, account)}", chats).commit())
     }
+    fun setQuietTimes(origin: String, account: String, times: JSONObject) = synchronized(guard) {
+        val safe = JSONObject()
+        for (conversation in times.keys()) {
+            require(NotificationPolicy.identifier(conversation))
+            val until = times.getLong(conversation)
+            if (until > System.currentTimeMillis()) safe.put(conversation, until)
+        }
+        require(prefs.edit().putString("quietTimes." + chatScope(origin, account), safe.toString()).commit())
+    }
     fun reserveChatAlert(conversation: String, now: Long): Boolean = synchronized(guard) {
         val origin = prefs.getString("origin", "")!!; val account = prefs.getString("accountId", "")!!
+        val quiet = prefs.getString("quietTimes." + chatScope(origin, account), "{}") ?: "{}"
+        if (JSONObject(quiet).optLong(conversation, 0L) > now) return@synchronized false
         val key = "chatAlertTimes.${chatScope(origin, account)}"
         val times = try { JSONObject(prefs.getString(key, "{}")!!) } catch (_: Exception) { JSONObject() }
         val previous = times.keys().asSequence().associateWith { times.optLong(it) }

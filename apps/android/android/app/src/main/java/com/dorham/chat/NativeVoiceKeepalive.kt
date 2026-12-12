@@ -41,7 +41,7 @@ internal class NativeVoiceKeepalive(private val scope: CoroutineScope) {
                 val body = membership.put("sharing", sharing()).toString().toByteArray(Charsets.UTF_8)
                 val code = withContext(Dispatchers.IO) {
                     try {
-                        val connection = endpoint.openConnection() as HttpURLConnection
+                        val connection = DorhamRoutePlugin.open(endpoint) as HttpURLConnection
                         try {
                             connection.requestMethod = "POST"
                             connection.instanceFollowRedirects = false

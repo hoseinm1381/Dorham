@@ -16,13 +16,14 @@ export function useDirectCall(error: (value: unknown) => void) {
   const [call, setCall] = useState<Call | null>(null);
   const [ready, setReady] = useState(false), [micBlock, setMicBlock] = useState<MicrophoneBlock>(), [audioBlocked, setAudioBlocked] = useState(false);
   const current = useRef<Call | null>(null), room = useRef<Room | null>(null), microphone = useRef<LocalAudioTrack | null>(null);
+  const quiet = useRef(false);
   const muted = useRef(false), audioElements = useRef(new Set<HTMLMediaElement>());
   const onError = useRef(error);
   onError.current = error;
 
   function clear() {
     reportMediaPressure('call', false);
-    current.current = null;
+    current.current = null; quiet.current = false;
     setCall(null);
     setReady(false);
     setMicBlock(undefined);
@@ -53,7 +54,7 @@ export function useDirectCall(error: (value: unknown) => void) {
     connection.on(RoomEvent.TrackSubscribed, track => {
       if (room.current !== connection || track.kind !== Track.Kind.Audio) return;
       const audio = track.attach();
-      audioElements.current.add(audio);
+      audio.muted = quiet.current; audioElements.current.add(audio);
       document.body.append(audio);
     });
     connection.on(RoomEvent.TrackUnsubscribed, track => {
@@ -116,6 +117,7 @@ export function useDirectCall(error: (value: unknown) => void) {
 
   return {
     call, ready, micBlock, audioBlocked, attach,
+    setDeafened: async (value: boolean) => { quiet.current = value; for (const audio of audioElements.current) audio.muted = value; },
     isActive: () => current.current?.phase === 'active',
     setMuted: async (value: boolean) => {
       muted.current = value;

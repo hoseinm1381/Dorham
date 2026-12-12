@@ -1,3 +1,4 @@
+import { CallStrip } from './CallTools';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { RotateCcw, Swords } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
@@ -245,7 +246,7 @@ export default function ChessRoom({ me, room, serverId, initialGameId, socket, c
         </div>
         <nav className="game-nav"><GameSoundButton sound={sound}/><GameSoundSettings sound={sound}/>
           <button className="secondary" onClick={close}>{t('Back to chat')}</button></nav>
-      </header>
+      </header><CallStrip close={close}/>
       {!connected && <p className="chess-error" role="status">{t('Reconnecting. Game controls will return when connected.')}</p>}
       {!channelId && !game?.channelId && <p role="status">{t('Join a voice channel to create or join a game.')}</p>}
       {game?.channelId && game.channelId !== channelId && <p className="chess-error" role="status">{t('Return to the original voice channel to continue this game.')}</p>}

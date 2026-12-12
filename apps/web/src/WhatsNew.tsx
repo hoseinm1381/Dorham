@@ -29,6 +29,13 @@ const voiceDuration = { version: '1.6.5', notes: ['See how long an active voice 
 const easierAttachments = { version: '1.6.3', notes: ['Drop files anywhere in a chat on web or Windows, then review them before sending.', 'Cancel file uploads while they’re in progress.'] };
 const compactSharing = { version: '1.6.2', notes: ['Screen share controls fit in a compact toolbar, leaving more room for the stream.', 'Choose screen share presets in a shorter setup dialog.'] };
 const sharperSharing = { version: '1.6.1', notes: ['On weak connections, Dorham sends fewer frames to keep text readable.', 'Everyone can choose 1080p at 30 FPS for screen sharing.'] };
+const dorham231 = { version: '2.3.1', notes: ['Check connection details or switch routes from your profile bar.', 'The connection timer stays hidden for the first 2.5 seconds.'] };
+const dorham230 = { version: '2.3.0', notes: ['Dorham tries a backup connection if the main server is unreachable.', 'Minimize the connection timer while you wait.'] };
+const dorham220 = { version: '2.2.0', notes: [
+  'Open the inbox to catch up, switch chats, manage alerts and follow transfers.',
+  'Return to your reading position and search settings in English or Persian.',
+  'Check your voice connection and live share quality from the call controls.',
+] };
 const dorham214 = { version: '2.1.4', notes: [
   'Call tiles fill the space as people join, leave, or open chat.',
   'See a blurred snapshot of a live share before choosing to watch. You can turn it off in sharing settings.',
@@ -69,7 +76,7 @@ const dorham200 = { version: '2.0.0', notes: [
 ] };
 const changes: Record<Platform, { version: string; notes: string[] }[]> = {
   Web: [
-    dorham214,
+    dorham220, dorham214,
     dorham213,
     dorham212,
     dorham211,
@@ -100,7 +107,7 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to music together in voice and set your own listening volume.'] },
   ],
   Android: [
-    dorham214,
+    dorham231, dorham230, dorham220, dorham214,
     dorham213,
     dorham212,
     dorham211,
@@ -134,7 +141,7 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to Dorham Music with friends in a voice channel.'] },
   ],
   Windows: [
-    dorham214,
+    dorham231, dorham230, dorham220, dorham214,
     dorham213,
     dorham212,
     dorham211,

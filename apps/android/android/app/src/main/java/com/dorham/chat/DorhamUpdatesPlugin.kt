@@ -30,7 +30,7 @@ class DorhamUpdatesPlugin : Plugin() {
  private fun status(next: String, progress: Int = percentage) { state = next; percentage = progress.coerceIn(0, 100); notifyListeners("progress", JSObject().put("state", state).put("progress", percentage)) }
  private fun connection(address: String): HttpURLConnection {
   require(address.startsWith("$origin/downloads/"))
-  return (URL(address).openConnection() as HttpURLConnection).apply { instanceFollowRedirects = false; connectTimeout = 15000; readTimeout = 15000; setRequestProperty("Cache-Control", "no-cache"); setRequestProperty("Accept-Encoding", "identity") }
+  return (DorhamRoutePlugin.open(URL(address)) as HttpURLConnection).apply { instanceFollowRedirects = false; connectTimeout = 15000; readTimeout = 15000; setRequestProperty("Cache-Control", "no-cache"); setRequestProperty("Accept-Encoding", "identity") }
  }
  private fun latest(): JSONObject {
   val conn = connection("$origin/downloads/android.json")

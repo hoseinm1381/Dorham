@@ -94,6 +94,7 @@ class DorhamMediaPlugin : Plugin() {
     private var incomingScreenPackets = emptyMap<String, Pair<Double, Double>>()
     private var voiceSamples = emptyMap<String, Pair<Double, Double>>()
     private var speechLoss = 0.0
+    private var publisherVideo = JSONObject()
     private var subscriberQuality = JSONObject()
     private var screenRecoverySamples = 0
     private var microphoneAvailable = false
@@ -429,7 +430,11 @@ class DorhamMediaPlugin : Plugin() {
                     }
                 } ?: 0.0
                 incomingScreenPackets = counters
+                val receivedAudio = audio.sumOf { (it.members["packetsReceived"] as? Number)?.toLong() ?: 0L }
+                val lostAudio = audio.sumOf { ((it.members["packetsLost"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L) }
                 subscriberQuality = JSONObject()
+                    .put("audioPacketsReceived", receivedAudio)
+                    .put("audioPacketsLost", lostAudio)
                     .put("speechLoss", speechLoss)
                     .put("screenLoss", incomingScreenLoss)
                     .put("roundTripMs", delay?.let { it * 1000 })
@@ -450,6 +455,12 @@ class DorhamMediaPlugin : Plugin() {
             val estimate = pair?.let { (stats[it]?.members?.get("availableOutgoingBitrate") as? Number)?.toDouble() }
             main.post {
                 if (sfu === live && generation == joinGeneration && screenLease == lease) {
+                    val video = stats.values.firstOrNull { it.type == "outbound-rtp" && it.members["kind"] == "video" && it.members["frameWidth"] != null }
+                    publisherVideo = JSONObject()
+                    for (field in listOf("frameWidth", "frameHeight", "framesPerSecond")) {
+                        val value = video?.members?.get(field) as? Number ?: continue
+                        if (value.toDouble().isFinite()) publisherVideo.put(field, value)
+                    }
                     applyOutgoingScreen(live, estimate?.takeIf { it.isFinite() && it >= 0 }?.let { maxOf(0.0, it - 100_000) })
                 }
             }
@@ -657,7 +668,7 @@ class DorhamMediaPlugin : Plugin() {
         appliedScreenSender = null
         screenAudio?.close(); screenAudio = null
         if (screenLease == null && capturer == null) return
-        screenLease = null; peers.values.forEach { it.screenSender?.setTrack(null, false) }; screenTrack?.dispose(); screenTrack = null
+        publisherVideo = JSONObject(); screenLease = null; peers.values.forEach { it.screenSender?.setTrack(null, false) }; screenTrack?.dispose(); screenTrack = null
         val old = capturer; capturer = null; try { old?.stopCapture(); old?.dispose() } catch (_: Exception) {}; screenSource?.dispose(); screenSource = null; texture?.dispose(); texture = null
         sfu?.let { live -> live.localParticipant.getTrackPublication(io.livekit.android.room.track.Track.Source.SCREEN_SHARE)?.track?.let { live.localParticipant.unpublishTrack(it) } }; videoViews.refresh(); VoiceService.instance?.projection(false)
     }
@@ -704,7 +715,7 @@ class DorhamMediaPlugin : Plugin() {
             main.postDelayed(this, 1000)
         }
     }
-    @PluginMethod fun getStats(call: PluginCall) = ui(call) { val out = JSONObject().put("screenAudioBytes", screenAudio?.bytes ?: 0L).put("screenAudioPeak", screenAudio?.peak ?: 0); val remaining = peers.size; if (remaining == 0) { call.resolve(JSObject.fromJSONObject(out.put("transport", if (sfu != null) "livekit" else "mesh").put("connectionQuality", subscriberQuality))); return@ui }; var received = 0; peers.values.forEach { p -> p.pc.getStats { reports -> main.post { val list = JSONArray(); reports.statsMap.values.forEach { s -> list.put(JSONObject().put("type", s.type).put("timestampUs", s.timestampUs).put("values", JSONObject(s.members))) }; out.put(p.id, list); if (++received == remaining) call.resolve(JSObject.fromJSONObject(out)) } } } }
+    @PluginMethod fun getStats(call: PluginCall) = ui(call) { val out = JSONObject().put("publisherVideo", publisherVideo).put("screenAudioBytes", screenAudio?.bytes ?: 0L).put("screenAudioPeak", screenAudio?.peak ?: 0); val remaining = peers.size; if (remaining == 0) { call.resolve(JSObject.fromJSONObject(out.put("transport", if (sfu != null) "livekit" else "mesh").put("connectionQuality", subscriberQuality))); return@ui }; var received = 0; peers.values.forEach { p -> p.pc.getStats { reports -> main.post { val list = JSONArray(); reports.statsMap.values.forEach { s -> list.put(JSONObject().put("type", s.type).put("timestampUs", s.timestampUs).put("values", JSONObject(s.members))) }; out.put(p.id, list); if (++received == remaining) call.resolve(JSObject.fromJSONObject(out)) } } } }
     @PluginMethod fun leave(call: PluginCall) = ui(call) { release(); call.resolve() }
     @PluginMethod fun voiceKeepaliveStatus(call: PluginCall) = ui(call) { call.resolve(JSObject().put("alive", voiceKeepalive.alive())) }
     fun pulse() { bridge.webView.evaluateJavascript("window.dispatchEvent(new Event('dorham-native-pulse'))", null) }

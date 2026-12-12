@@ -155,6 +155,10 @@ impl Updater {
         if !install_failed { let _ = fs::remove_file(marker); }
         Ok(Self {
             client: Client::builder()
+                .proxy(reqwest::Proxy::custom(|url| {
+                    (crate::route::backup() && url.host_str() == Some("dorhamapp.ir") && url.scheme() == "https")
+                        .then(|| format!("http://127.0.0.1:{}", crate::route::port()))
+                }))
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(15))
                 .read_timeout(Duration::from_secs(45))

@@ -6,6 +6,7 @@ mod capture;
 mod downloads;
 mod hotkeys;
 mod overlay;
+mod route;
 mod session;
 mod settings;
 mod updater;
@@ -147,6 +148,7 @@ fn set_in_call(app: &AppHandle, value: bool) {
 enum DesktopRequest {
     GetAppInfo,
     GetServer,
+    SelectRoute(bool),
     SetServer(String),
     GetSecret,
     SetSecret(Option<String>),
@@ -190,6 +192,7 @@ fn desktop_command(window: WebviewWindow, request: DesktopRequest) -> Result<Val
     require_main(&window)?;
     let host = window.state::<Host>();
     match request {
+        DesktopRequest::SelectRoute(backup) => { route::select(backup); Ok(json!(route::port())) }
         DesktopRequest::ChooseDownloadFolder => {
             let owner = window.hwnd().map_err(|_| "The download folder picker could not open.")?;
             let folder = downloads::choose_folder(owner).map_err(|_| "The download folder picker could not open.")?;
@@ -357,8 +360,8 @@ fn render_tray(app: &AppHandle) {
         "Quit (disconnect voice)"
     });
     let status = match (fa, update.phase) {
-        (true, "ready") => format!("راه‌اندازی دوباره برای به‌روزرسانی {}", update.latest),
-        (false, "ready") => format!("Restart to update {}", update.latest),
+        (true, "ready") => format!("بررسی به‌روزرسانی {}", update.latest),
+        (false, "ready") => format!("Review update {}", update.latest),
         (true, "downloading") => format!("دریافت به‌روزرسانی {}%", update.progress),
         (false, "downloading") => format!("Downloading update {}%", update.progress),
         (true, "installing") => "در حال نصب به‌روزرسانی…".into(),
@@ -431,8 +434,9 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
         locked: AtomicBool::new(false),
         suspended: AtomicBool::new(false),
     });
-    let main =
-        WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(Url::parse("about:blank")?))
+    let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(Url::parse("about:blank")?));
+    let builder = match route::launch() { Some(args) => builder.additional_browser_args(&args), None => builder };
+    let main = builder
             .title("Dorham")
             .inner_size(1370.0, 880.0)
             .min_inner_size(720.0, 540.0)
@@ -512,20 +516,10 @@ fn setup(app: &mut tauri::App, benchmark_profile: Option<&Path>) -> Result<(), B
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main(app),
             "update" => {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let host = app.state::<Host>();
-                    if host.updater.state().available {
-                        if host.updater.install(&app).await.is_err() {
-                            let _ = app.run_on_main_thread({
-                                let app = app.clone();
-                                move || show_main(&app)
-                            });
-                        }
-                    } else {
-                        updater::schedule(&app, true);
-                    }
-                });
+                // All install requests pass through the renderer's pending-work guard.
+                show_main(app);
+                let _ = app.emit_to(MAIN, "desktop-review-update", ());
+                updater::schedule(app, true);
             }
             "quit" => {
                 set_in_call(app, false);

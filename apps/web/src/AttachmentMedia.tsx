@@ -1,7 +1,8 @@
+import { browserDownload, useTransfers } from './transfers';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Capacitor } from '@capacitor/core';
 import type { Attachment } from '@dorham/contracts';
-import { assetUrl, downloadAttachment, openSavedAttachment, request } from './api';
+import { assetUrl, openSavedAttachment, request } from './api';
 import { enqueueAndroidDownload, pauseAndroidDownload, useAndroidDownloads } from './android-transfer-queue';
 import { AndroidMediaViewer } from './AndroidMediaViewer';
 import { t as tr, currentLanguage, formatFileSize } from './i18n';
@@ -15,10 +16,10 @@ export function AttachmentCard({ file, conversation, error }: { file: Attachment
   const host = useRef<HTMLDivElement>(null), dialog = useRef<HTMLDialogElement>(null), video = useRef<HTMLVideoElement>(null), retry = useRef(0), lastFailure = useRef(0), returnFocus = useRef<HTMLElement | null>(null);
   const [visible, setVisible] = useState(false), [source, setSource] = useState(''), [failed, setFailed] = useState(false), [expanded, setExpanded] = useState(false), [attempt, setAttempt] = useState(0);
   const [mediaRequested, setMediaRequested] = useState(false);
-  const [browserProgress, setBrowserProgress] = useState<number>();
+  const browserProgress = useTransfers().find(item => item.key === 'download:' + file.id && item.state === 'active')?.progress;
   const jobs = useAndroidDownloads();
   const [viewerTime, setViewerTime] = useState(0);
-  const download = useRef<AbortController>(undefined);
+
   const dataSaver = useSyncExternalStore(subscribeStorage, () => storageSettings().dataSaver);
   const kind = attachmentKind(file.name);
   const android = Capacitor.getPlatform() === 'android';
@@ -84,15 +85,8 @@ export function AttachmentCard({ file, conversation, error }: { file: Attachment
       }
       return;
     }
-    if (download.current) { download.current.abort(); return; }
-    if (!canDownload) return;
-    const controller = new AbortController(); download.current = controller; setBrowserProgress(0);
-    void downloadAttachment(file.id, file.name, conversation, setBrowserProgress, controller.signal).catch(cause => {
-      if (controller.signal.aborted) return;
-      error(cause);
-    }).finally(() => { download.current = undefined; setBrowserProgress(undefined); });
+    if (canDownload || browserProgress !== undefined) browserDownload(file.id, file.name, conversation, error);
   }
-  useEffect(() => () => download.current?.abort(), [file.id]);
   function openVideo() {
     setViewerTime(video.current?.currentTime ?? 0);
     video.current?.pause();

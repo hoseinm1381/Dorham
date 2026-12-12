@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "dorham-desktop"
-version = "2.1.4"
+version = "2.3.1"
 dependencies = [
  "base64 0.23.1",
  "reqwest 0.12.28",
@@ -839,6 +839,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-core",
+ "windows-sys 0.61.2",
  "windows-version",
 ]
 

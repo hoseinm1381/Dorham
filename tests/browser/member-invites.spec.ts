@@ -46,7 +46,7 @@ test('finds public channels by ID and accepts channel invitations in chat', asyn
     const recipientName = 'DiscoveryGuest' + suffix;
     await register(owner, 'DiscoveryOwner' + suffix);
     await register(recipient, recipientName);
-    const publicServer = await api(owner, '/servers', { name: 'Public channel lab' });
+    await api(owner, '/servers', { name: 'Public channel lab' });
     await owner.getByRole('button', { name: 'Open Public channel lab', exact: true }).click();
     await owner.locator('.space-heading').click();
     await owner.getByRole('tab', { name: 'Invitations', exact: true }).click();

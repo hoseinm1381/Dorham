@@ -1,6 +1,6 @@
 [package]
 name = "dorham-desktop"
-version = "2.1.4"
+version = "2.3.1"
 description = "Dorham"
 edition = "2024"
 publish = false
@@ -13,6 +13,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinHttp"] }
 base64 = "0.23"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 tauri = { version = "2", features = ["tray-icon"] }

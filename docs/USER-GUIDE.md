@@ -8,6 +8,29 @@
 
 Under **Account settings → Appearance**, choose **Discord-style** or **Legacy**. You can change the layout on each device. The two layouts use the same account, conversations, and voice rooms.
 
+## Connecting on Windows and Android in 2.3.1
+
+When you launch the installed app using the official Dorham server, Dorham checks the main connection for up to 11 seconds. The countdown stays hidden for the first 2.5 seconds. A fast connection opens right away. If the check fails, Dorham tries its backup route through Botkeep for another 11 seconds. Use the minus button to minimize the timer. Tap the small timer to expand it. If both attempts fail, check the network and choose **Retry** to start with the main route again.
+
+Tap the signal below your name to see your route, ping, connection duration and incoming voice packet loss when available. Green means direct to TehranGaming, orange means through Botkeep, yellow means reconnecting and red means offline. Switching routes reloads Dorham. Leave calls and finish transfers, edits and queued messages first. The next normal launch starts with TehranGaming again.
+
+Both routes lead to the same account, conversations and calls. The backup carries encrypted server connections and relays call media. The hosting provider can see connection metadata. Relayed audio can have higher latency. On Android the backup uses WebView voice, so keep Dorham in the foreground. Bluetooth routing, background calls and sharing your own Android screen may differ from the main route. A current Android System WebView is required. Relaunch the app to test a different network. Web browsers and custom servers keep using their existing connection.
+
+## Catch up in 2.2.0
+
+Select the inbox icon in the header to open **Activity center** in either layout.
+
+- **Switch** (Ctrl+K) searches channels, spaces and people. Type a few words, use the arrow keys and press Enter. Recent chats appear first. A Draft label identifies unfinished work. When you revisit a chat, Dorham tries to restore the message you were reading on this device.
+- **Inbox** (Ctrl+I) collects unread messages across spaces. Filter mentions, replies or direct messages and select a result to jump to it. Replies includes responses to any message in those conversations. Use **Mark unread** on a message to add a reminder on this device. The client looks back up to 500 messages per chat and loads ten chats at a time.
+- **Transfers** shows file progress across chats. Pause a transfer or reopen its conversation to resume an upload. On web and Windows a handoff to Downloads still depends on the system accepting the file. On Android use the Downloads list to open a saved file.
+- **Alerts** changes notification rules for this device. A chat override takes priority over its server. Choose all messages, mentions and direct messages, or silent. Temporary mute lasts 15 minutes, one hour or eight hours. Reset a chat to inherit the server rule. Android background notifications cover mentions and direct messages and require permission.
+
+Search account and server settings by section or related terms in English or Persian. Try “microphone” or “بازیابی”.
+
+Use **Voice & connection** in Switch or the call diagnostics button to check mute state, device preferences and connection status. The copy button excludes personal identifiers. Device checks and playback testing depend on the platform. During a share, open **Adjust sharing settings** to compare the requested preset with measured encoder output when available. A waiting indicator means no measurement is available yet. Games and music include compact in-call controls.
+
+Native clients defer installation while a call, edit, active transfer or outgoing message needs attention. Choose a reminder when idle or in one hour. Return to the app to review and confirm installation. The Windows tray opens update review.
+
 ## Find people and send messages
 
 - Choose a server from the server list, then open a text channel. Open **Direct Messages** to start a private conversation.

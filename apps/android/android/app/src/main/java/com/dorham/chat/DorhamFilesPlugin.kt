@@ -178,7 +178,7 @@ class DorhamFilesPlugin : Plugin() {
                     require(part.renameTo(ready)) { "Could not save cached file" }
                 }
                 if (!ready.isFile) {
-                    connection = url.openConnection() as HttpURLConnection
+                    connection = DorhamRoutePlugin.open(url) as HttpURLConnection
                     activeConnection = connection
                     connection.instanceFollowRedirects = false; connection.connectTimeout = 15000; connection.readTimeout = 30000
                     connection.setRequestProperty("Authorization", "Bearer ${requireNotNull(call.getString("accessToken"))}")

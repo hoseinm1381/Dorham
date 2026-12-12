@@ -727,7 +727,16 @@ export class LiveKitTransport implements MediaTransport {
     this.availableScreenBits = undefined;
   }
   async subscribe(share: Share, enabled: boolean) { if (enabled) { this.resumePlayback(); this.hiddenScreens.delete(share.id); this.watchedShares.add(share.id); } else { this.hiddenScreens.add(share.id); this.watchedShares.delete(share.id); } this.updateSubscriptions(); this.applyVolumes(); if (!enabled) { this.deliveredScreens.delete(share.id); this.options.emit('screenRemoved', share.id); } }
-  async getStats() { const participants: Record<string, any> = { screenCapture: this.screenCaptureDetails, audioProcessing: this.getAudioProcessing(), noiseRemoval: this.getNoiseRemoval() }; for (const p of this.media.remoteParticipants.values()) { const tracks = []; for (const t of p.trackPublications.values()) if (t.track) tracks.push(await t.track.getRTCStatsReport()); participants[p.identity] = { quality: p.connectionQuality, tracks }; } return participants; }
+  async getStats() {
+    const track = this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
+    const outgoing = await track?.getRTCStatsReport().catch(() => undefined);
+    const participants: Record<string, any> = {
+      connectionQuality: {
+        speechLoss: this.voiceCounters.size ? this.speechLoss : undefined,
+        screenLoss: this.screenPackets.size ? this.screenLoss : undefined,
+        streamFreezes: this.streamFreezes,
+      },
+      screenCapture: this.screenCaptureDetails, reports: outgoing ? Array.from(outgoing.values()).filter(row => row.type === "outbound-rtp") : [], audioProcessing: this.getAudioProcessing(), noiseRemoval: this.getNoiseRemoval() }; for (const p of this.media.remoteParticipants.values()) { const tracks = []; for (const t of p.trackPublications.values()) if (t.track) tracks.push(await t.track.getRTCStatsReport()); participants[p.identity] = { quality: p.connectionQuality, tracks }; } return participants; }
   async getConnectionQuality() { return { concealment: this.speechLoss, streamFreezes: this.streamFreezes }; }
   leave(notifyServer = true) {
     this.leaving ??= this.finishLeave(notifyServer).finally(() => { this.leaving = undefined; });

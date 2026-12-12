@@ -2,6 +2,16 @@
 
 Use the [self-hosting guide](SELF-HOSTING.md) to install a fresh instance. Public installations need a stable HTTPS origin, a reverse proxy that supports WebSocket upgrades, and a persistent directory owned by the Dorham service user.
 
+## Optional native backup route in 2.3.0
+
+Self-hosted servers do not need a relay. Route selection runs at launch only for the official server in the Windows and Android apps. A browser keeps the website's existing route. No production API or schema changes are required.
+
+The approved Botkeep Node.js 24 workload runs `node dorham-route.cjs` from [the standalone listener](../deployment/dorham-route.cjs) with the `ws` package installed and the host-provided `SERVER_PORT`. The provider must forward HTTPS WebSocket upgrades for `/dorham/v1` and allow outbound TLS to the official app, voice and TURN hosts. Ordinary HTTP requests return 404 by design. Keep the route hostname assigned to this workload. A GitHub redeploy of an older project can replace manually uploaded files. Retain the listener and startup setting when rebuilding.
+
+The local app bridge carries TLS to the original API and voice hosts inside the backup WebSocket. TURN uses temporary LiveKit credentials, a WebSocket leg to the gateway and a separate TLS leg to the existing TURN service. The gateway can observe traffic timing and TURN metadata. It needs no production service keys. Requests share gateway source addresses on the backend, so check rate limits under load.
+
+For acceptance, block the direct route in a test profile and verify login, Socket.IO and a private call with an independently connected peer. Confirm an active relay candidate and growing inbound audio energy on both sides. Test both routes failing, then retry after restoring connectivity. Verify Android foreground calls and background behavior on physical hardware before rollout.
+
 ## Build a portable Go bundle
 
 From the repository root, install the prerequisites from the [self-hosting guide](SELF-HOSTING.md) and make Python 3 available for ZIP packaging.

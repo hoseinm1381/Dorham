@@ -83,7 +83,7 @@ class DorhamNotificationService : Service() {
         if (store.prefs.getBoolean("enabled", false) && permitted(this)) getSystemService(NotificationManager::class.java).notify(8042, connectionNotification())
     }
     private fun exchange(origin: String, credential: String, body: JSONObject): JSONObject {
-        val conn = URL(origin + "/api/v1/notifications/poll").openConnection() as HttpURLConnection
+        val conn = DorhamRoutePlugin.open(URL(origin + "/api/v1/notifications/poll")) as HttpURLConnection
         connection = conn
         try {
             conn.instanceFollowRedirects = false; conn.connectTimeout = 15000; conn.readTimeout = 70000

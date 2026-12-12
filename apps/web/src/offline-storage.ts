@@ -142,6 +142,13 @@ export function savePartialMedia(scope: string, id: string, blob: Blob, etag: st
   if (blob.size > storageSettings(scope).limit * mib) return Promise.resolve();
   return keep(scope, 'media', id, { blob, etag }, blob.size, conversation, 'file');
 }
+export async function savedUploads(scope: string) {
+  if (!scope) return [];
+  return (await entries(scope,'upload')).flatMap(row => {
+    const file = (row.data as {file?:File})?.file;
+    return file?.name ? [{conversation:row.id, name:file.name}] : [];
+  });
+}
 export function saveUpload<T>(scope: string, conversation: string, value: T) { return keep(scope, 'upload', conversation, value, 0, conversation); }
 export async function updateOutbox<T>(scope: string, update: (previous: T[]) => T[]) {
   let next: T[] = [];

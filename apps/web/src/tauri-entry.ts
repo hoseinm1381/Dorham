@@ -46,6 +46,7 @@ async function start() {
   }
   activity();
 
+  subscribe('desktop-review-update', () => window.dispatchEvent(new Event('dorham-review-update')));
   const bridge: NonNullable<Window['desktop']> = {
     getAppInfo: () => desktop('getAppInfo'),
     openMicrophoneSettings: soundInput => invoke('open_microphone_settings', { soundInput }),
@@ -57,6 +58,7 @@ async function start() {
     installUpdate: () => invoke('update_install'),
     getUpdateState: () => desktop('getUpdateState'),
     onUpdateState: listener => subscribe('desktop-update-state', listener),
+    selectRoute: value => desktop('selectRoute', value),
     getServer: () => desktop('getServer'),
     setServer: value => desktop('setServer', value),
     getSecret: () => desktop('getSecret'),

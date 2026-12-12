@@ -36,6 +36,8 @@ test('retries invalid and lost send acknowledgments without sending twice', asyn
     } else await route.continue();
   });
   const composer = page.locator('.composer textarea');
+  // Android VPNs can leave the offline flag stale while the chat socket is live.
+  await page.evaluate(() => { Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }); });
   await composer.fill('گفت‌وگوی يك‌شنبه ۱۲');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await expect.poll(() => requests.length).toBe(3);

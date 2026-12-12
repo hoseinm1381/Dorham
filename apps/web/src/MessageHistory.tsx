@@ -7,10 +7,10 @@ import { historyIndex, historyOffsets } from './history-layout';
 const HistoryItem = memo(function HistoryItem({ message, index, highlight, renderMessage }: { message: Message; index: number; highlight: boolean; renderMessage: (message: Message, index: number) => ReactNode }) {
   return <div data-history-id={message.id} data-sequence={message.sequence} data-highlight={highlight || undefined} data-deleted={message.deleted || undefined}>{renderMessage(message, index)}</div>;
 });
-export function MessageHistory({ messages, scroll, renderMessage, visible, jump = 0, reveal }: { messages: Message[]; scroll: RefObject<HTMLDivElement | null>; renderMessage: (message: Message, index: number) => ReactNode; visible: (sequence: number) => void; jump?: number; reveal?: { id: string } }) {
+export function MessageHistory({ messages, scroll, renderMessage, visible, remember, jump = 0, reveal }: { messages: Message[]; scroll: RefObject<HTMLDivElement | null>; renderMessage: (message: Message, index: number) => ReactNode; visible: (sequence: number) => void; remember?: (position?: {id:string;offset:number}) => void; jump?: number; reveal?: { id: string; offset?: number } }) {
   const host = useRef<HTMLDivElement>(null), heights = useRef(new Map<string, number>()), anchor = useRef<{ id: string; offset: number } | null>(null);
   const followingLatest = useRef(true);
-  const lastReveal = useRef<{ id: string }>(undefined);
+  const lastReveal = useRef<{ id: string; offset?: number }>(undefined);
   const [window, setWindow] = useState({ start: 0, end: 30 }), [revision, resized] = useState(0);
   const offsets = useMemo(() => historyOffsets(messages.map(m => m.id), heights.current), [messages, revision]);
   const indexes = useMemo(() => new Map(messages.map((message, i) => [message.id, i])), [messages]);
@@ -24,6 +24,7 @@ export function MessageHistory({ messages, scroll, renderMessage, visible, jump 
     const root = scroll.current, node = host.current; if (!root || !node) return;
     const measure = () => {
       const { messages: items, offsets: positions } = layout.current;
+      if (!root.clientHeight) return;
       const rootBox = root.getBoundingClientRect();
       const top = node.getBoundingClientRect().top - rootBox.top + root.scrollTop;
       hostTop.current = top; knownScroll.current = root.scrollTop;
@@ -44,7 +45,22 @@ export function MessageHistory({ messages, scroll, renderMessage, visible, jump 
     const update = () => { if (!scheduled) scheduled = requestAnimationFrame(() => { scheduled = 0; measure(); }); };
     schedule.current = update;
     root.addEventListener('scroll', update, { passive: true }); globalThis.window.addEventListener('focus', update); globalThis.window.addEventListener('focusin', update); document.addEventListener('visibilitychange', update);
-    const resize = new ResizeObserver(update); resize.observe(root);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const save = () => {
+      timer = undefined;
+      if (anchor.current) remember?.(followingLatest.current ? undefined : anchor.current);
+    };
+    const moved = () => {
+      if (!root.clientHeight) return;
+      clearTimeout(timer); timer = setTimeout(save, 220);
+    };
+    root.addEventListener('scroll', moved);
+    globalThis.window.addEventListener('pagehide', save);
+    const resize = new ResizeObserver(() => {
+      if (!root.clientHeight) return;
+      if (followingLatest.current) root.scrollTop = root.scrollHeight;
+      update();
+    }); resize.observe(root);
     observer.current = new ResizeObserver(entries => {
       let changed = false;
       for (const entry of entries) { const id = (entry.target as HTMLElement).dataset.historyId!; const next = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height; if (next > 0 && Math.abs((heights.current.get(id) || 100) - next) > 1) { heights.current.set(id, next); changed = true; } }
@@ -54,7 +70,7 @@ export function MessageHistory({ messages, scroll, renderMessage, visible, jump 
     node.querySelectorAll('[data-history-id]').forEach(child => { observer.current!.observe(child, { box: 'border-box' }); observed.current.add(child); });
     if (followingLatest.current) root.scrollTop = root.scrollHeight;
     update();
-    return () => { root.removeEventListener('scroll', update); globalThis.window.removeEventListener('focus', update); globalThis.window.removeEventListener('focusin', update); document.removeEventListener('visibilitychange', update); resize.disconnect(); observer.current?.disconnect(); observer.current = null; observed.current.clear(); schedule.current = () => {}; cancelAnimationFrame(scheduled); };
+    return () => { root.removeEventListener('scroll', moved); globalThis.window.removeEventListener('pagehide', save); if (timer) { clearTimeout(timer); save(); } root.removeEventListener('scroll', update); globalThis.window.removeEventListener('focus', update); globalThis.window.removeEventListener('focusin', update); document.removeEventListener('visibilitychange', update); resize.disconnect(); observer.current?.disconnect(); observer.current = null; observed.current.clear(); schedule.current = () => {}; cancelAnimationFrame(scheduled); };
   }, [scroll]);
   useLayoutEffect(() => {
     const root = scroll.current, node = host.current; if (!root || !node) return;
@@ -64,7 +80,7 @@ export function MessageHistory({ messages, scroll, renderMessage, visible, jump 
       lastReveal.current = reveal;
       followingLatest.current = false;
       hostTop.current = node.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
-      const offset = Math.min(80, root.clientHeight / 4);
+      const offset = reveal?.offset ?? Math.min(80, root.clientHeight / 4);
       anchor.current = { id: messages[revealed].id, offset };
       root.scrollTop = Math.max(0, hostTop.current + offsets[revealed] - offset);
       knownScroll.current = root.scrollTop;

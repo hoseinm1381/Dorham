@@ -1,3 +1,4 @@
+import { record, forget } from './transfers';
 import { AttachmentCard } from './AttachmentMedia';
 import { compressPicture } from './image-compression';
 import { t as tr, formatFileSize } from './i18n';
@@ -85,11 +86,14 @@ export function FileComposer({ conversationId, files, change, error, androidPick
     const controller = new AbortController(); setAbort(controller); setBusy(true); setPicture(null);
     locked.current = true; setPaused(draft);
     const upload = { scope, controller, draft, uploaded: 0, cancelRequested: false };
+    const job = { key: transferKey, name: file.name, conversation: conversationId, upload: true };
+    const progress = () => record(scope, { ...job, state: 'active', progress: upload.uploaded / file.size, pause: () => controller.abort(), cancel: cancelActiveUpload });
     activeUploads.set(transferKey, upload);
+    progress();
     announceUpload(transferKey);
     let advance = false;
     void uploadAttachment(file, conversationId, controller.signal, bytes => {
-      upload.uploaded = bytes; announceUpload(transferKey);
+      upload.uploaded = bytes; progress(); announceUpload(transferKey);
     }, draft).then(value => {
       if (storageScope() !== scope || upload.cancelRequested) return;
       advance = true;
@@ -116,6 +120,8 @@ export function FileComposer({ conversationId, files, change, error, androidPick
           if (mounted.current) error(cause);
         }
       }
+      if (upload.cancelRequested && advance) forget(transferKey);
+      else record(scope, { ...job, state: advance ? 'done' : controller.signal.aborted ? 'paused' : 'failed', progress: advance ? 1 : upload.uploaded / file.size });
       activeUploads.delete(transferKey);
       locked.current = false;
       announceUpload(transferKey);
@@ -138,6 +144,7 @@ export function FileComposer({ conversationId, files, change, error, androidPick
     let advance = false;
     try {
       await cancelAttachmentUpload(conversationId, draft);
+      forget(transferKey);
       if (mounted.current) { setPaused(undefined); setUploaded(0); setUsageRevision(value => value + 1); }
       advance = true;
     } catch (cause) { if (mounted.current) error(cause); }

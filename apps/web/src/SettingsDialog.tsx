@@ -1,3 +1,4 @@
+import { settingsMatch } from './activity';
 import { ArrowLeft, ChevronRight, X, type LucideIcon } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from './i18n';
@@ -25,8 +26,10 @@ export function SettingsDialog<Id extends string>({
   const navigation = useRef<HTMLElement>(null);
   const idPrefix = useId();
   const [selected, setSelected] = useState(initial);
-  const sections = groups.flatMap(group => group.sections);
-  const active = sections.find(section => section.id === selected) ?? sections[0];
+  const [query, search] = useState('');
+  const filtered = groups.map(group => ({ ...group, sections: group.sections.filter(({id,label}) => settingsMatch(id,label,t(label),query)) })).filter(group => group.sections.length);
+  const sections = filtered.flatMap(group => group.sections);
+  const active = sections.find(section => section.id === selected) ?? sections[0] ?? groups.flatMap(group => group.sections)[0];
   const showingSection = selected === active.id;
   const mobile = () => matchMedia('(max-width: 680px)').matches;
 
@@ -79,6 +82,11 @@ export function SettingsDialog<Id extends string>({
       </header>
       <div className="settings-layout">
         <nav ref={navigation} className="settings-navigation" aria-label={t('Settings sections')}>
+          <input type="search" className="settings-search" aria-label={t('Search settings')} placeholder={t('Search settings')} value={query} onChange={event => search(event.target.value)} onKeyDown={event => {
+            if (event.key === 'Enter' && sections.length) { event.preventDefault(); setSelected(sections[0].id); requestAnimationFrame(() => content.current?.querySelector('h3')?.focus()); }
+            if (event.key === 'Escape' && query) { event.preventDefault(); search(''); }
+          }}/>
+          {!sections.length && <p role="status">{t('No matching settings')}</p>}
           <div role="tablist" aria-label={t('Settings sections')} aria-orientation="vertical" onKeyDown={event => {
             if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
             const index = sections.findIndex(section => section.id === (event.target as HTMLElement).dataset.section);
@@ -89,7 +97,7 @@ export function SettingsDialog<Id extends string>({
             if (!mobile()) setSelected(sections[next].id);
             navigation.current?.querySelector<HTMLButtonElement>(`[data-section="${sections[next].id}"]`)?.focus();
           }}>
-          {groups.map(group => <div className="settings-group" key={group.label}>
+          {filtered.map(group => <div className="settings-group" key={group.label}>
             <h3>{t(group.label)}</h3>
             {group.sections.map(({ id, label, icon: Icon }) => <button key={id} type="button" data-section={id} role="tab"
               id={`${idPrefix}-${id}`} aria-controls={`${idPrefix}-panel`} aria-selected={active.id === id} tabIndex={active.id === id ? 0 : -1}
@@ -104,7 +112,7 @@ export function SettingsDialog<Id extends string>({
           </div>
           {footer && <div className="settings-footer">{footer}</div>}
         </nav>
-        <div className="settings-content" ref={content}>
+        <div className="settings-content" hidden={!sections.length} ref={content}>
           <section className="settings-page" role="tabpanel" id={`${idPrefix}-panel`} aria-labelledby={`${idPrefix}-${active.id}`}>
             <h3 className="settings-section-title" tabIndex={-1}>{t(active.label)}</h3>
             {children(active.id)}

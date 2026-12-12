@@ -1,3 +1,4 @@
+import { LaunchStatus } from './LaunchStatus';
 import { initializeAppearance } from './Appearance';
 import { ReleaseProvider } from './ReleaseProvider';
 import React from 'react';
@@ -16,5 +17,5 @@ if (Capacitor.getPlatform() !== 'android') {
   window.addEventListener('dragover', preventFileNavigation);
   window.addEventListener('drop', preventFileNavigation);
 }
-createRoot(document.getElementById('root')!).render(<React.StrictMode><ReleaseProvider><App /></ReleaseProvider></React.StrictMode>);
+createRoot(document.getElementById('root')!).render(<React.StrictMode><ReleaseProvider><App /><LaunchStatus /></ReleaseProvider></React.StrictMode>);
 if (import.meta.env.PROD && !window.desktop && !Capacitor.isNativePlatform() && 'serviceWorker' in navigator && location.protocol.startsWith('http')) void navigator.serviceWorker.register('./sw.js');

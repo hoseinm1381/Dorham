@@ -4,6 +4,7 @@ import com.getcapacitor.BridgeActivity;
 import androidx.activity.OnBackPressedCallback;
 public class MainActivity extends BridgeActivity {
     @Override public void onCreate(Bundle state) {
+        registerPlugin(DorhamRoutePlugin.class);
         registerPlugin(DorhamNotificationsPlugin.class);
         registerPlugin(DorhamMediaPlugin.class);
         registerPlugin(DorhamSecretsPlugin.class);
