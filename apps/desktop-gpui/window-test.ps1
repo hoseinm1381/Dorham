@@ -28,7 +28,7 @@ if($peak -ge 15.5){throw 'RAM stop'}
 if(Get-Process dorham-native -ErrorAction SilentlyContinue){throw 'Preview already running'}
 $p=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -RedirectStandardError "$pwd/artifacts/gpui-smoke.err"
 try{
- for($i=0;$i -lt $(if($env:DORHAM_FIXTURE_CALL){65}else{36});$i++){
+ for($i=0;$i -lt $(if($env:DORHAM_CAPTURE_PID){128}elseif($env:DORHAM_FIXTURE_CALL){65}else{36});$i++){
  Start-Sleep -Milliseconds 100
  $peak=[Math]::Max($peak,[PreviewCheck]::Ram())
  if($peak -ge 15.5){throw 'RAM stop'}
@@ -60,7 +60,7 @@ try{
  $dc=$g.GetHdc()
  $printed=[PreviewCheck]::PrintWindow($h,$dc,2)
  $g.ReleaseHdc($dc)
- $scenario=if($env:DORHAM_FIXTURE_OFFLINE){"offline-"}elseif($env:DORHAM_FIXTURE_CALL){"call-"}else{""}
+ $scenario=if($env:DORHAM_FIXTURE_OFFLINE){"offline-"}elseif($env:DORHAM_CAPTURE_PID){"capture-"}elseif($env:DORHAM_FIXTURE_CALL){"call-"}else{""}
  $bmp.Save("$pwd/artifacts/gpui-$scenario$width.png",[System.Drawing.Imaging.ImageFormat]::Png)
  $bmp.Save("$pwd/artifacts/gpui-smoke.png",[System.Drawing.Imaging.ImageFormat]::Png)
  $g.Dispose();$bmp.Dispose()

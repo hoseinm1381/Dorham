@@ -13,6 +13,7 @@ use std::{
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 pub struct Media {
+    pub frames: crate::broadcast::Frames,
     pub room: Room,
     pub events: mpsc::UnboundedReceiver<RoomEvent>,
     pub errors: mpsc::UnboundedReceiver<String>,
@@ -99,6 +100,7 @@ impl Media {
             output,
             mic: None,
             published: None,
+            frames: Default::default(),
             pumps: Default::default(),
             settings,
             watching: Default::default(),
@@ -219,6 +221,19 @@ impl Media {
             | RoomEvent::TrackUnpublished { .. }
             | RoomEvent::ParticipantConnected(_)
             | RoomEvent::Reconnected => self.update_subscriptions(),
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Video(track),
+                participant,
+                publication,
+            } => {
+                let id = uid(&participant.identity().to_string()).to_owned();
+                if publication.source() == TrackSource::Screenshare && self.watching.contains(&id) {
+                    let sid = publication.sid().to_string();
+                    if let Some(pump) = self.pumps.insert(sid, self.frames.receive(id, track)) {
+                        pump.abort();
+                    }
+                }
+            }
             RoomEvent::TrackSubscribed {
                 track: RemoteTrack::Audio(track),
                 participant,

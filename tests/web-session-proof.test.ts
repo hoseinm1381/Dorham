@@ -166,3 +166,21 @@ it('still honors a definite native revocation from the renewal endpoint', async 
   expect(saved).toBeNull();
   expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'dorham-session-revoked' }));
 });
+
+it('asks for confirmed cookie delivery and retries a lost renewal without clearing the browser identity', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(identity())
+    .mockRejectedValueOnce(new TypeError('no connection'))
+    .mockResolvedValueOnce(reply({ success: true, csrf: 'old-proof' }))
+    .mockResolvedValueOnce(identity());
+  const api = await client(fetch);
+  await expect(api.maintainSession()).rejects.toThrow('no connection');
+  await Promise.all([api.maintainSession(), api.maintainSession()]);
+  expect(fetch.mock.calls.slice(1).map(([url]) => url)).toEqual(['/api/v1/auth/renew', '/api/v1/auth/renew']);
+  for (const [, init] of fetch.mock.calls.slice(1)) {
+    expect(init.credentials).toBe('include');
+    expect(JSON.parse(init.body).confirmDelivery).toBe(true);
+    expect(init.headers['X-CSRF-Token']).toBe('old-proof');
+  }
+  await expect(api.request('/auth/me')).resolves.toMatchObject({ user: { id: 'same-user' } });
+  expect(window.dispatchEvent).not.toHaveBeenCalled();
+});

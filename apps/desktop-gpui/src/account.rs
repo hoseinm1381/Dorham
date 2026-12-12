@@ -14,6 +14,8 @@ struct Saved {
     room: String,
     audio: sound::Settings,
     hidden_members: bool,
+    hide_still: bool,
+    quality: Option<(u32, u32)>,
 }
 #[derive(Default)]
 pub struct Local {
@@ -49,6 +51,7 @@ pub struct Realtime {
     pub call: voice::Call,
     pub settings: sound::Settings,
     pub transfer: Value,
+    pub sending: Option<broadcast::State>,
     pub stage: bool,
     pub chat: bool,
     pub focus: String,
@@ -77,6 +80,8 @@ impl Desktop {
             room: self.current.clone(),
             audio: self.rt.settings.clone(),
             hidden_members: !self.show_members,
+            hide_still: self.screens.hide_still,
+            quality: self.screens.quality.map(|q| (q.height, q.fps)),
         };
         if let Err(e) = v.save_scoped(&self.origin, &me.id, "account", &saved) {
             self.error = e
@@ -158,6 +163,8 @@ impl Desktop {
                     p.sender == s.me.id && self.rooms.iter().any(|r| r.id == p.room && r.writable)
                 });
                 self.rt.settings = state.audio;
+                self.screens.hide_still = state.hide_still;
+                self.screens.quality = state.quality.map(|(h, f)| capture::Settings::quality(h, f));
                 if self.rooms.iter().any(|r| r.id == state.room) {
                     self.current = state.room
                 }
@@ -215,6 +222,17 @@ impl Desktop {
         }
     }
     pub fn result(&mut self, tag: &str, r: wire::Reply, _w: &mut Window, _cx: &mut Context<Self>) {
+        if tag.starts_with("share:") {
+            match r {
+                Ok(data) => self.screen_event(tag, data, _cx),
+                Err(e) => {
+                    if !(tag.starts_with("share:preview/") || tag.starts_with("share:audience/")) {
+                        self.error = e
+                    }
+                }
+            }
+            return;
+        }
         let v = match r {
             Ok(v) => v,
             Err(e) => {
@@ -266,14 +284,32 @@ impl Desktop {
                     self.rt.transfer = Value::Null;
                 }
                 if !call.active() && !call.connecting {
+                    self.rt.sending = None;
                     self.rt.stage = false;
                     self.rt.focus.clear();
                 }
+                if self.rt.call.epoch != call.epoch {
+                    self.rt.sending = None;
+                    self.screens.busy = false;
+                    self.screens.preview = false;
+                }
                 self.rt.call = call;
+                self.screen_sync(w, cx);
             }
-            Signal::Error(e) => self.error = e,
+            Signal::Publishing(epoch, data) => {
+                if epoch == self.rt.call.epoch {
+                    self.screens.busy = false;
+                    self.rt.sending = data;
+                    self.screen_sync(w, cx)
+                }
+            }
+            Signal::Error(e) => {
+                self.screens.busy = false;
+                self.error = e
+            }
             Signal::Reply(tag, r) => self.result(&tag, r, w, cx),
             Signal::Push(name, data) => match name.as_str() {
+                tag if tag.starts_with("share:") => self.screen_event(tag, data, cx),
                 "presence" => {
                     if let Some(id) = data["userId"].as_str() {
                         if data["online"] == true {

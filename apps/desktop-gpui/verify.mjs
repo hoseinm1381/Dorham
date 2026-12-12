@@ -12,7 +12,7 @@ assert.ok(process.argv[2] && existsSync(exe),"Supply the compiled Rust test bina
 const dir=mkdtempSync(join(tmpdir(),"dorham-gpui-"));
 const host="http://127.0.0.1:38473";
 const ram=()=>(totalmem()-freemem())/2**30;
-let peak=ram(),test,aborted=false;
+let peak=ram(),test,windows,aborted=false;
 assert.ok(peak<15.5,"RAM threshold reached");
 const useMedia=process.env.DORHAM_MEDIA_TEST==="1";
 const secret=crypto.randomUUID().replaceAll("-","")+crypto.randomUUID().slice(0,8);
@@ -27,7 +27,7 @@ const guard=setInterval(()=>{
  peak=Math.max(peak,ram());
  if(peak>=15.5&&!aborted){
  aborted=true;
- for(const p of [test,server,media,turn]) if(p?.pid && p.exitCode===null) p.kill();
+ for(const p of [test,server,media,turn,windows]) if(p?.pid && p.exitCode===null) p.kill();
  }
 },100);
 try{
@@ -52,6 +52,15 @@ try{
  }
  assert.ok(!aborted);
  if(process.argv[3]==="--window"){
+ if(process.argv.includes("--capture")){
+   assert.ok(useMedia&&process.env.DORHAM_FIXTURE_CALL==="1");
+   const id=crypto.randomUUID();
+   windows=spawn("pwsh",["-NoProfile","-STA","-File",resolve("apps/desktop-gpui/window-source.ps1")],{windowsHide:true,stdio:"inherit",env:{...process.env,DORHAM_CAPTURE_NAME:id,DORHAM_TEST_OWNER:String(process.pid)}});
+   process.env.DORHAM_CAPTURE_NAME=id;
+   process.env.DORHAM_CAPTURE_PID=String(windows.pid);
+   await delay(1200);
+   assert.equal(windows.exitCode,null,"Capture fixture stopped");
+ }
  const password=crypto.randomUUID();
  let access="";
  async function request(path,data){
@@ -72,6 +81,7 @@ try{
  test=spawn("pwsh",["-NoProfile","-File",exe],{stdio:"inherit",windowsHide:true,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret,DORHAM_FIXTURE_PROFILE:join(dir,"gpui"),DORHAM_FIXTURE_PASSWORD:password}});
  assert.equal((await once(test,"exit"))[0],0);
  if(process.env.DORHAM_FIXTURE_CALL==="1"){assert.equal(readFileSync(join(dir,"gpui","voice-ok"),"utf8"),"connected");console.log("GPUI window joined the local voice room");}
+ if(windows){assert.equal(readFileSync(join(dir,"gpui","capture-ok"),"utf8"),"switched");console.log("Windows source previews, screen capture, live window swap and frame validation passed");}
  const rows=(await request("conversations/"+room.conversationId+"/messages")).messages;
  assert.deepEqual(rows.map(m=>m.content),["سلام از دورهم"]);
  console.log("Window login, draft isolation, send and server receipt passed");
@@ -89,6 +99,7 @@ try{
  }
 }finally{
  clearInterval(guard);
+ if(windows?.exitCode===null)windows.kill();
  if(server.exitCode===null)server.kill();
  if(media?.exitCode===null)media.kill();
  if(turn?.exitCode===null)turn.stdin.end();

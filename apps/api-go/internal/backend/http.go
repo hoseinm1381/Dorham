@@ -298,7 +298,11 @@ func (a *App) resolveSession(raw string) (M, M) {
 	for _, col := range columns {
 		selects = append(selects, "s."+col+" AS session_"+col)
 	}
-	u := a.DB.One("SELECT "+strings.Join(selects, ",")+" FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.access_hash=? AND s.access_expires>=? AND s.expires_at>=? AND u.banned=0 AND u.deleted_at IS NULL", Hash(raw), Now(), Now())
+	query := "SELECT " + strings.Join(selects, ",") + " FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.access_hash=? AND s.access_expires>=? AND s.expires_at>=? AND u.banned=0 AND u.deleted_at IS NULL"
+	u := a.DB.One(query, Hash(raw), Now(), Now())
+	if u == nil && a.confirmWebRenewal(raw) {
+		u = a.DB.One(query, Hash(raw), Now(), Now())
+	}
 	if u == nil {
 		return nil, nil
 	}

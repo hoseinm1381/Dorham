@@ -23,6 +23,8 @@ cpal = "0.16"
 image = { version = "0.25", default-features = false, features = ["png","jpeg","webp","gif"] }
 sha2 = "0.10"
 zeroize = "1"
+windows-core = "0.62"
+windows-version = "0.1"
 windows = { version = "0.62", features = ["Win32_Security_Cryptography","Win32_System_Com","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Media_Audio","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_System_Threading"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["runtime_shaders"] }
 base64 = "0.22"

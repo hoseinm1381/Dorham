@@ -216,8 +216,13 @@ func (a *App) registerAuth() {
 	a.Route("POST", "/api/v1/auth/renew", true, func(r *Request) any {
 		RID(r.Body)
 		Check(!Bool(r.Session, "native"), 400, "NATIVE_REFRESH", "Use native credential renewal.")
-		access := Token()
-		a.DB.Run("UPDATE sessions SET access_hash=?,access_expires=?,expires_at=?,last_seen=? WHERE id=?", Hash(access), Now()+30*86400000, Now()+30*86400000, Now(), r.Session["id"])
+		var access string
+		if VBool(r.Body, "confirmDelivery", true) {
+			access = a.stageWebRenewal(r)
+		} else {
+			access = Token()
+			a.DB.Run("UPDATE sessions SET access_hash=?,refresh_hash=NULL,access_expires=?,expires_at=?,last_seen=? WHERE id=?", Hash(access), Now()+30*86400000, Now()+30*86400000, Now(), r.Session["id"])
+		}
 		a.setCookie(r, access)
 		return M{"success": true, "csrf": r.Session["csrf"]}
 	})

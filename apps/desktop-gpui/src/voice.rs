@@ -1,6 +1,7 @@
 //! The signaling socket, media engine and UI have independent queues. Only
 //! a completed media connection counts as a connected voice session.
 use crate::{
+    broadcast::{self, Broadcast, Frames},
     media::{Media, uid},
     sound::Settings,
     wire::{self, Incoming, Reply, Wire},
@@ -82,6 +83,7 @@ pub enum Action {
     },
     Configure(Settings),
     Rpc(String, String, Value),
+    Share(broadcast::Command),
     Watch(String, bool),
     Stop,
 }
@@ -91,6 +93,7 @@ pub enum Signal {
     Call(Call),
     Push(String, Value),
     Reply(String, Reply),
+    Publishing(String, Option<broadcast::State>),
     Error(String),
     #[cfg(any(test, feature = "loopback-test"))]
     Audio(u32),
@@ -98,6 +101,7 @@ pub enum Signal {
 #[derive(Clone)]
 pub struct Live {
     pub auth: watch::Sender<String>,
+    pub frames: Frames,
     tx: mpsc::UnboundedSender<Action>,
 }
 impl Live {
@@ -133,6 +137,8 @@ pub fn start(
     let (auth, rx) = watch::channel(access);
     let (tx, cmd) = mpsc::unbounded_channel();
     let out = Out { pipe, generation };
+    let feed = Frames::default();
+    let frames = feed.clone();
     std::thread::spawn(move || {
         static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
         let rt = RUNTIME.get_or_init(|| {
@@ -150,6 +156,8 @@ pub fn start(
                 me,
                 out,
                 tone,
+                frames,
+                sharing: None,
                 settings: Settings::default(),
                 media: None,
                 connecting: None,
@@ -164,9 +172,15 @@ pub fn start(
             s.run(cmd, events).await;
         });
     });
-    Live { tx, auth }
+    Live {
+        tx,
+        auth,
+        frames: feed,
+    }
 }
 struct Actor {
+    frames: Frames,
+    sharing: Option<Broadcast>,
     wire: Wire,
     me: String,
     out: Out,
@@ -232,6 +246,8 @@ impl Actor {
         }));
     }
     fn forget(&mut self) {
+        self.sharing.take();
+        self.frames.clear();
         if let Some(h) = self.heartbeat.take() {
             h.abort()
         }
@@ -379,8 +395,51 @@ impl Actor {
                 self.apply().await;
             }
             Action::Rpc(tag, name, body) => self.rpc(tag, name, body),
+            Action::Share(c) => match c {
+                broadcast::Command::Start(opt) => {
+                    let Some(media) = self.media.as_ref().filter(|_| {
+                        self.call.connected && self.online && !self.call.channel.is_empty()
+                    }) else {
+                        self.error("Connect to a voice channel before sharing.");
+                        return;
+                    };
+                    if self.sharing.as_ref().is_some_and(|s| !s.finished()) {
+                        self.error("The previous share is still active.");
+                        return;
+                    }
+                    let out = self.out.clone();
+                    let epoch = self.call.epoch.clone();
+                    self.sharing = Some(Broadcast::start(
+                        media.room.local_participant(),
+                        self.wire.clone(),
+                        opt,
+                        self.frames.clone(),
+                        move |result| match result {
+                            Ok(data) => out.send(Signal::Publishing(epoch.clone(), data)),
+                            Err(e) => out.send(Signal::Error(e)),
+                        },
+                    ));
+                }
+                command => {
+                    if !self.sharing.as_ref().is_some_and(|s| s.change(command)) {
+                        self.error("Wait for the current share change to finish.")
+                    }
+                }
+            },
             Action::Watch(id, on) => {
                 if on {
+                    if self.call.watching.len() >= 3 && !self.call.watching.contains(&id) {
+                        self.error("You can watch up to three streams.");
+                        return;
+                    }
+                    if id == self.me
+                        || !self.call.room["shares"]
+                            .as_array()
+                            .is_some_and(|s| s.iter().any(|a| a["userId"] == id))
+                    {
+                        self.error("This share has ended.");
+                        return;
+                    }
                     self.call.watching.insert(id);
                 } else {
                     self.call.watching.remove(&id);
@@ -418,6 +477,9 @@ impl Actor {
             }
             Incoming::Down => {
                 self.online = false;
+                if let Some(share) = &self.sharing {
+                    share.change(broadcast::Command::Stop);
+                }
                 self.out.send(Signal::Online(false));
                 if let Some(h) = self.heartbeat.take() {
                     h.abort()
@@ -523,7 +585,7 @@ impl Actor {
                     self.connecting=None;
                     match data{
                         Ok(Ok(mut media))=>{
-                            media.watching=self.call.watching.clone();media.update_subscriptions();
+                            media.frames=self.frames.clone();media.watching=self.call.watching.clone();media.update_subscriptions();
                             if media.settings!=self.settings && let Err(e)=media.configure(self.settings.clone()).await{self.error(e.to_string())}
                             self.media=Some(media);self.call.connecting=false;self.call.connected=true;
                             self.apply().await;

@@ -239,6 +239,12 @@ impl Desktop {
                         )),
                     ),
             );
+            if c.connected && !c.channel.is_empty() {
+                if self.rt.sending.is_some() {
+                    d = d.child(self.stream_status(cx))
+                }
+                d = d.child(self.sharing_controls(cx));
+            }
         } else if c.dm.is_object() {
             let incoming = c.dm["phase"] == "incoming";
             d = d.child(
@@ -406,6 +412,12 @@ impl Desktop {
         d
     }
     fn tile(&self, user: User, state: &Value, sz: f32, cx: &Context<Self>) -> Stateful<Div> {
+        if let Some(share) = self.rt.call.room["shares"]
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["userId"] == user.id))
+        {
+            return self.stream_tile(&user, share, sz <= 36., cx);
+        }
         let who = user.id.clone();
         let talking = self.rt.call.speakers.contains(&who);
         let muted = if self.snapshot.me.id == who {
@@ -418,7 +430,7 @@ impl Desktop {
         } else {
             state["deafened"] == true || state["serverDeafened"] == true
         };
-        let hue = who.encode_utf16().map(|b| b as u32).sum::<u32>() % 360;
+        let hue = if self.legacy { 0x242a3a } else { 0x232633 };
         div()
             .id(SharedString::from(format!("tile-{who}")))
             .relative()
@@ -431,7 +443,7 @@ impl Desktop {
             .flex()
             .justify_center()
             .items_center()
-            .bg(hsla(hue as f32 / 360., 0.22, 0.19, 1.))
+            .bg(rgb(hue))
             .cursor_pointer()
             .border_2()
             .border_color(if talking {
@@ -439,7 +451,7 @@ impl Desktop {
             } else {
                 rgba(0x00000000)
             })
-            .hover(|d| d.bg(hsla(hue as f32 / 360., 0.22, 0.22, 1.)))
+            .hover(|d| d.bg(rgb(0x282c3a)))
             .child(self.portrait(&user, sz, false))
             .child(
                 div()
@@ -481,9 +493,19 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Div {
         let condition = &self.rt.call;
-        let w = (f32::from(width) - if width < px(860.) { 286. } else { 344. }).max(186.);
-        let h = (f32::from(height) - 124.).max(122.);
-        let h = if self.rt.chat { (h * 0.4).max(102.) } else { h };
+        let side = if self.screens.expanded {
+            0.
+        } else if width < px(860.) {
+            306.
+        } else if width >= px(1080.) && self.show_members {
+            588.
+        } else {
+            344.
+        };
+        let w = (f32::from(width) - side).max(168.);
+        let h = (f32::from(height) - if self.screens.expanded { 64. } else { 118. }).max(122.);
+        let chat = self.rt.chat && !self.screens.expanded;
+        let h = if chat { (h * 0.4).max(102.) } else { h };
         let mut stage = div()
             .flex()
             .flex_col()
@@ -492,7 +514,7 @@ impl Desktop {
             .px_3()
             .py_2()
             .bg(rgb(0x0d0e11));
-        stage = if self.rt.chat {
+        stage = if chat {
             stage.flex_none().h(px(h + 49.))
         } else {
             stage.flex_1()
@@ -503,6 +525,11 @@ impl Desktop {
         {
             people.push((me.clone(), Value::Null))
         }
+        people.sort_by_key(|(u, _)| {
+            !condition.room["shares"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|s| s["userId"] == u.id))
+        });
         let selected = people.iter().position(|(u, _)| u.id == self.rt.focus);
         if let Some(i) = selected
             && people.len() > 1
@@ -520,12 +547,12 @@ impl Desktop {
             }
             stage = stage
                 .child(self.tile(user, &m, (h * 0.24).clamp(34., 108.), cx))
-                .child(strip);
+                .when(!self.screens.hidden_strip && h > 175., |d| d.child(strip));
         } else {
             let layout = rows(people.len(), w, h);
             let sz = (h / layout.len().max(1) as f32 * 0.34)
                 .min(w / layout[0] as f32 * 0.45)
-                .clamp(18., 112.);
+                .clamp(18., 76.);
             let mut it = people.into_iter();
             for count in layout {
                 let mut row = div().flex().flex_1().min_h_0().gap_2();
@@ -551,13 +578,69 @@ impl Desktop {
             ))))
             .child(self.mic("stage-mic", cx))
             .child(self.headphones("stage-deaf", cx));
-        if !self.rt.focus.is_empty() {
+        if !self.rt.focus.is_empty()
+            && condition.room["members"]
+                .as_array()
+                .is_some_and(|a| a.len() > 1)
+        {
+            if w > 390. {
+                tools = tools.child(
+                    control(
+                        "strip",
+                        "gallery-horizontal-end",
+                        "Toggle participants",
+                        false,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.screens.hidden_strip = !v.screens.hidden_strip;
+                        cx.notify()
+                    })),
+                )
+            }
+
             tools = tools.child(control("grid", "layout-grid", "Grid view", false).on_click(
                 cx.listener(|v, _, _, cx| {
                     v.rt.focus.clear();
                     cx.notify()
                 }),
             ));
+        }
+        if !self.screens.expanded && w < 460. {
+            tools = tools.gap_1()
+        }
+        tools = tools.child(
+            control(
+                "maximize-call",
+                if self.screens.expanded {
+                    "minimize-2"
+                } else {
+                    "maximize-2"
+                },
+                "Toggle expanded view",
+                false,
+            )
+            .on_click(cx.listener(|v, _, w, cx| {
+                v.expand_screen(w, false);
+                cx.notify()
+            })),
+        );
+        if w > 425. {
+            tools = tools.child(
+                control(
+                    "fullscreen-call",
+                    if self.screens.full {
+                        "minimize"
+                    } else {
+                        "maximize"
+                    },
+                    "Full screen",
+                    false,
+                )
+                .on_click(cx.listener(|v, _, w, cx| {
+                    v.expand_screen(w, true);
+                    cx.notify()
+                })),
+            )
         }
         stage.child(
             tools
@@ -573,14 +656,21 @@ impl Desktop {
                         false,
                     )
                     .when(self.rt.chat, |d| d.bg(rgb(0x4c5198)))
-                    .on_click(cx.listener(|v, _, _, cx| {
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        if v.screens.expanded {
+                            v.expand_screen(w, false);
+                            v.rt.chat = false;
+                        }
                         v.rt.chat = !v.rt.chat;
                         cx.notify()
                     })),
                 )
                 .child(
                     control("compact-call", "panel-top-close", "Minimize call", false).on_click(
-                        cx.listener(|v, _, _, cx| {
+                        cx.listener(|v, _, w, cx| {
+                            if v.screens.expanded {
+                                v.expand_screen(w, false)
+                            }
                             v.rt.stage = false;
                             cx.notify()
                         }),

@@ -400,7 +400,8 @@ impl Desktop {
             .flex()
             .items_center()
             .gap_1()
-            .p_2()
+            .when(compact, |d| d.p_1().gap_0())
+            .when(!compact, |d| d.p_2())
             .rounded_lg()
             .bg(rgb(if legacy { 0x151720 } else { 0x141417 }))
             .child(self.portrait(me, if compact { 26. } else { 32. }, self.rt.socket))
@@ -429,21 +430,24 @@ impl Desktop {
                             })),
                     ),
             )
-            .child(self.mic("mic", cx))
-            .child(self.headphones("deafen", cx))
+            .child(self.mic("mic", cx).when(compact, |d| d.size(px(24.))))
             .child(
-                control("settings", "settings", "Voice & audio", false).on_click(cx.listener(
-                    |v, _, _, cx| {
+                self.headphones("deafen", cx)
+                    .when(compact, |d| d.size(px(24.))),
+            )
+            .child(
+                control("settings", "settings", "Voice & audio", false)
+                    .when(compact, |d| d.size(px(24.)))
+                    .on_click(cx.listener(|v, _, _, cx| {
                         v.audio_preferences();
                         cx.notify()
-                    },
-                )),
+                    })),
             );
         div()
             .flex()
             .flex_col()
             .w(px(if compact {
-                192.
+                212.
             } else if legacy {
                 241.
             } else {

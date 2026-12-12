@@ -1,7 +1,8 @@
 param(
   [switch]$Release,
   [switch]$SkipWeb,
-  [switch]$SkipNativeHelpers
+  [switch]$SkipNativeHelpers,
+  [string]$HelpersOnlyTarget
 )
 
 $ErrorActionPreference = 'Stop'
@@ -9,6 +10,12 @@ $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root 'apps\desktop-tauri'
 $profile = if ($Release) { 'release' } else { 'debug' }
 $target = Join-Path $project "target\$profile"
+
+if ($HelpersOnlyTarget) {
+  $target = [System.IO.Path]::GetFullPath($HelpersOnlyTarget)
+  $SkipWeb = $true
+  $SkipNativeHelpers = $false
+}
 
 function Invoke-BuildTool([string]$Executable, [string[]]$Arguments) {
   & $Executable @Arguments
@@ -35,6 +42,7 @@ try {
   if (!$SkipNativeHelpers) {
     $native = Join-Path $target 'native'
     $generated = Join-Path $project 'target\native-build'
+    if ($HelpersOnlyTarget) { $generated = Join-Path $target 'native-build' }
     $headers = Join-Path $generated 'cppwinrt'
     New-Item -ItemType Directory -Path $native, $generated -Force | Out-Null
     $sdkVersion = $env:WindowsSDKVersion.TrimEnd('\')
@@ -55,6 +63,7 @@ try {
       (Join-Path $root 'apps\desktop\native\ShareAudio.cpp'), 'ole32.lib', 'mmdevapi.lib', 'uuid.lib', 'user32.lib'))
   }
 
+  if ($HelpersOnlyTarget) { return }
   $cargo = if ($env:DORHAM_RUST_CARGO) { $env:DORHAM_RUST_CARGO } else { 'cargo.exe' }
   $cargoArguments = @('build', '--locked', '--manifest-path', (Join-Path $project 'Cargo.toml'))
   if ($Release) { $cargoArguments += '--release' }

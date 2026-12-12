@@ -35,6 +35,9 @@ struct Peer {
     dm: Value,
     moderated: bool,
     online: bool,
+    lease: Value,
+    shares: Value,
+    received: Value,
     last: String,
 }
 impl Peer {
@@ -60,6 +63,9 @@ impl Peer {
             online: false,
             channel: String::new(),
             dm: Value::Null,
+            lease: Value::Null,
+            shares: Value::Null,
+            received: json!({}),
             last: String::new(),
         }
     }
@@ -74,8 +80,13 @@ impl Peer {
                     self.moderated = call.restricted;
                     self.channel = call.channel;
                     self.dm = call.dm;
+                    self.shares = call.room["shares"].clone();
                     assert!(call.mic_error.is_empty(), "{}", call.mic_error);
                 }
+                Signal::Publishing(_, data) => {
+                    self.lease = data.map(|s| s.lease).unwrap_or_default()
+                }
+                Signal::Reply(tag, Ok(reply)) => self.received[tag] = reply,
                 Signal::Error(e) => self.last = e,
                 Signal::Reply(tag, Err(e)) => self.last = format!("{tag} {e}"),
                 Signal::Audio(n) => self.audio = n,
@@ -280,4 +291,141 @@ fn interrupted_renewal_restores_cached_account_and_history() {
     assert!(v.snapshot(&v.read().unwrap()).is_none());
     v.sign_out(ORIGIN).unwrap();
     assert!(v.read().unwrap().refresh.is_empty());
+}
+
+#[test]
+#[ignore = "uses the isolated Go and LiveKit fixtures"]
+fn loopback_native_screen() {
+    use crate::{
+        broadcast::{Command, Options},
+        capture::{AudioScope, Kind, Selection, Settings, Source},
+    };
+    if std::env::var("DORHAM_MEDIA_TEST").as_deref() != Ok("1") {
+        return;
+    }
+    let mut a = new_account();
+    let mut b = new_account();
+    let srv = a
+        .request("/servers", Some(&post(json!({"name":"Private stream QA"}))))
+        .unwrap();
+    let id = srv["id"].as_str().unwrap();
+    let inv = a
+        .request(
+            &format!("/servers/{id}/invites"),
+            Some(&post(json!({"uses":1,"hours":1}))),
+        )
+        .unwrap();
+    b.request("/invites/join", Some(&post(json!({"code":inv["code"]}))))
+        .unwrap();
+    let ch = a
+        .snapshot()
+        .unwrap()
+        .rooms()
+        .into_iter()
+        .find(|r| r.voice)
+        .unwrap()
+        .channel;
+    let mut one = Peer::connect(&a, 440);
+    let mut two = Peer::connect(&b, 660);
+    one.wait("publisher", |p| p.online);
+    two.wait("viewer", |p| p.online);
+    one.live.send(Action::Join(ch.clone(), None));
+    two.live.send(Action::Join(ch.clone(), None));
+    one.wait("publisher joined", |p| p.connected);
+    two.wait("viewer joined", |p| p.connected);
+    one.controls(false, false, false);
+    two.controls(false, false, false);
+    one.receives();
+    two.receives();
+    let mut opt = Options {
+        selection: Selection {
+            source: Source {
+                id: "fixture".into(),
+                name: "Synthetic lines".into(),
+                handle: 0,
+                pid: 0,
+                kind: Kind::Window,
+                minimized: false,
+            },
+            audio_scope: AudioScope::None,
+        },
+        quality: Settings::quality(720, 15),
+        still: true,
+        bitrate: 3_000_000,
+    };
+    one.live.send(Action::Share(Command::Start(opt.clone())));
+    one.wait("start native screen", |p| p.lease["id"].is_string());
+    let lease = one.lease["id"].clone();
+    two.wait("discover share", |p| p.shares[0]["id"] == lease);
+    assert!(
+        two.live.frames.drain().is_empty(),
+        "Video received without watching"
+    );
+    two.live
+        .send(Action::Watch(a.session.account.clone(), true));
+    let frame = |p: &Peer, h| {
+        p.live
+            .frames
+            .drain()
+            .get(&a.session.account)
+            .is_some_and(|im| {
+                im.w == h * 16 / 9
+                    && im.h == h
+                    && im.image.as_bytes(0).is_some_and(|b| b[2] > b[0] + 30)
+            })
+    };
+    two.wait("receive 720p", |p| frame(p, 720));
+    two.live
+        .rpc("preview", "share:preview:get", json!({"leaseId":lease}));
+    two.wait("blurred preview", |p| {
+        p.received["preview"]["image"]
+            .as_str()
+            .is_some_and(|s| s.len() > 50)
+    });
+    two.live
+        .rpc("watch", "share:audience", json!({"watching":[lease]}));
+    two.wait("view recorded", |p| p.received["watch"].is_object());
+    one.live
+        .rpc("aud", "share:audience", json!({"watching":[]}));
+    one.wait("audience", |p| {
+        p.received["aud"]["viewers"][0] == b.session.account
+    });
+    one.live.rpc(
+        "allow",
+        "share:pointer-policy",
+        json!({"leaseId":lease,"enabled":true}),
+    );
+    one.wait("allow pointer", |p| p.received["allow"]["enabled"] == true);
+    two.live.rpc(
+        "point",
+        "share:pointer",
+        json!({"leaseId":lease,"x":3300,"y":8400}),
+    );
+    two.wait("live pointer", |p| p.received["point"]["x"] == 3300);
+    opt.quality = Settings::quality(1080, 30);
+    one.live.send(Action::Share(Command::Change(opt)));
+    one.wait("seamless resolution change", |p| {
+        p.lease["maxHeight"] == 1080 && p.lease["requestedFrameRate"] == 30
+    });
+    two.wait("receive 1080p", |p| frame(p, 1080));
+    one.receives();
+    two.receives();
+    one.live.send(Action::Share(Command::Still(false)));
+    std::thread::sleep(Duration::from_millis(650));
+    two.live
+        .rpc("cleared", "share:preview:get", json!({"leaseId":lease}));
+    two.wait("clear preview", |p| p.received["cleared"]["image"] == "");
+    one.live.send(Action::Share(Command::Stop));
+    one.wait("stop share", |p| p.lease.is_null());
+    two.wait("remove share", |p| {
+        p.shares.as_array().is_some_and(|s| s.is_empty())
+    });
+    one.receives();
+    two.receives();
+    one.live.send(Action::Leave);
+    two.live.send(Action::Leave);
+    one.wait("publisher left", |p| p.channel.is_empty());
+    two.wait("viewer left", |p| p.channel.is_empty());
+    a.logout();
+    b.logout()
 }

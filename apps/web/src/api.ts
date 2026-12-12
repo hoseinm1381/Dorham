@@ -93,7 +93,20 @@ async function synchronizeWebProof(expectedUser: string) {
   csrf = proof.csrf;
   webCredentialGeneration++;
 }
-export async function maintainSession() { if (native) { if (Date.now() >= accessExpires - 120000 && !await refreshSession()) throw new Error('Session expired. Sign in again.'); } else if (Date.now() - lastWebRenewal >= 12 * 3600000) { webRenewal ||= request('/auth/renew', {}).then(() => { lastWebRenewal = Date.now(); webCredentialGeneration++; }).finally(() => { webRenewal = null; }); await webRenewal; } }
+export async function maintainSession() {
+  if (native) {
+    if (Date.now() >= accessExpires - 120000 && !await refreshSession()) throw new Error('Session expired. Sign in again.');
+    return;
+  }
+  if (Date.now() - lastWebRenewal < 12 * 3600000) return;
+  // The replacement cookie becomes authoritative only after its first use.
+  // Never retire a working browser cookie if the renewal response is lost.
+  webRenewal ||= request('/auth/renew', { confirmDelivery: true }).then(() => {
+    lastWebRenewal = Date.now();
+    webCredentialGeneration++;
+  }).finally(() => { webRenewal = null; });
+  await webRenewal;
+}
 export async function request<T = any>(route: string, body?: unknown, method = body === undefined ? 'GET' : 'POST', retry = true, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
   if (native && !base) throw new Error('Enter your server address to connect.');
   if (!native && route !== '/auth/renew' && webRenewal) await webRenewal;

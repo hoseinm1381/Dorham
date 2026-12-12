@@ -8,7 +8,9 @@ const TITLE: &str = if cfg!(feature = "loopback-test") {
 };
 mod account;
 mod art;
+mod broadcast;
 mod call_ui;
+mod capture;
 #[cfg(test)]
 mod live_test;
 mod media;
@@ -18,6 +20,7 @@ mod relay;
 #[path = "../../desktop-tauri/src/route.rs"]
 mod route;
 mod sound;
+mod stream_ui;
 mod vault;
 mod visual;
 mod voice;
@@ -37,6 +40,7 @@ struct Desktop {
     access: auth::Access,
     local: account::Local,
     rt: account::Realtime,
+    screens: stream_ui::Screens,
     art: art::Art,
     origin: String,
     snapshot: Snapshot,
@@ -114,6 +118,7 @@ impl Desktop {
         })
         .detach();
         Self::timer(w, cx);
+        Self::screen_timer(w, cx);
         let (tx, event_sender, events) = worker::start();
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -131,6 +136,7 @@ impl Desktop {
             access: auth::Access::new(w, cx),
             local: Default::default(),
             rt: Default::default(),
+            screens: Default::default(),
             art: Default::default(),
             origin: String::new(),
             snapshot: Default::default(),
@@ -179,6 +185,9 @@ impl Desktop {
             cx,
         );
         self.current = id.clone();
+        if self.screens.expanded {
+            self.expand_screen(w, false)
+        }
         self.rt.stage = false;
         self.rt.typing.clear();
         let server = self
@@ -325,6 +334,8 @@ impl Desktop {
                     h.stop()
                 };
                 self.rt = Default::default();
+                self.screen_sync(w, cx);
+                self.screens = Default::default();
                 self.local.reset();
                 self.server.clear();
                 self.members.clear();
@@ -460,6 +471,14 @@ impl Render for Desktop {
                 .child(self.access_overlay(cx))
                 .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)));
         };
+        if self.rt.stage && self.screens.expanded {
+            let room = self.rooms.iter().find(|r| r.id == self.current);
+            return root
+                .relative()
+                .child(self.stage(room, width, window.viewport_size().height, cx))
+                .when(self.picker_open(), |d| d.child(self.picker(cx)))
+                .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)));
+        }
         let room = self.rooms.iter().find(|r| r.id == self.current);
         let side = self.channels(me, room, cx, width < px(860.));
         let mut feed = div()
@@ -625,11 +644,12 @@ impl Render for Desktop {
                 width >= px(1080.)
                     && self.show_members
                     && !self.server.is_empty()
-                    && !self.rt.stage,
+                    && !self.screens.expanded,
                 |d| d.child(self.roster()),
             )
             .child(self.access_overlay(cx))
             .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)))
+            .when(self.picker_open(), |d| d.child(self.picker(cx)))
             .when(!self.access.codes.is_empty(), |d| {
                 d.child(self.codes_view(cx))
             })
