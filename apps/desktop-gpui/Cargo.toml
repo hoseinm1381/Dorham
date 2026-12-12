@@ -1,0 +1,25 @@
+[package]
+name = "dorham-native"
+version = "2.5.0-alpha.1"
+edition = "2024"
+publish = false
+
+[features]
+loopback-test = []
+
+[dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["runtime_shaders"] }
+base64 = "0.22"
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-component = "=0.13.0"
+gpui-kit-assets = "=0.13.0"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "blocking", "json"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Time", "Win32_Security", "Win32_Networking_WinHttp"] }
+
+[profile.dev]
+debug = 0
+incremental = false
