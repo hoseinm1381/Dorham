@@ -20,6 +20,9 @@ pub struct Access {
     pub page: Page,
     pub codes: Vec<String>,
     pub started: Option<Instant>,
+    pub phase_started: Instant,
+    pub route_requested: Option<bool>,
+    pub fallback: Option<bool>,
     pub relay: bool,
     pub collapsed: bool,
     pub offline: bool,
@@ -39,6 +42,9 @@ impl Access {
             page: Page::Login,
             codes: vec![],
             started: Some(Instant::now()),
+            phase_started: Instant::now(),
+            route_requested: None,
+            fallback: None,
             relay: false,
             collapsed: false,
             offline: false,
@@ -89,12 +95,21 @@ impl Desktop {
                     .timer(Duration::from_millis(500))
                     .await;
                 if this
-                    .update_in(cx, |v, _, cx| {
+                    .update_in(cx, |v, w, cx| {
                         v.drive_outbox(cx);
+                        v.read_tick(w, cx);
+                        v.update_connection();
+                        v.activity_tick(w, cx);
+                        #[cfg(feature = "loopback-test")]
+                        {
+                            v.fixture_panel(w, cx);
+                            v.fixture_settings_tick(w, cx);
+                        }
                         let typing = v.rt.typing.len();
                         v.rt.typing
                             .retain(|_, t| t.elapsed() < Duration::from_secs(5));
                         if typing != v.rt.typing.len()
+                            || v.panel.kind == "connection"
                             || v.access.started.is_some()
                             || !v.rt.directory.is_empty()
                             || v.rt.call.active()
@@ -140,6 +155,7 @@ impl Desktop {
             || self.local.restoring && page != Password
         {
             self.access.started = Some(Instant::now());
+            self.access.offline = false;
             self.busy = true;
             self.route = "Connecting…";
             let _ = self.tx.send(Command::Connect);
@@ -368,7 +384,7 @@ impl Desktop {
         if start.elapsed() < Duration::from_millis(2500) {
             return d;
         }
-        let secs = start.elapsed().as_secs_f32();
+        let secs = self.access.phase_started.elapsed().as_secs_f32();
         let name = if self.access.relay {
             "Botkeep"
         } else if self.origin == api::ORIGIN {
@@ -385,6 +401,7 @@ impl Desktop {
         };
         let mut chip = div()
             .id("status-progress")
+            .text_color(rgb(0xebeefa))
             .occlude()
             .bg(rgb(0x282938))
             .rounded_xl()
@@ -413,11 +430,13 @@ impl Desktop {
                     .top(px(20.5 + 20. * t.sin()))
                     .size(px(3.))
                     .rounded_full()
-                    .bg(rgb(if i as f32 <= secs / 11. * 18. {
-                        0x959cff
-                    } else {
-                        0x4d5270
-                    })),
+                    .bg(rgb(
+                        if i as f32 <= secs / api::ROUTE_WINDOW.as_secs_f32() * 18. {
+                            0x959cff
+                        } else {
+                            0x4d5270
+                        },
+                    )),
             );
         }
         chip = chip.child(wheel).when(!self.access.collapsed, |d| {
@@ -471,36 +490,46 @@ impl Desktop {
                     .p_6()
                     .rounded_xl()
                     .max_h_full()
-                    .w(px(452.))
+                    .w(px(496.))
+                    .max_w_full()
                     .bg(rgb(0x1d1f29))
                     .child(div().id("codes").min_h_0().overflow_y_scroll().child(sheet))
+                    .when(!self.error.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(rgb(0xff939b))
+                                .child(self.error.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
-                            .gap_3()
+                            .flex_wrap()
+                            .gap_2()
                             .child(
-                                button("copy-codes", "Copy codes", false).on_click(cx.listener(
-                                    |v, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            v.access.codes.join("\n"),
-                                        ));
-                                    },
-                                )),
+                                button("save-codes", self.tr("Save as…"), false)
+                                    .on_click(cx.listener(|v, _, _, cx| v.save_codes(cx))),
                             )
-                            .child(
-                                button("ack", "I saved my codes", true).on_click(cx.listener(
-                                    |v, _, _, cx| {
-                                        v.request(
-                                            "ack",
-                                            "POST",
-                                            "/auth/recovery-acknowledge",
-                                            Some(json!({})),
-                                        );
-                                        v.access.codes.clear();
-                                        cx.notify()
-                                    },
-                                )),
-                            ),
+                            .child(button("copy-codes", self.tr("Copy codes"), false).on_click(
+                                cx.listener(|v, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        v.access.codes.join("\n"),
+                                    ));
+                                }),
+                            ))
+                            .child(button("ack", self.tr("I saved my codes"), true).on_click(
+                                cx.listener(|v, _, _, cx| {
+                                    v.request(
+                                        "ack",
+                                        "POST",
+                                        "/auth/recovery-acknowledge",
+                                        Some(json!({})),
+                                    );
+                                    v.access.codes.clear();
+                                    cx.notify()
+                                }),
+                            )),
                     ),
             )
     }

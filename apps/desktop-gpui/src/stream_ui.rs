@@ -28,7 +28,7 @@ pub struct Screens {
     surface: HashMap<String, Entity<Surface>>,
     thumbs: HashMap<String, Arc<Image>>,
     requests: HashSet<String>,
-    viewers: Value,
+    pub(crate) viewers: Value,
     enabled: HashSet<String>,
     last: Option<Instant>,
     stamp: u64,
@@ -143,6 +143,8 @@ fn normalized(area: Bounds<Pixels>, p: Point<Pixels>) -> Option<(u32, u32)> {
 }
 struct Surface {
     owner: WeakEntity<Desktop>,
+    connecting: &'static str,
+    pointer: &'static str,
     frame: Option<Frame>,
     lease: String,
     marker: Option<(Value, Instant)>,
@@ -163,7 +165,7 @@ impl Render for Surface {
             .items_center()
             .justify_center();
         let Some(frame) = &self.frame else {
-            return layer.child(label("Connecting to stream…"));
+            return layer.child(label(self.connecting));
         };
         let area = self.area.clone();
         let fill = self.fill;
@@ -233,7 +235,10 @@ impl Render for Surface {
                                     .whitespace_nowrap()
                                     .text_size(px(11.))
                                     .bg(rgb(0xab3246))
-                                    .child(event["name"].as_str().unwrap_or("Pointer").to_string()),
+                                    .text_color(rgb(0xffffff))
+                                    .child(
+                                        event["name"].as_str().unwrap_or(self.pointer).to_string(),
+                                    ),
                             ),
                     ),
             )
@@ -268,6 +273,7 @@ fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> St
         .gap_1()
         .justify_center()
         .items_center()
+        .text_color(rgb(0xffffff))
         .bg(rgb(if on { 0x5865f2 } else { 0x2d303a }))
         .hover(move |d| d.bg(rgb(if on { 0x6774ff } else { 0x3c404b })))
         .child(text.into())
@@ -453,6 +459,8 @@ impl Desktop {
                 let allow = self.screens.enabled.contains(lease);
                 let view = cx.new(|_| Surface {
                     owner: owner.clone(),
+                    connecting: self.tr("Connecting to stream…"),
+                    pointer: self.tr("Pointer"),
                     lease: lease.clone(),
                     point: false,
                     fill: false,
@@ -515,10 +523,12 @@ impl Desktop {
                 .is_some_and(|s| s.lease["id"] == id)
                 && !self.screens.preview
             {
-                self.error = format!(
-                    "{} pointed at your share. Enable Preview to see where.",
-                    data["name"].as_str().unwrap_or("A viewer")
-                )
+                self.error = self
+                    .tr("{name} pointed at your share. Enable Preview to see where.")
+                    .replace(
+                        "{name}",
+                        data["name"].as_str().unwrap_or(self.tr("A viewer")),
+                    )
             }
             for view in self.screens.surface.values() {
                 if view.read(cx).lease == id {
@@ -543,7 +553,7 @@ impl Desktop {
             });
         }
     }
-    fn close_mini(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_mini(&mut self, cx: &mut Context<Self>) {
         if let Some((_, handle)) = self.screens.mini.take() {
             let _ = handle.update(cx, |_, w, _| w.remove_window());
         }
@@ -557,6 +567,7 @@ impl Desktop {
         let Some(surface) = self.screens.surface.get(&key).cloned() else {
             return;
         };
+        let title = self.tr("Dorham · Mini Player");
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -564,7 +575,7 @@ impl Desktop {
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Dorham · Mini Player".into()),
+                title: Some(title.into()),
                 ..Default::default()
             }),
             kind: WindowKind::Floating,
@@ -572,7 +583,7 @@ impl Desktop {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |w, cx| {
-            w.set_window_title("Dorham · Mini Player");
+            w.set_window_title(title);
             cx.new(|cx| {
                 cx.observe(&surface, |_, _, cx| cx.notify()).detach();
                 Mini { surface }
@@ -589,7 +600,7 @@ impl Desktop {
                             let _ = h.update(cx, |_, w, _| w.remove_window());
                         }
                     }
-                    Err(_) => v.error = "Windows could not open the Mini Player.".into(),
+                    Err(_) => v.error = v.tr("Windows could not open the Mini Player.").into(),
                 };
                 cx.notify()
             });
@@ -660,13 +671,13 @@ impl Desktop {
             } else {
                 "monitor-up"
             },
-            if busy {
+            self.tr(if busy {
                 "Preparing screen share"
             } else if active {
                 "Change source or quality"
             } else {
                 "Share your screen"
-            },
+            }),
             false,
         )
         .bg(rgb(if active { 0x215643 } else { 0x27282f }))
@@ -681,7 +692,21 @@ impl Desktop {
             .gap_1()
             .px_2()
             .pb_2()
-            .child(self.share_button("share-button", cx).flex_1());
+            .child(self.share_button("share-button", cx).flex_1().gap_2().when(
+                self.rt.sending.is_none(),
+                |d| {
+                    d.child(
+                        label(self.tr(if self.screens.busy {
+                            "Preparing…"
+                        } else {
+                            "Share screen"
+                        }))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(0xdadef1)),
+                    )
+                },
+            ));
         if let Some(state) = &self.rt.sending {
             let enabled = self
                 .screens
@@ -689,7 +714,7 @@ impl Desktop {
                 .contains(state.lease["id"].as_str().unwrap_or_default());
             d = d
                 .child(
-                    control("own-preview", "eye", "Preview your screen", false)
+                    control("own-preview", "eye", self.tr("Preview your screen"), false)
                         .when(self.screens.preview, |d| d.bg(rgb(0x385262)))
                         .on_click(cx.listener(|v, _, w, cx| {
                             v.screens.preview = !v.screens.preview;
@@ -712,11 +737,11 @@ impl Desktop {
                     control(
                         "pointer-enable",
                         "mouse-pointer-2",
-                        if enabled {
+                        self.tr(if enabled {
                             "Disable viewer pointers"
                         } else {
                             "Allow viewer pointers"
-                        },
+                        }),
                         false,
                     )
                     .when(enabled, |d| d.bg(rgb(0x385262)))
@@ -734,14 +759,20 @@ impl Desktop {
                     state.options.selection.audio_scope != AudioScope::None,
                     |d| {
                         d.child(
-                            control("end-sound", "volume-x", "Stop sharing sound", false).on_click(
+                            control(
+                                "end-sound",
+                                "volume-x",
+                                self.tr("Stop sharing sound"),
+                                false,
+                            )
+                            .on_click(
                                 cx.listener(|v, _, _, _| v.action(Action::Share(Share::StopSound))),
                             ),
                         )
                     },
                 )
                 .child(
-                    control("stop-share", "monitor-stop", "Stop sharing", true).on_click(
+                    control("stop-share", "monitor-stop", self.tr("Stop sharing"), true).on_click(
                         cx.listener(|v, _, _, cx| {
                             v.screens.busy = true;
                             v.action(Action::Share(Share::Stop));
@@ -750,26 +781,9 @@ impl Desktop {
                     ),
                 );
         } else {
-            d = d.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .id("share-text")
-                    .cursor_pointer()
-                    .child(
-                        label(if self.screens.busy {
-                            "Preparing…"
-                        } else {
-                            "Share screen"
-                        })
-                        .truncate()
-                        .text_color(rgb(0xcfd1e1)),
-                    )
-                    .on_click(cx.listener(|v, _, w, cx| v.open_picker(w, cx))),
-            );
             if self.screens.busy {
                 d = d.child(
-                    control("cancel-share", "x", "Cancel share", true)
+                    control("cancel-share", "x", self.tr("Cancel share"), true)
                         .on_click(cx.listener(|v, _, _, _| v.action(Action::Share(Share::Stop)))),
                 )
             }
@@ -832,24 +846,22 @@ impl Desktop {
             .into_iter()
             .enumerate()
         {
-            tabs = tabs.child(
-                chip(("kind", i), title, p.tab == kind).on_click(cx.listener(
-                    move |v, _, w, cx| {
-                        if let Some(p) = &mut v.screens.pick
-                            && p.tab != kind
-                        {
-                            p.tab = kind;
-                            p.chosen = None;
-                            p.page = 0;
-                            if p.sound == AudioScope::Application {
-                                p.sound = AudioScope::None
-                            }
-                            p.reset(cx, w);
-                            cx.notify()
+            tabs = tabs.child(chip(("kind", i), self.tr(title), p.tab == kind).on_click(
+                cx.listener(move |v, _, w, cx| {
+                    if let Some(p) = &mut v.screens.pick
+                        && p.tab != kind
+                    {
+                        p.tab = kind;
+                        p.chosen = None;
+                        p.page = 0;
+                        if p.sound == AudioScope::Application {
+                            p.sound = AudioScope::None
                         }
-                    },
-                )),
-            );
+                        p.reset(cx, w);
+                        cx.notify()
+                    }
+                }),
+            ));
         }
         let pages = self
             .screens
@@ -864,21 +876,25 @@ impl Desktop {
             })
             .unwrap_or(0);
         tabs = tabs.child(div().flex_1()).child(
-            control("refresh-sources", "refresh-cw", "Refresh sources", false).on_click(
-                cx.listener(|v, _, w, cx| {
-                    if let Some(p) = &mut v.screens.pick {
-                        p.items = capture::sources::enumerate();
-                        #[cfg(feature = "loopback-test")]
-                        {
-                            p.items = Self::test_sources(std::mem::take(&mut p.items));
-                        }
-                        p.page = 0;
-                        p.chosen = None;
-                        p.reset(cx, w);
-                        cx.notify()
+            control(
+                "refresh-sources",
+                "refresh-cw",
+                self.tr("Refresh sources"),
+                false,
+            )
+            .on_click(cx.listener(|v, _, w, cx| {
+                if let Some(p) = &mut v.screens.pick {
+                    p.items = capture::sources::enumerate();
+                    #[cfg(feature = "loopback-test")]
+                    {
+                        p.items = Self::test_sources(std::mem::take(&mut p.items));
                     }
-                }),
-            ),
+                    p.page = 0;
+                    p.chosen = None;
+                    p.reset(cx, w);
+                    cx.notify()
+                }
+            })),
         );
         if pages > 1 {
             for forward in [false, true] {
@@ -897,11 +913,11 @@ impl Desktop {
                         } else {
                             "chevron-left"
                         },
-                        if forward {
+                        self.tr(if forward {
                             "Next page"
                         } else {
                             "Previous page"
-                        },
+                        }),
                         false,
                     )
                     .on_click(cx.listener(move |v, _, w, cx| {
@@ -917,9 +933,9 @@ impl Desktop {
         let mut grid = div().flex().flex_col().gap_2();
         let page = p.page_items();
         if page.is_empty() {
-            grid = grid.child(muted(
+            grid = grid.child(muted(self.tr(
                 "No capture sources here. Open an application and refresh, or choose Screens.",
-            ))
+            )))
         }
         for chunk in page.chunks(3) {
             let mut row = div().flex().gap_2();
@@ -951,7 +967,7 @@ impl Desktop {
                             22.,
                             0x888ea1,
                         ))
-                        .when(source.minimized, |d| d.child(label(" Minimized")))
+                        .when(source.minimized, |d| d.child(label(self.tr(" Minimized"))))
                 }
                 let title = source.name.clone();
                 row = row.child(
@@ -996,7 +1012,7 @@ impl Desktop {
             .flex()
             .items_center()
             .gap_2()
-            .child(label("QUALITY").w(px(90.)));
+            .child(label(self.tr("QUALITY")).w(px(90.)));
         for (i, (h, r)) in [(720, 15), (720, 30), (1080, 15), (1080, 30)]
             .into_iter()
             .enumerate()
@@ -1017,7 +1033,7 @@ impl Desktop {
             .flex()
             .gap_2()
             .items_center()
-            .child(label("SOUND").w(px(90.)));
+            .child(label(self.tr("SOUND")).w(px(90.)));
         let mode = self
             .rt
             .sending
@@ -1035,18 +1051,17 @@ impl Desktop {
                 || mode.is_none_or(|m| m == k)
                     && (k != AudioScope::Application
                         || p.tab == Kind::Window && capture::app_sound_available());
+            let unavailable_tip = self.tr(if running {
+                "Restart sharing to change sound mode"
+            } else {
+                "Select a window on Windows 11"
+            });
             sound = sound.child(
-                chip(("sound", i), title, k == p.sound)
+                chip(("sound", i), self.tr(title), k == p.sound)
                     .flex_1()
                     .when(!supported, |d| {
-                        d.opacity(0.4).tooltip(move |w, cx| {
-                            Tooltip::new(if running {
-                                "Restart sharing to change sound mode"
-                            } else {
-                                "Select a window on Windows 11"
-                            })
-                            .build(w, cx)
-                        })
+                        d.opacity(0.4)
+                            .tooltip(move |w, cx| Tooltip::new(unavailable_tip).build(w, cx))
                     })
                     .when(supported, |d| {
                         d.on_click(cx.listener(move |v, _, _, cx| {
@@ -1075,7 +1090,7 @@ impl Desktop {
                         16.,
                         0xa3adff,
                     ))
-                    .child(label("Blurred preview for this voice room").text_size(px(12.)))
+                    .child(label(self.tr("Blurred preview for this voice room")).text_size(px(12.)))
                     .on_click(cx.listener(|v, _, _, cx| {
                         if let Some(p) = &mut v.screens.pick {
                             p.still = !p.still;
@@ -1086,19 +1101,69 @@ impl Desktop {
             .child(
                 button(
                     "apply-share",
-                    if running { "Apply changes" } else { "Go live" },
+                    self.tr(if running { "Apply changes" } else { "Go live" }),
                     true,
                 )
                 .when(p.chosen.is_none(), |d| d.opacity(0.55))
                 .on_click(cx.listener(|v, _, w, cx| v.apply_picker(w, cx))),
             );
-        let body=div().id("source-panel").rounded_xl().p_5().flex().flex_col().gap_3().w(px(694.)).max_w_full().max_h_full().overflow_y_scroll()
-            .bg(rgb(0x191b22)).border_1().border_color(rgb(0x373a47)).shadow_xl()
-            .child(div().flex().items_center().gap_2().child(icon("monitor-up",19.,0x98a4ff)).child(div().font_weight(FontWeight::BOLD).text_size(px(19.)).flex_1().child(if running{"Change your screen"}else{"Share your screen"}))
-                .child(control("close-picker","x","Cancel",false).on_click(cx.listener(|v,_,w,cx|{v.close_picker(w,cx);cx.notify()}))))
-            .child(tabs).child(grid).child(quality).child(sound)
-            .when(p.sound==AudioScope::System,|d|d.child(label(if capture::app_sound_available(){"Everyone watching will hear other apps, including notifications."}else{"All device output will be shared, including Dorham. Use headphones to prevent echo."}).text_color(rgb(0xffc073))))
-            .when(!p.error.is_empty(),|d|d.child(muted(p.error.clone()).text_color(rgb(0xff9999))))
+        let title = self.tr(if running {
+            "Change your screen"
+        } else {
+            "Share your screen"
+        });
+        let body = div()
+            .id("source-panel")
+            .rounded_xl()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(px(694.))
+            .max_w_full()
+            .max_h_full()
+            .overflow_y_scroll()
+            .bg(rgb(0x191b22))
+            .text_color(rgb(0xf1f2fa))
+            .border_1()
+            .border_color(rgb(0x373a47))
+            .shadow_xl()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon("monitor-up",19.,0x98a4ff))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(19.))
+                            .flex_1()
+                            .child(title),
+                    )
+                    .child(
+                        control("close-picker","x",self.tr("Cancel"),false)
+                            .on_click(cx.listener(|v,_,w,cx| {
+                                v.close_picker(w,cx);
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .child(tabs)
+            .child(grid)
+            .child(quality)
+            .child(sound)
+            .when(p.sound == AudioScope::System, |d| {
+                let warning = if capture::app_sound_available() {
+                    "Everyone watching will hear other apps, including notifications."
+                } else {
+                    "All device output will be shared, including Dorham. Use headphones to prevent echo."
+                };
+                d.child(label(self.tr(warning)).text_color(rgb(0xffc073)))
+            })
+            .when(!p.error.is_empty(), |d| {
+                d.child(muted(self.tr_diagnostic(&p.error)).text_color(rgb(0xff9999)))
+            })
             .child(footer);
         div()
             .id("share-dialog")
@@ -1136,7 +1201,7 @@ impl Desktop {
         }
         let count = audience.len();
         let who = if count == 0 {
-            "No viewers yet".to_owned()
+            self.tr("No viewers yet").to_owned()
         } else {
             names.join(", ")
         };
@@ -1148,13 +1213,13 @@ impl Desktop {
             .gap_1()
             .items_center()
             .child(
-                label("LIVE")
+                label(self.tr("LIVE"))
                     .text_color(rgb(0xffffff))
                     .text_size(px(10.))
                     .px_2()
                     .py_1()
                     .rounded_full()
-                    .bg(rgb(0xf23f49)),
+                    .bg(rgb(0xc32e3f)),
             )
             .when(count > 0, |d| {
                 d.child(
@@ -1181,6 +1246,7 @@ impl Desktop {
         let mut tile = div()
             .id(SharedString::from(format!("stream-{id}")))
             .relative()
+            .text_color(rgb(0xf1f2fa))
             .min_w_0()
             .min_h_0()
             .flex_1()
@@ -1220,7 +1286,7 @@ impl Desktop {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(px(13.))
-                                .child(if own { "Preview" } else { "Watch stream" }),
+                                .child(self.tr(if own { "Preview" } else { "Watch stream" })),
                         )
                     }),
             );
@@ -1292,16 +1358,21 @@ impl Desktop {
                 .when(allowed, |d| {
                     let view = surface.clone();
                     d.child(
-                        control("point", "mouse-pointer-2", "Point on the stream", false)
-                            .when(point, |d| d.bg(rgb(0x4955bd)))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                view.update(cx, |v, cx| {
-                                    v.point = !v.point;
-                                    cx.notify()
-                                });
+                        control(
+                            "point",
+                            "mouse-pointer-2",
+                            self.tr("Point on the stream"),
+                            false,
+                        )
+                        .when(point, |d| d.bg(rgb(0x4955bd)))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            view.update(cx, |v, cx| {
+                                v.point = !v.point;
                                 cx.notify()
-                            })),
+                            });
+                            cx.notify()
+                        })),
                     )
                 })
                 .child(
@@ -1312,7 +1383,7 @@ impl Desktop {
                         } else {
                             "expand"
                         },
-                        "Toggle fit or fill",
+                        self.tr("Toggle fit or fill"),
                         false,
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -1325,18 +1396,22 @@ impl Desktop {
                     })),
                 )
                 .child(
-                    control("stream-mini", "picture-in-picture-2", "Mini Player", false).on_click(
-                        cx.listener(move |v, _, _, cx| {
-                            cx.stop_propagation();
-                            v.toggle_mini(who.clone(), cx);
-                            cx.notify()
-                        }),
-                    ),
+                    control(
+                        "stream-mini",
+                        "picture-in-picture-2",
+                        self.tr("Mini Player"),
+                        false,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        cx.stop_propagation();
+                        v.toggle_mini(who.clone(), cx);
+                        cx.notify()
+                    })),
                 )
                 .when(!own && share["includeAudio"] == true, |d| {
                     d.child(
-                        control("stream-volume", "volume-2", "Stream volume", false).on_click(
-                            cx.listener(move |v, _, _, cx| {
+                        control("stream-volume", "volume-2", self.tr("Stream volume"), false)
+                            .on_click(cx.listener(move |v, _, _, cx| {
                                 cx.stop_propagation();
                                 v.screens.menu = if v.screens.menu.as_ref() == Some(&opt) {
                                     None
@@ -1344,15 +1419,14 @@ impl Desktop {
                                     Some(opt.clone())
                                 };
                                 cx.notify()
-                            }),
-                        ),
+                            })),
                     )
                 })
                 .child(
                     control(
                         "stop-watching",
                         "x",
-                        if own { "Hide preview" } else { "Stop watching" },
+                        self.tr(if own { "Hide preview" } else { "Stop watching" }),
                         false,
                     )
                     .on_click(cx.listener(move |v, _, w, cx| {
@@ -1452,16 +1526,19 @@ impl Desktop {
         };
         let lease = s.lease["id"].as_str().unwrap_or_default();
         let people = self.screens.viewers[lease].as_array().map_or(0, Vec::len);
-        let what = if s.options.selection.audio_scope == AudioScope::None {
+        let what = self.tr(if s.options.selection.audio_scope == AudioScope::None {
             "Video"
         } else if s.options.selection.audio_scope == AudioScope::Application {
             "Application sound"
         } else {
             "System sound"
-        };
+        });
         let title = format!(
-            "{} · {}p · {} fps · {what}",
-            s.options.selection.source.name, s.options.quality.height, s.options.quality.fps
+            "{} · {}p · {} {} · {what}",
+            s.options.selection.source.name,
+            s.options.quality.height,
+            s.options.quality.fps,
+            self.tr("fps")
         );
         div()
             .flex()
@@ -1470,8 +1547,8 @@ impl Desktop {
             .px_2()
             .pb_1()
             .child(
-                label("LIVE")
-                    .bg(rgb(0xd7364a))
+                label(self.tr("LIVE"))
+                    .bg(rgb(0xc32e3f))
                     .text_color(rgb(0xffffff))
                     .text_size(px(9.))
                     .rounded_sm()

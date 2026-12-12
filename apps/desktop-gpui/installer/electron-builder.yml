@@ -1,0 +1,26 @@
+# Preserve the production package metadata and NSIS registration. The staged
+# runtime contains only the native GPUI executable and two capture helpers.
+appId: com.dorham.chat
+productName: Dorham
+executableName: Dorham
+directories:
+  app: apps/windows-rust/installer
+  buildResources: apps/desktop-gpui/installer
+npmRebuild: false
+asar: false
+toolsets:
+  nsis: 1.2.1
+artifactName: Dorham-${version}-Windows-${arch}.${ext}
+win:
+  target: nsis
+  icon: apps/desktop/icon.ico
+nsis:
+  guid: 26094eeb-aead-5f8d-b988-ece04b473a4b
+  include: preflight.nsh
+  oneClick: true
+  perMachine: false
+  packElevateHelper: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false

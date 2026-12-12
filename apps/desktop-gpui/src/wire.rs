@@ -201,6 +201,10 @@ async fn pump(
             call=calls.recv(), if ready=>{
                 let Some(call)=call else{return Ok(())};
                 if call.reply.is_closed() || call.expires<Instant::now(){continue}
+                #[cfg(test)]
+                if call.name=="fixture:drop-local-transport"{
+                    let _=call.reply.send(Ok(Value::Null));break
+                }
                 next=next.wrapping_add(1);
                 let text=format!("42{next}{}",json!([call.name,call.body]));
                 timeout(Duration::from_secs(5),ws.send(Message::text(text))).await??;
@@ -305,4 +309,72 @@ mod tests {
             assert!(matches!(parse(bad), Packet::Ignore));
         }
     }
+}
+
+/// Optional public connectivity check. Only read the same readiness and
+/// pre-authentication hello that the app receives. Never supply a token,
+/// subscribe to a room, or read the Windows profile.
+#[cfg(test)]
+#[test]
+#[ignore = "opt in with DORHAM_PUBLIC_READINESS=yes and run only this test"]
+fn windows_public_readiness() {
+    if std::env::var("DORHAM_PUBLIC_READINESS").as_deref() != Ok("yes") {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut failures = Vec::new();
+    for relay in [false, true] {
+        let start = Instant::now();
+        let route_name = if relay { "Botkeep" } else { "TehranGaming" };
+        let ready = || -> Result<()> {
+            let client =
+                crate::api::Api::connect(crate::api::ORIGIN, relay).map_err(|e| anyhow!("{e}"))?;
+            ensure!(
+                client.session.access.is_empty()
+                    && client.session.refresh.is_empty()
+                    && client.store.is_none()
+            );
+            ensure!(crate::route::backup() == relay);
+            let config = client
+                .raw("/config", None)
+                .map_err(|(status, _)| anyhow!("config returned {status}"))?;
+            ensure!(
+                config["publicUrl"]
+                    .as_str()
+                    .is_some_and(|s| s.trim_end_matches('/') == crate::api::ORIGIN),
+                "Unexpected server"
+            );
+            ensure!(
+                runtime.block_on(async {
+                    timeout(Duration::from_secs(12), async {
+                        let url =
+                            Url::parse("wss://dorhamapp.ir/socket.io/?EIO=4&transport=websocket")?;
+                        let mut ws = connect(&url, vec![], relay).await?;
+                        let first = ws
+                            .next()
+                            .await
+                            .ok_or_else(|| anyhow!("No initial frame"))??;
+                        let valid = first.to_text()?.starts_with("0{");
+                        ws.close(None).await?;
+                        Ok::<bool, anyhow::Error>(valid)
+                    })
+                    .await?
+                })?,
+                "Bad opening frame"
+            );
+            Ok(())
+        };
+        match ready() {
+            Ok(()) => println!(
+                "{route_name} readiness, public configuration and initial WebSocket frame verified in {} ms",
+                start.elapsed().as_millis()
+            ),
+            Err(e) => failures.push(format!("{route_name}: {e}")),
+        }
+        crate::route::select(false)
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }

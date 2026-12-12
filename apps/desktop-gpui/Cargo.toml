@@ -36,7 +36,10 @@ gpui-kit-assets = "=0.13.0"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "blocking", "json"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Time", "Win32_Security", "Win32_Networking_WinHttp"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Time", "Win32_Security", "Win32_Networking_WinHttp", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_RemoteDesktop", "Win32_System_Registry", "Win32_System_LibraryLoader", "Win32_UI_HiDpi"] }
+
+[build-dependencies]
+embed-resource = "=3.0.12"
 
 [profile.dev]
 debug = 0

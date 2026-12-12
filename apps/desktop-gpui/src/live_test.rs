@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const ORIGIN: &str = "http://127.0.0.1:38473";
-fn post(mut body: Value) -> Value {
+pub(crate) fn post(mut body: Value) -> Value {
     body["requestId"] = json!(Uuid::new_v4().to_string());
     body
 }
-fn new_account() -> Api {
+pub(crate) fn new_account() -> Api {
     let mut a = Api::connect(ORIGIN, false).unwrap();
     let user = format!("qa{}", &Uuid::new_v4().simple().to_string()[..10]);
     let data=a.request("/auth/register",Some(&post(json!({"username":user,"password":Uuid::new_v4().to_string(),"displayName":"Call tester"})))).unwrap();
@@ -32,6 +32,8 @@ struct Peer {
     muted: bool,
     deaf: bool,
     channel: String,
+    epoch: String,
+    downs: u32,
     dm: Value,
     moderated: bool,
     online: bool,
@@ -62,6 +64,8 @@ impl Peer {
             moderated: false,
             online: false,
             channel: String::new(),
+            epoch: String::new(),
+            downs: 0,
             dm: Value::Null,
             lease: Value::Null,
             shares: Value::Null,
@@ -72,12 +76,18 @@ impl Peer {
     fn read(&mut self) {
         while let Ok(Event::Realtime(_, s)) = self.events.try_recv() {
             match s {
-                Signal::Online(b) => self.online = b,
+                Signal::Online(b) => {
+                    if !b && self.online {
+                        self.downs += 1
+                    }
+                    self.online = b
+                }
                 Signal::Call(call) => {
                     self.connected = call.connected;
                     self.muted = call.muted();
                     self.deaf = call.deaf();
                     self.moderated = call.restricted;
+                    self.epoch = call.epoch;
                     self.channel = call.channel;
                     self.dm = call.dm;
                     self.shares = call.room["shares"].clone();
@@ -121,10 +131,15 @@ impl Peer {
             confirmed,
         });
     }
+    #[track_caller]
     fn receives(&mut self) {
         self.read();
         let before = self.audio;
-        self.wait("receive remote voice", |p| p.audio >= before + 15);
+        let step = format!(
+            "receive remote voice at {} after {before} packets",
+            std::panic::Location::caller()
+        );
+        self.wait(&step, |p| p.audio >= before + 15);
     }
     fn silent(&mut self) {
         std::thread::sleep(Duration::from_millis(650));
@@ -538,4 +553,380 @@ fn loopback_attachment_pause_cancel_and_verify() {
     fs::remove_dir(root).unwrap();
     drop(auth);
     a.logout();
+}
+
+// Exercise the same endpoints used by the member, permission and invitations
+// panels against two real accounts scoped to this loopback database.
+#[test]
+#[ignore = "uses the private Go fixture"]
+fn loopback_community_moderation_and_navigation() {
+    let mut a = new_account();
+    let mut b = new_account();
+    let uid = b.session.account.clone();
+    let created = a
+        .request("/servers", Some(&post(json!({"name":"Permissions QA"}))))
+        .unwrap();
+    let sid = created["id"].as_str().unwrap();
+    let cat = a
+        .request(
+            &format!("/servers/{sid}/categories"),
+            Some(&post(json!({"name":"Private group"}))),
+        )
+        .unwrap();
+    let room = a
+        .request(
+            &format!("/servers/{sid}/channels"),
+            Some(&post(
+                json!({"kind":"text","name":"projects","categoryId":cat["id"]}),
+            )),
+        )
+        .unwrap();
+    let (ch, cv) = (
+        room["id"].as_str().unwrap(),
+        room["conversationId"].as_str().unwrap(),
+    );
+    assert!(b.history(cv, None).is_err());
+    let channel = format!("/channels/{ch}");
+    let listing = format!("test-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    a.request_method("PATCH", &channel, Some(&post(json!({"publicId":listing}))))
+        .unwrap();
+    let found = b
+        .request(&format!("/discovery/channels?q={listing}"), None)
+        .unwrap();
+    assert_eq!(found[0]["publicId"], listing);
+    assert_eq!(found[0]["joined"], false);
+    let invites = format!("/servers/{sid}/invites");
+    let invite = a
+        .request(
+            &invites,
+            Some(&post(json!({"channelId":ch,"hours":1,"uses":5}))),
+        )
+        .unwrap();
+    let code = invite["code"].as_str().unwrap();
+    let preview = format!("/invites/{code}/preview");
+    assert_eq!(
+        b.request(&preview, None).unwrap()["channelName"],
+        "projects"
+    );
+    assert_eq!(
+        b.request("/invites/join", Some(&post(json!({"code":code}))))
+            .unwrap()["channelId"],
+        ch
+    );
+    assert_eq!(b.request(&preview, None).unwrap()["joined"], true);
+    assert_eq!(
+        b.request(
+            "/discovery/channels/join",
+            Some(&post(json!({"publicId":listing})))
+        )
+        .unwrap()["channelId"],
+        ch
+    );
+    a.request_method(
+        "DELETE",
+        &format!("{invites}/{code}"),
+        Some(&post(json!({}))),
+    )
+    .unwrap();
+    assert!(b.request(&preview, None).is_err());
+    let mut send = Pending::new(&uid, cv, "two words");
+    let m = b.send(&send).unwrap();
+    assert_eq!(b.send(&send).unwrap().id, m.id);
+    let mut reply = Pending::new(&a.session.account, cv, "reply");
+    reply.reply = Some(m.id.clone());
+    assert_eq!(a.send(&reply).unwrap().reply_to.as_ref(), Some(&m.id));
+    send = Pending::new(&uid, cv, "after editing");
+    send.edit = Some(m.id.clone());
+    assert!(b.send(&send).unwrap().edited_at.is_some());
+    let id = m.id.clone();
+    let pin = format!("/conversations/{cv}/pins/{id}");
+    assert!(
+        b.request_method("PATCH", &pin, Some(&post(json!({"pinned":true}))))
+            .is_err()
+    );
+    a.request_method("PATCH", &pin, Some(&post(json!({"pinned":true}))))
+        .unwrap();
+    assert_eq!(
+        b.request(&format!("/conversations/{cv}/pins"), None)
+            .unwrap()["messages"][0]["id"],
+        id
+    );
+    let reacts = format!("/messages/{id}");
+    for remove in [false, true] {
+        let changed = a
+            .request_method(
+                "PATCH",
+                &reacts,
+                Some(&post(
+                    json!({"emoji":":emoji-wink:","removeReaction":remove}),
+                )),
+            )
+            .unwrap();
+        assert_eq!(
+            changed["payload"]["reactions"].as_array().unwrap().len(),
+            usize::from(!remove)
+        )
+    }
+    assert_eq!(
+        a.request(&format!("/messages/search?server={sid}&q=editing"), None)
+            .unwrap()["messages"][0]["id"],
+        id
+    );
+    assert_eq!(
+        b.request(&format!("/conversations/{cv}/messages?around={id}"), None)
+            .unwrap()["messages"][0]["id"],
+        id
+    );
+    a.request_method("PATCH", &pin, Some(&post(json!({"pinned":false}))))
+        .unwrap();
+    let perms = a
+        .request(&format!("{channel}/overrides?role=member"), None)
+        .unwrap();
+    let change =
+        json!({"role":"member","permissions":{"write":false},"expectedRevision":perms["revision"]});
+    a.request_method("PATCH", &channel, Some(&post(change.clone())))
+        .unwrap();
+    assert!(
+        a.request_method("PATCH", &channel, Some(&post(change)))
+            .is_err()
+    );
+    assert!(b.send(&Pending::new(&uid, cv, "blocked")).is_err());
+    assert!(
+        !b.snapshot()
+            .unwrap()
+            .rooms()
+            .iter()
+            .find(|r| r.id == cv)
+            .unwrap()
+            .writable
+    );
+    let customs = format!("/servers/{sid}/roles");
+    let role = a
+        .request(
+            &customs,
+            Some(&post(
+                json!({"name":"Reviewers","permissions":{"view":true},"color":"#af5100"}),
+            )),
+        )
+        .unwrap();
+    a.request(
+        &customs,
+        Some(&post(
+            json!({"roleId":role["id"],"assigned":true,"userId":uid}),
+        )),
+    )
+    .unwrap();
+    let tags = format!("/servers/{sid}/tags");
+    let tag = a
+        .request(
+            &tags,
+            Some(&post(json!({"name":"Guests","color":"#3257be"}))),
+        )
+        .unwrap();
+    a.request(
+        &tags,
+        Some(&post(
+            json!({"tagId":tag["id"],"assigned":true,"userId":uid}),
+        )),
+    )
+    .unwrap();
+    let ss = a.snapshot().unwrap();
+    let voice = ss.channels.iter().find(|v| v.kind == "voice").unwrap();
+    a.request_method(
+        "PATCH",
+        &format!("/voice/{}/policy", voice.id),
+        Some(&post(
+            json!({"locked":false,"userLimit":4,"tagMode":"ALL","requiredTags":[tag["id"]]}),
+        )),
+    )
+    .unwrap();
+    let member = format!("/servers/{sid}/members/{uid}");
+    assert_eq!(
+        a.request(&format!("{member}/moderation"), None).unwrap()["actions"]["timeout"],
+        true
+    );
+    for action in ["timeout", "untimeout"] {
+        a.request(
+            &format!("{member}/moderate"),
+            Some(&post(json!({"action":action,"seconds":60,"reason":"QA"}))),
+        )
+        .unwrap();
+    }
+    let dm = a
+        .request("/dms", Some(&post(json!({"userId":uid}))))
+        .unwrap();
+    let direct = dm["id"].as_str().unwrap();
+    a.send(&Pending::new(&a.session.account, direct, "private"))
+        .unwrap();
+    b.request(
+        &format!("/users/{}/block", a.session.account),
+        Some(&post(json!({"blocked":true}))),
+    )
+    .unwrap();
+    assert!(
+        a.send(&Pending::new(&a.session.account, direct, "blocked"))
+            .is_err()
+    );
+    b.request(
+        &format!("/users/{}/block", a.session.account),
+        Some(&post(json!({"blocked":false}))),
+    )
+    .unwrap();
+    a.request(&format!("/dms/{direct}/close"), Some(&post(json!({}))))
+        .unwrap();
+    a.request_method("PATCH", &reacts, Some(&post(json!({"delete":true}))))
+        .unwrap();
+    assert!(b.history(cv, None).unwrap().messages[0].deleted);
+    a.request(
+        &format!("{member}/moderate"),
+        Some(&post(json!({"action":"ban","reason":"QA"}))),
+    )
+    .unwrap();
+    assert!(b.history(cv, None).is_err());
+    assert_eq!(
+        a.request(&format!("/servers/{sid}/bans"), None).unwrap()["bans"][0]["userId"],
+        uid
+    );
+    a.request(
+        &format!("{member}/moderate"),
+        Some(&post(json!({"action":"unban","reason":"QA"}))),
+    )
+    .unwrap();
+    assert!(
+        a.request(&format!("/servers/{sid}/moderation-log"), None)
+            .unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 4
+    );
+    a.logout();
+    b.logout()
+}
+
+#[test]
+#[ignore = "uses the isolated Go and LiveKit fixtures"]
+fn loopback_resume_transfer_moderation_and_ptt() {
+    if std::env::var("DORHAM_MEDIA_TEST").as_deref() != Ok("1") {
+        return;
+    }
+    let mut a = new_account();
+    let mut b = new_account();
+    let id = a
+        .request("/servers", Some(&post(json!({"name":"Private handoff"}))))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let inv = a
+        .request(
+            &format!("/servers/{id}/invites"),
+            Some(&post(json!({"uses":1,"hours":1}))),
+        )
+        .unwrap();
+    b.request("/invites/join", Some(&post(json!({"code":inv["code"]}))))
+        .unwrap();
+    let ch = a
+        .snapshot()
+        .unwrap()
+        .rooms()
+        .into_iter()
+        .find(|r| r.voice)
+        .unwrap()
+        .channel;
+    let mut host = Peer::connect(&a, 440);
+    let mut first = Peer::connect(&b, 660);
+    host.wait("host online", |p| p.online);
+    first.wait("first device online", |p| p.online);
+    host.live.send(Action::Join(ch.clone(), None));
+    first.live.send(Action::Join(ch.clone(), None));
+    host.wait("host in SFU", |p| p.connected);
+    first.wait("first device in SFU", |p| p.connected);
+    host.controls(false, false, false);
+    first.controls(false, false, false);
+    host.receives();
+    first.receives();
+    let initial = first.epoch.clone();
+    first
+        .live
+        .rpc("transport", "fixture:drop-local-transport", json!({}));
+    first.wait("offline transition", |p| p.downs > 0);
+    first.wait("resume signaling", |p| p.online && p.connected);
+    first.receives();
+    host.receives();
+    assert_eq!(
+        first.epoch, initial,
+        "recovery must preserve the voice lease"
+    );
+    host.live.send(Action::GetAudioStats("qa".into()));
+    host.wait("measure inbound voice", |p| {
+        p.received.get("loss/qa").is_some()
+    });
+    assert!(
+        host.received["loss/qa"]
+            .as_f64()
+            .is_some_and(|p| (0.0..=100.0).contains(&p)),
+        "no audio packet stats"
+    );
+    let mut next = Peer::connect(&b, 880);
+    next.wait("second device online", |p| p.online);
+    next.wait("transfer offered", |p| {
+        p.received["transfer"]["target"]["epoch"] == initial
+    });
+    let target = next.received["transfer"]["target"].clone();
+    assert_eq!(target["muted"], false);
+    next.live.send(Action::ManualMic(true));
+    next.live
+        .send(Action::Join(ch.clone(), Some(target.clone())));
+    next.wait("handoff joined", |p| p.connected);
+    first.wait("old client removed", |p| {
+        p.channel.is_empty() && !p.connected
+    });
+    assert_ne!(next.epoch, initial);
+    assert!(
+        next.muted,
+        "push-to-talk mode must override the active mic at handoff"
+    );
+    next.receives();
+    host.silent();
+    first.last.clear();
+    first.live.send(Action::Join(ch.clone(), Some(target)));
+    first.wait("stale transfer rejected", |p| {
+        p.last.contains("call changed")
+    });
+    assert!(!first.connected);
+    next.controls(false, false, false);
+    host.receives();
+    next.live.send(Action::SafetyMute);
+    next.wait("push-to-talk released", |p| p.muted);
+    host.silent();
+    next.controls(false, false, false);
+    host.receives();
+    let mut moderate = |action: &str| {
+        a.request(
+            &format!("/voice/{ch}/moderate"),
+            Some(&post(json!({"userId":b.session.account,"action":action}))),
+        )
+        .unwrap();
+    };
+    moderate("mute");
+    next.wait("moderation mute", |p| p.muted && p.moderated);
+    host.silent();
+    next.controls(false, false, false);
+    next.wait("blocked unmute", |p| p.last.contains("moderator"));
+    host.silent();
+    moderate("unmute");
+    next.wait("moderation lifted", |p| !p.moderated);
+    assert!(next.muted);
+    next.controls(false, false, false);
+    host.receives();
+    moderate("kick");
+    next.wait("server disconnect", |p| {
+        !p.connected && p.channel.is_empty()
+    });
+    host.silent();
+    host.live.send(Action::Leave);
+    host.wait("final leave", |p| p.channel.is_empty());
+    a.logout();
+    b.logout();
 }

@@ -13,6 +13,15 @@ pub(super) fn control(
     tip: &'static str,
     active: bool,
 ) -> Stateful<Div> {
+    surface_control(id, symbol, tip, active, false)
+}
+pub(super) fn surface_control(
+    id: &'static str,
+    symbol: &'static str,
+    tip: &'static str,
+    active: bool,
+    light: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(30.))
@@ -22,9 +31,19 @@ pub(super) fn control(
         .justify_center()
         .rounded_md()
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(0x3e404a)))
+        .hover(move |d| d.bg(rgb(if light && !active { 0xd7dbe3 } else { 0x3e404a })))
         .when(active, |d| d.bg(rgb(0x462429)))
-        .child(icon(symbol, 16., if active { 0xff747c } else { 0xb3b6c4 }))
+        .child(icon(
+            symbol,
+            16.,
+            if active {
+                0xff747c
+            } else if light {
+                0x505664
+            } else {
+                0xb3b6c4
+            },
+        ))
         .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
 }
 fn clock(start: i64) -> String {
@@ -82,7 +101,9 @@ impl Desktop {
     pub fn enter_voice(&mut self, room: &Room, w: &mut Window, cx: &mut Context<Self>) {
         if self.rt.call.channel != room.channel {
             if !self.rt.socket {
-                self.error = "Reconnecting to voice. Please try again in a moment.".into();
+                self.error = self
+                    .tr("Reconnecting to voice. Please try again in a moment.")
+                    .into();
                 cx.notify();
                 return;
             }
@@ -108,12 +129,16 @@ impl Desktop {
         cx.notify()
     }
     pub fn listen(&mut self, muted: bool, deaf: bool, confirmed: bool) {
+        if self.windows_blocks_unmute(muted) {
+            self.error = self.tr("Hold your push-to-talk shortcut to speak.").into();
+            return;
+        }
         if self.rt.call.restricted && !muted {
-            self.error = "Your microphone is muted by a moderator.".into();
+            self.error = self.tr("Your microphone is muted by a moderator.").into();
             return;
         }
         if self.rt.call.silenced && !deaf {
-            self.error = "You were deafened by a moderator.".into();
+            self.error = self.tr("You were deafened by a moderator.").into();
             return;
         }
         if !muted && deaf && !confirmed {
@@ -141,7 +166,7 @@ impl Desktop {
         control(
             id,
             if c.muted() { "mic-off" } else { "mic" },
-            if c.muted() { "Unmute" } else { "Mute" },
+            self.tr(if c.muted() { "Unmute" } else { "Mute" }),
             c.muted(),
         )
         .on_click(cx.listener(|v, _, _, cx| {
@@ -158,7 +183,7 @@ impl Desktop {
             } else {
                 "headphones"
             },
-            if c.deaf() { "Undeafen" } else { "Deafen" },
+            self.tr(if c.deaf() { "Undeafen" } else { "Deafen" }),
             c.deaf(),
         )
         .on_click(cx.listener(|v, _, _, cx| {
@@ -175,7 +200,8 @@ impl Desktop {
             .flex_col()
             .mx_2()
             .rounded_lg()
-            .bg(rgb(0x15161a));
+            .bg(rgb(0x15161a))
+            .text_color(rgb(0xf1f2fa));
         if c.active() || c.connecting {
             let room = self
                 .rooms
@@ -183,7 +209,12 @@ impl Desktop {
                 .find(|r| r.voice && r.channel == c.channel);
             let name = room
                 .map(|r| format!("{} / {}", r.title.trim_start_matches(['◖', ' ']), r.group))
-                .unwrap_or_else(|| c.dm["peerName"].as_str().unwrap_or("Joining…").to_owned());
+                .unwrap_or_else(|| {
+                    c.dm["peerName"]
+                        .as_str()
+                        .unwrap_or(self.tr("Joining…"))
+                        .to_owned()
+                });
             let connected = c.connected && self.rt.socket;
             let col = if connected { 0x4fde9f } else { 0xf6c978 };
             d = d.child(
@@ -205,13 +236,13 @@ impl Desktop {
                                     .gap_1()
                                     .child(icon("radio", 15., col))
                                     .child(
-                                        label(if connected {
+                                        label(self.tr(if connected {
                                             "Voice connected"
                                         } else if c.connected {
                                             "Reconnecting…"
                                         } else {
                                             "Connecting…"
-                                        })
+                                        }))
                                         .text_color(rgb(col))
                                         .text_size(px(13.)),
                                     ),
@@ -231,12 +262,12 @@ impl Desktop {
                             })),
                     )
                     .child(
-                        control("end-call", "phone-off", "Disconnect", true).on_click(cx.listener(
-                            |v, _, _, cx| {
+                        control("end-call", "phone-off", self.tr("Disconnect"), true).on_click(
+                            cx.listener(|v, _, _, cx| {
                                 v.leave_voice();
                                 cx.notify()
-                            },
-                        )),
+                            }),
+                        ),
                     ),
             );
             if c.connected && !c.channel.is_empty() {
@@ -250,11 +281,11 @@ impl Desktop {
             d = d.child(
                 div()
                     .p_2()
-                    .child(label(if incoming {
+                    .child(label(self.tr(if incoming {
                         "INCOMING CALL"
                     } else {
                         "CALLING…"
-                    }))
+                    })))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -268,21 +299,21 @@ impl Desktop {
                             .mt_2()
                             .when(incoming, |d| {
                                 d.child(
-                                    button("answer", "Answer", true).bg(rgb(0x197e59)).on_click(
-                                        cx.listener(|v, _, _, _| {
+                                    button("answer", self.tr("Answer"), true)
+                                        .bg(rgb(0x197e59))
+                                        .on_click(cx.listener(|v, _, _, _| {
                                             v.rpc(
                                                 "direct",
                                                 "dm:call",
                                                 json!({"action":"accept","id":v.rt.call.dm["id"]}),
                                             )
-                                        }),
-                                    ),
+                                        })),
                                 )
                             })
                             .child(
                                 button(
                                     "decline",
-                                    if incoming { "Decline" } else { "Cancel" },
+                                    self.tr(if incoming { "Decline" } else { "Cancel" }),
                                     false,
                                 )
                                 .on_click(cx.listener(
@@ -296,10 +327,12 @@ impl Desktop {
             );
         } else if self.rt.transfer.is_object() {
             d = d.child(
-                button("transfer", "Move call here", true).on_click(cx.listener(|v, _, _, cx| {
-                    v.rt.prompt = Some(Prompt::Transfer(v.rt.transfer.clone()));
-                    cx.notify()
-                })),
+                button("transfer", self.tr("Move call here"), true).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.rt.prompt = Some(Prompt::Transfer(v.rt.transfer.clone()));
+                        cx.notify()
+                    },
+                )),
             );
         }
         if !c.mic_error.is_empty() {
@@ -309,28 +342,38 @@ impl Desktop {
                     .p_2()
                     .items_center()
                     .child(
-                        label(c.mic_error.clone())
+                        label(self.tr_diagnostic(&c.mic_error))
                             .flex_1()
                             .text_color(rgb(0xff9a99)),
                     )
                     .child(
-                        control("mic-help", "circle-question-mark", "Microphone help", true)
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.rt.prompt = Some(Prompt::Help);
-                                cx.notify()
-                            })),
+                        control(
+                            "mic-help",
+                            "circle-question-mark",
+                            self.tr("Microphone help"),
+                            true,
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.rt.prompt = Some(Prompt::Help);
+                            cx.notify()
+                        })),
                     ),
             );
         }
         d
     }
     pub fn channel_guests(&self, r: &Room, cx: &Context<Self>) -> Div {
+        let palette = self.palette();
         let mut d = div().flex().flex_col().pl_5().pr_1();
         let Some(room) = self.directory(&r.channel) else {
             return d;
         };
         let users = self.voice_members(room);
         for (person, m) in users {
+            if person.id == "dorham-music" {
+                d = d.child(self.music_guest(r, &m, cx));
+                continue;
+            }
             let muted = m["muted"] == true || m["serverMuted"] == true;
             let deaf = m["deafened"] == true || m["serverDeafened"] == true;
             let live = room["sharingUserIds"]
@@ -340,6 +383,7 @@ impl Desktop {
                     .as_array()
                     .is_some_and(|ids| ids.iter().any(|a| a["userId"] == person.id));
             let speaking = self.rt.call.speakers.contains(&person.id);
+            let profile = person.clone();
             let guest = person.id.clone();
             let ch = r.clone();
             d = d.child(
@@ -355,7 +399,13 @@ impl Desktop {
                     .rounded_md()
                     .px_1()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(0x323340)))
+                    .hover(move |d| {
+                        d.bg(rgb(if palette.light {
+                            palette.active
+                        } else {
+                            0x323340
+                        }))
+                    })
                     .child(
                         self.portrait(&person, 22., false)
                             .when(speaking, |d| d.border_2().border_color(rgb(0x34cd80))),
@@ -366,15 +416,21 @@ impl Desktop {
                             .flex_1()
                             .truncate()
                             .text_size(px(13.))
-                            .text_color(rgb(if speaking { 0xecfff6 } else { 0xb2b4c6 }))
+                            .text_color(rgb(if palette.light {
+                                if speaking { 0x126544 } else { palette.muted }
+                            } else if speaking {
+                                0xecfff6
+                            } else {
+                                0xb2b4c6
+                            }))
                             .child(person.display_name),
                     )
                     .when(live, |d| {
                         d.child(
-                            label("LIVE")
+                            label(self.tr("LIVE"))
                                 .px_1()
                                 .rounded_sm()
-                                .bg(rgb(0xdc3544))
+                                .bg(rgb(0xc22e40))
                                 .text_color(rgb(0xffffff))
                                 .text_size(px(9.)),
                         )
@@ -383,9 +439,17 @@ impl Desktop {
                         d.child(icon(
                             if deaf { "headphone-off" } else { "mic-off" },
                             14.,
-                            0x969aad,
+                            if palette.light {
+                                palette.muted
+                            } else {
+                                0x969aad
+                            },
                         ))
                     })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, _, w, cx| v.profile(&profile, w, cx)),
+                    )
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.enter_voice(&ch, w, cx);
                         if v.rt.stage {
@@ -405,7 +469,11 @@ impl Desktop {
         {
             d = d.child(
                 label(clock(start))
-                    .text_color(rgb(0x66ce9a))
+                    .text_color(rgb(if self.palette().light {
+                        0x116c49
+                    } else {
+                        0x66ce9a
+                    }))
                     .text_size(px(10.)),
             );
         }
@@ -513,7 +581,8 @@ impl Desktop {
             .gap_2()
             .px_3()
             .py_2()
-            .bg(rgb(0x0d0e11));
+            .bg(rgb(0x0d0e11))
+            .text_color(rgb(0xf1f2fa));
         stage = if chat {
             stage.flex_none().h(px(h + 49.))
         } else {
@@ -562,11 +631,11 @@ impl Desktop {
                 stage = stage.child(row);
             }
         }
-        let title = if condition.connected {
+        let title = self.tr(if condition.connected {
             "Connected"
         } else {
             "Connecting…"
-        };
+        });
         let mut tools = div()
             .flex()
             .flex_none()
@@ -574,7 +643,7 @@ impl Desktop {
             .gap_2()
             .child(div().min_w_0().flex_1().truncate().child(label(format!(
                 "{title}  ·  {}",
-                room.map_or("Voice", |r| r.title.trim_start_matches(['◖', ' ']))
+                room.map_or(self.tr("Voice"), |r| r.title.trim_start_matches(['◖', ' ']))
             ))))
             .child(self.mic("stage-mic", cx))
             .child(self.headphones("stage-deaf", cx));
@@ -588,7 +657,7 @@ impl Desktop {
                     control(
                         "strip",
                         "gallery-horizontal-end",
-                        "Toggle participants",
+                        self.tr("Toggle participants"),
                         false,
                     )
                     .on_click(cx.listener(|v, _, _, cx| {
@@ -598,12 +667,14 @@ impl Desktop {
                 )
             }
 
-            tools = tools.child(control("grid", "layout-grid", "Grid view", false).on_click(
-                cx.listener(|v, _, _, cx| {
-                    v.rt.focus.clear();
-                    cx.notify()
-                }),
-            ));
+            tools = tools.child(
+                control("grid", "layout-grid", self.tr("Grid view"), false).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.rt.focus.clear();
+                        cx.notify()
+                    },
+                )),
+            );
         }
         if !self.screens.expanded && w < 460. {
             tools = tools.gap_1()
@@ -616,7 +687,7 @@ impl Desktop {
                 } else {
                     "maximize-2"
                 },
-                "Toggle expanded view",
+                self.tr("Toggle expanded view"),
                 false,
             )
             .on_click(cx.listener(|v, _, w, cx| {
@@ -633,7 +704,7 @@ impl Desktop {
                     } else {
                         "maximize"
                     },
-                    "Full screen",
+                    self.tr("Full screen"),
                     false,
                 )
                 .on_click(cx.listener(|v, _, w, cx| {
@@ -648,11 +719,11 @@ impl Desktop {
                     control(
                         "call-chat",
                         "message-square",
-                        if self.rt.chat {
+                        self.tr(if self.rt.chat {
                             "Hide chat"
                         } else {
                             "Show chat"
-                        },
+                        }),
                         false,
                     )
                     .when(self.rt.chat, |d| d.bg(rgb(0x4c5198)))
@@ -666,23 +737,27 @@ impl Desktop {
                     })),
                 )
                 .child(
-                    control("compact-call", "panel-top-close", "Minimize call", false).on_click(
-                        cx.listener(|v, _, w, cx| {
-                            if v.screens.expanded {
-                                v.expand_screen(w, false)
-                            }
-                            v.rt.stage = false;
+                    control(
+                        "compact-call",
+                        "panel-top-close",
+                        self.tr("Minimize call"),
+                        false,
+                    )
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        if v.screens.expanded {
+                            v.expand_screen(w, false)
+                        }
+                        v.rt.stage = false;
+                        cx.notify()
+                    })),
+                )
+                .child(
+                    control("disconnect", "phone-off", self.tr("Disconnect"), true).on_click(
+                        cx.listener(|v, _, _, cx| {
+                            v.leave_voice();
                             cx.notify()
                         }),
                     ),
-                )
-                .child(
-                    control("disconnect", "phone-off", "Disconnect", true).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.leave_voice();
-                            cx.notify()
-                        },
-                    )),
                 ),
         )
     }
@@ -693,7 +768,34 @@ impl Desktop {
             (true, &self.rt.devices.inputs, &s.input, "Microphone"),
             (false, &self.rt.devices.outputs, &s.output, "Speakers"),
         ] {
-            form = form.child(label(title));
+            form = form.child(label(self.tr(title)));
+            if input && self.rt.call.connected {
+                let peak = if self.rt.call.muted() {
+                    0
+                } else {
+                    self.rt.peak
+                };
+                let mut bars = widgets::row().gap(px(2.)).flex_1();
+                for i in 0..28 {
+                    let color = if i * 100 >= peak * 28 {
+                        0x3c404b
+                    } else if i > 24 {
+                        0xe78b82
+                    } else if i > 18 {
+                        0xead270
+                    } else {
+                        0x60d6af
+                    };
+                    bars = bars.child(div().flex_1().h(px(9.)).rounded_sm().bg(rgb(color)));
+                }
+                form = form.child(widgets::row().child(bars).child(label(
+                    if self.rt.call.muted() {
+                        self.tr("Muted").into()
+                    } else {
+                        format!("{peak}%")
+                    },
+                )));
+            }
             let mut seen = HashSet::new();
             for (idx, name) in std::iter::once(String::new())
                 .chain(devices.iter().cloned())
@@ -720,7 +822,7 @@ impl Desktop {
                             if active { 0x9ca5fc } else { 0x999dab },
                         ))
                         .child(div().truncate().child(if name.is_empty() {
-                            "Windows default".into()
+                            self.tr("Windows default").into()
                         } else {
                             name.clone()
                         }))
@@ -749,7 +851,7 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().child(title))
+                .child(div().flex_1().child(self.tr(title)))
                 .child(label(format!("{n}%")));
             for up in [false, true] {
                 row = row.child(
@@ -801,7 +903,7 @@ impl Desktop {
                     .justify_between()
                     .py_1()
                     .cursor_pointer()
-                    .child(name)
+                    .child(self.tr(name))
                     .child(icon(
                         if on { "toggle-right" } else { "toggle-left" },
                         24.,
@@ -866,15 +968,17 @@ impl Desktop {
                 div()
                     .text_size(px(21.))
                     .font_weight(FontWeight::BOLD)
-                    .child(title),
+                    .child(self.tr(title)),
             )
-            .child(muted(details));
+            .child(muted(self.tr(details)));
         if matches!(kind, Prompt::Audio) {
             body = body.child(self.audio_form(cx)).child(
-                button("logout", "Sign out", false).on_click(cx.listener(|v, _, _, cx| {
-                    v.rt.prompt = Some(Prompt::Logout);
-                    cx.notify()
-                })),
+                button("logout", self.tr("Sign out"), false).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.rt.prompt = Some(Prompt::Logout);
+                        cx.notify()
+                    },
+                )),
             );
         }
         let footer = div()
@@ -884,14 +988,16 @@ impl Desktop {
             .justify_end()
             .when(!matches!(kind, Prompt::Audio), |d| {
                 d.child(
-                    button("cancel", "Cancel", false).on_click(cx.listener(|v, _, _, cx| {
-                        v.rt.prompt = None;
-                        cx.notify()
-                    })),
+                    button("cancel", self.tr("Cancel"), false).on_click(cx.listener(
+                        |v, _, _, cx| {
+                            v.rt.prompt = None;
+                            cx.notify()
+                        },
+                    )),
                 )
             })
             .child(
-                button("confirm", apply, true).on_click(cx.listener(|v, _, w, cx| {
+                button("confirm", self.tr(apply), true).on_click(cx.listener(|v, _, w, cx| {
                     match v.rt.prompt.take() {
                         Some(Prompt::Deaf) => v.listen(false, true, true),
                         Some(Prompt::Logout) => {
@@ -939,6 +1045,7 @@ impl Desktop {
                     .max_h_full()
                     .rounded_xl()
                     .bg(rgb(0x1c1e26))
+                    .text_color(rgb(0xf1f2fa))
                     .border_1()
                     .border_color(rgb(0x393c47))
                     .flex()

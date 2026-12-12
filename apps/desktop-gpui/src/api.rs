@@ -3,7 +3,38 @@ use crate::{model::*, route};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+pub const ROUTE_WINDOW: Duration = Duration::from_secs(11);
+const PROBE_DELAY: Duration = Duration::from_millis(900);
+
+/// Bound the entire launch phase, including retries. The HTTP client keeps its
+/// regular timeout for chat and uploads after a short final probe succeeds.
+fn ready_within(
+    budget: Duration,
+    delay: Duration,
+    retry: bool,
+    mut probe: impl FnMut(Duration) -> bool,
+) -> bool {
+    let start = Instant::now();
+    loop {
+        let left = budget.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return false;
+        }
+        if probe(left) {
+            return true;
+        }
+        if !retry {
+            return false;
+        }
+        let left = budget.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(delay.min(left))
+    }
+}
+
 use uuid::Uuid;
 
 pub const ORIGIN: &str = "https://dorhamapp.ir";
@@ -22,7 +53,7 @@ impl Api {
         let mut builder = Client::builder()
             .no_proxy()
             .user_agent("Dorham Native Windows/2.5 alpha")
-            .timeout(Duration::from_secs(11))
+            .timeout(ROUTE_WINDOW)
             .redirect(reqwest::redirect::Policy::none());
         if !relay && route::backup() {
             route::select(false)
@@ -43,14 +74,22 @@ impl Api {
         let client = builder
             .build()
             .map_err(|_| "Windows TLS initialization failed")?;
-        if client
-            .get(format!("{origin}/ready"))
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.json::<Value>())
-            .ok()
-            .is_none_or(|v| v["status"] != "ready")
-        {
+        if !ready_within(ROUTE_WINDOW, PROBE_DELAY, origin == ORIGIN, |left| {
+            client
+                .get(format!("{origin}/ready"))
+                .timeout(left)
+                .send()
+                .and_then(|r| r.error_for_status())
+                .and_then(|r| r.json::<Value>())
+                .inspect_err(|_error| {
+                    #[cfg(test)]
+                    if std::env::var("DORHAM_PUBLIC_READINESS").as_deref() == Ok("yes") {
+                        eprintln!("Windows readiness failed with relay={relay}, {:?}", _error)
+                    }
+                })
+                .ok()
+                .is_some_and(|v| v["status"] == "ready")
+        }) {
             return Err("Dorham is unreachable. Check your connection.".into());
         }
         Ok(Self {
@@ -287,6 +326,39 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_launch_retries_a_transient_failure_without_extending_the_route_window() {
+        let mut timeouts = vec![];
+        assert!(ready_within(
+            Duration::from_millis(1000),
+            Duration::from_millis(3),
+            true,
+            |max| {
+                timeouts.push(max);
+                timeouts.len() == 2
+            }
+        ));
+        assert_eq!(timeouts.len(), 2);
+        assert!(timeouts[1] < timeouts[0]);
+        let mut n = 0;
+        assert!(!ready_within(
+            Duration::from_millis(12),
+            Duration::from_millis(50),
+            true,
+            |_| {
+                n += 1;
+                false
+            }
+        ));
+        assert_eq!(n, 1);
+        assert!(!ready_within(ROUTE_WINDOW, PROBE_DELAY, false, |_| {
+            n += 1;
+            false
+        }));
+        assert_eq!(n, 2);
+        assert_eq!(ROUTE_WINDOW.as_millis(), 11000);
+    }
 
     #[test]
     fn temporary_gateway_failures_keep_the_same_rotation() {

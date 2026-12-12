@@ -13,6 +13,9 @@ pub struct Edit {
 
 #[derive(Default)]
 pub struct Chat {
+    pub mention: messages::MentionPicker,
+    pub browse: navigation::Browse,
+    pub invites: HashMap<String, (std::time::Instant, serde_json::Value)>,
     pub queue: Vec<Pending>,
     pub replies: HashMap<String, String>,
     pub edits: HashMap<String, Edit>,
@@ -99,9 +102,10 @@ impl Desktop {
             && self
                 .rooms
                 .iter()
-                .any(|r| r.id == self.current && r.channel == call.channel && r.voice);
+                .any(|r| r.id == self.current && !r.server.is_empty());
         let mut content = text.trim();
-        let speak = active
+        let speak = editing.is_none()
+            && !self.server.is_empty()
             && content
                 .split_whitespace()
                 .next()
@@ -174,6 +178,15 @@ impl Desktop {
         };
         match response {
             Ok(m) => {
+                if p.edit.is_none() && self.snapshot.dms.iter().any(|d| d.id == p.room) {
+                    self.sound_cue("sent")
+                }
+                self.chat
+                    .browse
+                    .reads
+                    .entry(p.room.clone())
+                    .and_modify(|n| *n = (*n).max(m.sequence))
+                    .or_insert(m.sequence);
                 self.chat.queue.remove(ix);
                 self.chat.backoff.remove(&p.id);
                 self.files
@@ -181,6 +194,7 @@ impl Desktop {
                     .retain(|f| f.download || !p.files.contains(&f.remote));
                 if self.current == p.room {
                     merge(&mut self.rows, &p.room, vec![m]);
+                    self.fetch_invites();
                     self.fetch_thumbs();
                     if p.edit.is_none() {
                         self.scroll.scroll_to_bottom()
@@ -188,7 +202,9 @@ impl Desktop {
                 }
                 #[cfg(feature = "loopback-test")]
                 if self.exercised && self.current == p.room {
-                    if p.text == "سلام از دورهم"
+                    if std::env::var_os("DORHAM_FIXTURE_CHAT").is_some() {
+                        self.fixture_chat(&p, _w, cx);
+                    } else if p.text == "سلام از دورهم"
                         && let Some(path) = std::env::var_os("DORHAM_FIXTURE_FILE")
                     {
                         self.stage_files(&[path.into()], cx)

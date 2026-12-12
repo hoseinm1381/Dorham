@@ -74,6 +74,11 @@ impl Call {
     }
 }
 pub enum Action {
+    Activity(String, crate::activities::Audio),
+    GetAudioStats(String),
+    ManualMic(bool),
+    SafetyMute,
+    Speech(String, Option<crate::speech::Clip>),
     Join(String, Option<Value>),
     Leave,
     Controls {
@@ -87,7 +92,20 @@ pub enum Action {
     Watch(String, bool),
     Stop,
 }
+impl Action {
+    fn cuts_microphone(&self) -> bool {
+        matches!(
+            self,
+            Self::SafetyMute
+                | Self::Stop
+                | Self::Leave
+                | Self::Controls { muted: true, .. }
+                | Self::ManualMic(true)
+        )
+    }
+}
 pub enum Signal {
+    Meter(u32),
     Online(bool),
     Refresh,
     Call(Call),
@@ -100,12 +118,20 @@ pub enum Signal {
 }
 #[derive(Clone)]
 pub struct Live {
+    in_call: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cutoff: crate::sound::Cutoff,
     pub auth: watch::Sender<String>,
     pub frames: Frames,
     tx: mpsc::UnboundedSender<Action>,
 }
 impl Live {
+    pub fn in_call(&self) -> bool {
+        self.in_call.load(Ordering::Acquire)
+    }
     pub fn send(&self, c: Action) {
+        if c.cuts_microphone() {
+            self.cutoff.hold()
+        }
         let _ = self.tx.send(c);
     }
     pub fn stop(&self) {
@@ -117,11 +143,18 @@ impl Live {
 }
 #[derive(Clone)]
 struct Out {
+    in_call: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pipe: async_channel::Sender<Event>,
     generation: u64,
 }
 impl Out {
     fn send(&self, s: Signal) {
+        if let Signal::Call(call) = &s {
+            self.in_call.store(
+                call.active() || call.connecting || call.dm.is_object(),
+                Ordering::Release,
+            );
+        }
         let _ = self.pipe.try_send(Event::Realtime(self.generation, s));
     }
 }
@@ -136,7 +169,14 @@ pub fn start(
 ) -> Live {
     let (auth, rx) = watch::channel(access);
     let (tx, cmd) = mpsc::unbounded_channel();
-    let out = Out { pipe, generation };
+    let in_call = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let out = Out {
+        pipe,
+        generation,
+        in_call: in_call.clone(),
+    };
+    let cutoff = crate::sound::Cutoff::default();
+    let interlock = cutoff.clone();
     let feed = Frames::default();
     let frames = feed.clone();
     std::thread::spawn(move || {
@@ -152,12 +192,14 @@ pub fn start(
         tokio::task::LocalSet::new().block_on(rt, async move {
             let (wire, events) = wire::start(server, rx, relay);
             let mut s = Actor {
+                cutoff: interlock,
                 wire,
                 me,
                 out,
                 tone,
                 frames,
                 sharing: None,
+                manual_mic: false,
                 settings: Settings::default(),
                 media: None,
                 connecting: None,
@@ -169,16 +211,21 @@ pub fn start(
                 online: false,
                 heartbeat: None,
             };
+            s.render();
             s.run(cmd, events).await;
         });
     });
     Live {
+        in_call,
+        cutoff,
         tx,
         auth,
         frames: feed,
     }
 }
 struct Actor {
+    cutoff: crate::sound::Cutoff,
+    manual_mic: bool,
     frames: Frames,
     sharing: Option<Broadcast>,
     wire: Wire,
@@ -296,6 +343,7 @@ impl Actor {
         let channel = self.call.channel.clone();
         let direct = value(&self.call.dm, "id");
         let tone = self.tone;
+        let cutoff = self.cutoff.clone();
         self.call.connecting = true;
         self.call.connected = false;
         self.connecting = Some(tokio::task::spawn_local(async move {
@@ -305,7 +353,7 @@ impl Actor {
             } else {
                 w.call("voice:sfu", json!({"channelId":channel})).await?
             };
-            Media::connect(&credentials, settings, tone)
+            Media::connect(&credentials, settings, tone, cutoff)
                 .await
                 .map_err(|e| e.to_string())
         }));
@@ -335,6 +383,7 @@ impl Actor {
                     self.call.deaf = t["deafened"] == true;
                     self.call.muted = t["muted"] == true || self.call.deaf
                 }
+                self.call.muted |= self.manual_mic;
                 self.call.update(data["room"].clone(), &self.me);
                 if let Some(token) = data.get("resumeToken") {
                     self.resume = json!({"channelId":self.call.channel,"epoch":self.call.epoch,"resumeToken":token});
@@ -353,6 +402,9 @@ impl Actor {
     async fn apply(&mut self) {
         if let Some(media) = self.media.as_mut() {
             media.mixer.deafen(self.call.deaf());
+            if self.call.restricted || self.call.silenced {
+                media.discard_mic().await;
+            }
             if let Err(e) = media.set_muted(self.call.muted()).await {
                 self.call.muted = true;
                 self.call.mic_error = e.to_string();
@@ -366,6 +418,16 @@ impl Actor {
     }
     async fn command(&mut self, c: Action) {
         match c {
+            Action::GetAudioStats(id) => {
+                if let Some(media) = &self.media {
+                    let room = media.room.clone();
+                    let out = self.out.clone();
+                    tokio::task::spawn_local(async move {
+                        let loss = crate::connection::voice_loss(room).await;
+                        out.send(Signal::Reply(format!("loss/{id}"), Ok(loss)));
+                    });
+                }
+            }
             Action::Join(id, target) => self.join(id, target).await,
             Action::Leave => self.leave(false).await,
             Action::Controls {
@@ -385,14 +447,51 @@ impl Actor {
                 self.call.muted = muted;
                 self.apply().await;
             }
+            Action::Activity(epoch, audio) => {
+                if let Some(media) = &self.media
+                    && self.call.connected
+                    && !self.call.deaf()
+                    && epoch == self.call.epoch
+                    && !epoch.is_empty()
+                {
+                    media.mixer.activity(audio)
+                }
+            }
+            Action::Speech(epoch, clip) => {
+                if let Some(media) = &self.media
+                    && (clip.is_none()
+                        || self.call.connected && !self.call.deaf() && epoch == self.call.epoch)
+                {
+                    media.mixer.speech(clip)
+                }
+            }
+            Action::ManualMic(manual) => {
+                if !self.manual_mic && manual && !self.call.muted {
+                    self.call.muted = true;
+                    self.apply().await;
+                }
+                self.manual_mic = manual;
+            }
+            Action::SafetyMute => {
+                if !self.call.muted {
+                    self.call.muted = true;
+                    self.apply().await;
+                }
+            }
             Action::Configure(settings) => {
+                let mut adjusted = self.settings.clone();
+                adjusted.levels.clone_from(&settings.levels);
+                adjusted.volume = settings.volume;
+                let reapply = adjusted != settings;
                 self.settings = settings.clone();
                 if let Some(media) = &mut self.media
                     && let Err(e) = media.configure(settings).await
                 {
                     self.error(e.to_string())
                 }
-                self.apply().await;
+                if reapply {
+                    self.apply().await;
+                }
             }
             Action::Rpc(tag, name, body) => self.rpc(tag, name, body),
             Action::Share(c) => match c {
@@ -520,6 +619,7 @@ impl Actor {
                     Some("active") => {
                         self.forget();
                         self.call.dm = data;
+                        self.call.muted |= self.manual_mic;
                         self.connect_media();
                     }
                     Some("incoming" | "outgoing") => {
@@ -567,11 +667,12 @@ impl Actor {
         mut events: mpsc::UnboundedReceiver<Incoming>,
     ) {
         let mut tick = interval(Duration::from_millis(250));
+        let mut last_level = 0;
         let mut down = None;
         let mut last_renew = Instant::now() - Duration::from_secs(60);
         loop {
             tokio::select! {
-                c=cmds.recv()=>match c{None|Some(Action::Stop)=>break,Some(c)=>self.command(c).await},
+                c=cmds.recv()=>match c{None|Some(Action::Stop)=>break,Some(c)=>{let cut=c.cuts_microphone();self.command(c).await;if cut{self.cutoff.release()}}},
                 c=events.recv()=>if let Some(c)=c{
                     if matches!(c,Incoming::Reauth){
                         if last_renew.elapsed()<Duration::from_secs(30){continue}
@@ -614,6 +715,10 @@ impl Actor {
                 },
                 _=tick.tick()=>{
                     if self.out.pipe.is_closed(){break}
+                    let level=self.media.as_ref().and_then(|m|m.mic.as_ref())
+                        .filter(|_|!self.call.muted()&&!self.cutoff.active())
+                        .map(|mic|((mic.level.load(Ordering::Relaxed)*100)/32768).min(100)).unwrap_or_default();
+                    if last_level!=level{last_level=level;self.out.send(Signal::Meter(level))}
                     if self.call.active() && down.is_some_and(|t:Instant|t.elapsed()>Duration::from_secs(27)){
                         self.forget();self.render();self.error("The room timed out. Rejoin once you’re online.");
                     }

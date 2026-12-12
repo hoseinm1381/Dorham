@@ -1,37 +1,62 @@
-# Dorham for Windows 2.5 preview
+# Dorham for Windows 2.5
 
-This experimental Windows client runs Rust, GPUI (the gpui-pre distribution pinned by GPUI Component) and Win32. The Go backend stays unchanged. Production Windows packages still build from desktop-tauri. The GitHub tag [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the source before this port.
+The Windows port uses Rust, GPUI and Win32 with LiveKit for calls. It is an **alpha**. The Windows update channel continues to use the Tauri client. [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the previous source. For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
 
-## Using the preview
+## Try the portable build
 
-Use a test account. The default executable connects to the real Dorham service. Signing in creates a device session and can retire an older session under the server's device limit. Messages are real. Use the exit icon in the profile strip to sign out. Closing the window discards the in-memory session locally. It does not revoke the server session. Drafts and pending sends are also memory-only.
+Keep the extracted folder together and run `Dorham-2.5-Preview.exe`. Read [START-HERE](PREVIEW.md) before signing in. The portable client reaches the real Dorham server by default and has a separate profile under `%LOCALAPPDATA%\DorhamGPUI-Preview`. To use another deployment, select **Change server** on the sign-in screen and enter its HTTPS origin.
 
-Select a server or DM from the rail. The Lounge opens its text chat only. Enter sends text. Retry reuses the message ID. The header switches between Discord and Legacy. Window placement and layout preferences live in the separate DorhamGPUI-Preview directory under local app data. The member list uses the server snapshot and refreshes on server changes or manual refresh. Active conversation events use HTTP polling.
+- Choose a voice channel to join. Its chat bubble opens the conversation without joining. Use the microphone and headphones in the lower left. The connection indicator opens route, latency and audio diagnostics.
+- The gear opens account, appearance, voice, privacy, notifications, storage and Windows controls. Choose between the modern and legacy layouts.
+- Press Ctrl+K to find a conversation, Ctrl+I for unread messages, Ctrl+F to search and Ctrl+U to attach files. Drop files onto chat or paste a screenshot. In a call, choose **Share screen** to select a source and quality.
+- The preview leaves the existing installer and update channel alone. Account actions, messages and permission changes still go to the server you selected.
 
-## Build and test
+## Sessions and migration
 
-Use Windows x64, MSVC with Windows SDK, Rust 1.100.0, Node 24 and PowerShell 7. Run from the repository root. Build the ordinary development Go server into apps/api-go/dist first. The harness launches it with an isolated directory and loopback port 38473.
+Windows DPAPI protects saved device credentials, pending refresh proofs, conversation snapshots, drafts and the send queue. The client never saves the account password. After one successful sign-in with a saved snapshot, open Dorham offline to read cached conversations, edit drafts and queue text. A lost connection, failed readiness probe or interrupted renewal retains the credential. The server still enforces account revocation and expiry. Explicit device sign-out removes the saved sign-in.
+
+The separate `installed` feature supports the previous client's protected settings format, including an interrupted rotation. It preserves unrelated settings. The previous window placement and overlay are imported on first use. A local download folder can carry over. Tauri preferences and drafts stored only inside WebView2 have no general import path yet. The migration starts with the mic muted and background shortcuts disabled until configured.
+
+The official server gets up to 11 seconds per route. A slow start shows a collapsible indicator after 2.5 seconds. Custom deployments connect directly. Trying a different route is blocked during calls, edits and transfers. A failed HTTP request alone should not tear down a working voice connection.
+
+## Build from the repository root
+
+Use Windows x64, PowerShell 7, Rust with the x64 MSVC target (tested with 1.100.0), Visual Studio C++ Build Tools, Windows SDK with C++/WinRT and the resource compiler, Node 24, and Go matching [go.mod](../api-go/go.mod) for local tests. Install the repository's Node dependencies as described in the hosting guide. Keep Cargo, Go, Node, tar and the SDK tools available to the build shell. Allow space for both Cargo dependencies and the native media archive.
 
 ```powershell
-go -C apps/api-go build -o dist/dorham.exe ./cmd/dorham
-$env:CARGO_TARGET_DIR = "$PWD/artifacts/gpui-target"
-$manifest = "apps/desktop-gpui/Cargo.toml"
-cargo test --locked --manifest-path $manifest --no-run
-# Supply the test executable path printed by cargo as the next argument
-node apps/desktop-gpui/verify.mjs "<test executable path>"
-cargo build --locked --manifest-path $manifest --features loopback-test
-node apps/desktop-gpui/verify.mjs apps/desktop-gpui/window-test.ps1 --window
-$env:DORHAM_TEST_LEGACY = "1"
-node apps/desktop-gpui/verify.mjs apps/desktop-gpui/window-test.ps1 --window
-# Rebuild with the normal service connection after the loopback tests
-cargo build --locked --manifest-path $manifest
+# Native portable preview. The destination must be a new folder.
+./apps/desktop-gpui/windows-build.ps1 -Mode Preview -Optimized -Folder v2.5-preview-2
+# Check the hashes and launch a fresh blank profile at several sizes.
+./apps/desktop-gpui/window-test.ps1 -PreviewFolder v2.5-preview-2
 ```
 
-The loopback feature only contacts the fixture, fills a synthetic account, switches channels and sends one Persian message. The harness checks receipt and monitors system memory. Window captures in artifacts are for visual review. This does not test physical keyboard input or production media.
+The build script checks the WebRTC archive digest and prepares a local copy of the exact webrtc-sys crate. The C++ adapter change permits loopback for the approved backup route or a local test. Normal direct connections keep the upstream network selection. Native helpers are compiled through the helpers-only mode of the Windows build script. Reuse helpers only when they were built from the same source. `-Offline` needs the archives in `artifacts/v250` and cached Rust dependencies. Prepare the native crate before invoking Cargo directly.
 
-## Release blockers
+## Isolated verification
 
-- Complete Socket.IO presence, recovery and unread state. Finish account management, app settings, notifications, search, attachments, moderation, games and remaining chat actions.
-- Port LiveKit media, microphone diagnostics, hotkeys, overlay, sharing and capture helpers. Verify two-way audio, reconnect and TURN routing on both network paths. Windows WebView routing hooks currently depend on browser APIs.
-- Compare both layouts against production across all screens, languages, themes, scaling settings and window sizes. Current previews cover the login and basic chat surfaces. Preserve existing settings, sessions and drafts during migration.
-- Verify performance under load, the install-over path, updater, rollback and supported Windows versions before distribution. Keep the existing updater feeds unchanged until those checks pass.
+Close any prior fixture. Run one command at a time from the repository root. The test scripts use temporary profiles, local Go/LiveKit and an isolated TURN server on loopback ports 38473 through 38477. The verification harness stops at 15.5 GiB total system RAM. DPAPI and window tests require an interactive Windows user session. Keep the computer unlocked and avoid interacting with the test windows.
+
+```powershell
+./apps/desktop-gpui/windows-build.ps1 -Mode Fixture
+./apps/desktop-gpui/windows-build.ps1 -Mode Tests
+node --test apps/desktop-gpui/installer/contract.test.mjs
+$verify = 'apps/desktop-gpui/verify.mjs'
+$window = 'apps/desktop-gpui/window-test.ps1'
+node $verify $window --window --chat
+node $verify $window --window --offline --files --legacy
+node $verify $window --window --settings-test
+node $verify $window --window --media --voice --capture
+node $verify $window --window --inbox --persian --light --panels=inbox,switch,settings,connection,none
+```
+
+The fixture executable uses only the loopback account. It sends a synthetic Persian message and uses generated audio. The capture test owns its two source windows. The offline test stops only its temporary server, relaunches without a password, restores the server and checks ordered, duplicate-free delivery. The optional music test uses a local FFmpeg build with libopus and the repository's offline Go worker cache. Set `DORHAM_FIXTURE_FFMPEG` to that executable, run `node apps/desktop-gpui/music-fixture.mjs --prepare`, then pass the Rust test executable to `verify.mjs` with `--media --music --updater-fixture --overlay-fixture`.
+
+For the profile migration test build a separate debug executable with the `installed` feature and the same x64 target, static CRT and local WebRTC path set by the build script. Copy only that executable to `artifacts/v250/migration-candidate/Dorham-Upgrade-Check.exe`. Do not launch it against a real profile. Run `node apps/desktop-gpui/verify.mjs apps/desktop-gpui/upgrade-test.ps1 --window --upgrade`. It creates a synthetic Tauri-format session, isolates every launch and checks compatibility after a simulated rollback and interrupted renewal. Rebuild the fixture after changing Cargo features.
+
+Only the explicitly selected test `wire::windows_public_readiness` with `DORHAM_PUBLIC_READINESS=yes` checks the real public HTTPS and WebSocket startup. It supplies no account or room information. It is excluded from the local test suite.
+
+## Before distribution
+
+Follow the [installer and rollback guide](installer/README.md). Keep the preview outside the public updater. Check a signed fresh install, an actual 2.3.1 update and rollback, physical audio and capture devices, both routes from independent networks, long calls, multiple displays, layout and language coverage, and hardware performance. These checks are independent of local fixture success.
+
+Use a matching Go backend to test upload cancellation when the reservation response was lost. This recovery case needs the account-scoped reservation lookup in this branch. Existing deployments may leave that cancellation pending until server support is available. The branch also contains changes to browser session renewal that require coordinated backend and web rollout.

@@ -118,6 +118,8 @@ struct InputQueue {
     key: String,
 }
 struct Mix {
+    activity: crate::activities::Mix,
+    speech: VecDeque<crate::speech::Clip>,
     inputs: HashMap<String, InputQueue>,
     settings: Settings,
     reverse: VecDeque<i16>,
@@ -128,6 +130,8 @@ impl Mix {
     fn new(settings: Settings) -> Self {
         Self {
             inputs: HashMap::new(),
+            speech: VecDeque::new(),
+            activity: Default::default(),
             settings,
             reverse: VecDeque::with_capacity(9600),
             phase: 0,
@@ -160,12 +164,31 @@ impl Mix {
         let mut v = [0.; 2];
         for q in self.inputs.values_mut() {
             if let Some(frame) = q.samples.pop_front() {
-                let level =
-                    (*self.settings.levels.get(&q.key).unwrap_or(&100)).min(200) as f32 / 100.;
+                let level = (self
+                    .settings
+                    .levels
+                    .get(&q.key)
+                    .copied()
+                    .unwrap_or(if q.key == "dorham-music" { 30 } else { 100 }))
+                .min(200) as f32
+                    / 100.;
                 v[0] += frame[0] * level;
                 v[1] += frame[1] * level;
             }
         }
+        while let Some(clip) = self.speech.front_mut() {
+            if let Some(x) = clip.next() {
+                let level =
+                    (*self.settings.levels.get(&clip.user).unwrap_or(&100)).min(200) as f32 / 100.;
+                v[0] += x * level;
+                v[1] += x * level;
+                break;
+            }
+            self.speech.pop_front();
+        }
+        let act = self.activity.next();
+        v[0] += act;
+        v[1] += act;
         for x in &mut v {
             *x = (*x * self.settings.volume.min(200) as f32 / 100.).clamp(-1., 1.)
         }
@@ -214,10 +237,30 @@ impl Mixer {
             mix.inputs.remove(track);
         }
     }
+    pub fn activity(&self, audio: crate::activities::Audio) {
+        if let Ok(mut mix) = self.mix.lock()
+            && !self.deaf.load(Ordering::Acquire)
+        {
+            mix.activity.apply(audio)
+        }
+    }
+    pub fn speech(&self, clip: Option<crate::speech::Clip>) {
+        if let Ok(mut mix) = self.mix.lock() {
+            if let Some(c) = clip {
+                if mix.speech.len() < 12 && !self.deaf.load(Ordering::Acquire) {
+                    mix.speech.push_back(c)
+                }
+            } else {
+                mix.speech.clear()
+            }
+        }
+    }
     pub fn deafen(&self, value: bool) {
         self.deaf.store(value, Ordering::Release);
         if value && let Ok(mut mix) = self.mix.lock() {
             mix.inputs.clear();
+            mix.speech.clear();
+            mix.activity = Default::default();
             mix.reverse.clear();
             mix.current = [0.; 2]
         }
@@ -376,6 +419,22 @@ pub fn open_input(
     stream.play()?;
     Ok((stream, rx))
 }
+/// Safety interlock shared with the UI and global-shortcut workers. Microphone
+/// samples stop immediately, even while the call actor is awaiting publication.
+#[derive(Clone, Default)]
+pub struct Cutoff(Arc<std::sync::atomic::AtomicUsize>);
+impl Cutoff {
+    pub fn hold(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+    pub fn release(&self) {
+        let previous = self.0.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0)
+    }
+    pub fn active(&self) -> bool {
+        self.0.load(Ordering::Acquire) > 0
+    }
+}
 pub struct Mic {
     pub source: NativeAudioSource,
     pub mute: Arc<AtomicBool>,
@@ -395,6 +454,7 @@ impl Mic {
         mixer: Mixer,
         fail: mpsc::UnboundedSender<String>,
         test_tone: Option<u32>,
+        cutoff: Cutoff,
     ) -> Result<Self> {
         let mute = Arc::new(AtomicBool::new(true));
         let level = Arc::new(AtomicU32::new(0));
@@ -447,7 +507,7 @@ impl Mic {
             let _ = processor.set_stream_delay_ms(40);
             let mut tail = 0;
             while let Some(mut pcm) = rx.recv().await {
-                if gate.load(Ordering::Acquire) {
+                if gate.load(Ordering::Acquire) || cutoff.active() {
                     meter.store(0, Ordering::Relaxed);
                     continue;
                 }
@@ -476,6 +536,9 @@ impl Mic {
                     num_channels: 1,
                     samples_per_channel: 480,
                 };
+                if gate.load(Ordering::Acquire) || cutoff.active() {
+                    continue;
+                }
                 if src.capture_frame(&frame).await.is_err() {
                     gate.store(true, Ordering::Release);
                     let _ =
@@ -547,4 +610,17 @@ mod tests {
         m.play(&mut dest, 2, 48000);
         assert_eq!(dest, [0.; 160]);
     }
+}
+
+#[test]
+fn queued_mutes_hold_input_until_all_are_applied() {
+    let cut = Cutoff::default();
+    let mic = cut.clone();
+    cut.hold();
+    cut.hold();
+    assert!(mic.active());
+    cut.release();
+    assert!(mic.active());
+    cut.release();
+    assert!(!mic.active());
 }

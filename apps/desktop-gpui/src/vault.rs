@@ -210,6 +210,33 @@ impl Vault {
             ..Default::default()
         })
     }
+    /// Carry forward an explicit local download location only during the
+    /// first migration of that particular device session. Never probe a
+    /// network share while restoring an account or opening the app offline.
+    pub fn initial_download_folder(&self, server: &str, account: &str) -> Option<PathBuf> {
+        #[cfg(any(test, feature = "installed"))]
+        if let Some(path) = &self.previous {
+            let session = self.read().ok()?;
+            if session.origin != server
+                || session.account != account
+                || session.revoked
+                || session.refresh.is_empty()
+            {
+                return None;
+            }
+            let settings = installed::document(path).ok()?;
+            let old = PathBuf::from(settings.get("downloadFolder")?.as_str()?);
+            use std::path::{Component, Prefix};
+            if old.is_absolute()
+                && matches!(old.components().next(),Some(Component::Prefix(root)) if matches!(root.kind(),Prefix::Disk(_)))
+                && !old.components().any(|c| matches!(c, Component::ParentDir))
+            {
+                return Some(old);
+            }
+        }
+        let _ = (server, account);
+        None
+    }
     pub fn snapshot(&self, s: &Session) -> Option<Snapshot> {
         if s.revoked || s.account.is_empty() || s.refresh.is_empty() {
             return None;
@@ -454,6 +481,32 @@ mod installed {
 // Disposable artwork and file thumbnails live outside the credential, outbox
 // and message namespace. The budget can only evict a recognized cache file.
 impl Vault {
+    fn cached_images(&self) -> impl Iterator<Item = (PathBuf, u64)> {
+        fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                let m = e.metadata().ok()?;
+                (m.file_type().is_file()
+                    && p.extension()?.to_str()? == "image"
+                    && p.file_stem()?.to_str()?.len() == 64
+                    && p.file_stem()?
+                        .to_str()?
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit()))
+                .then_some((p, m.len()))
+            })
+    }
+    pub fn cache_size(&self) -> u64 {
+        self.cached_images().map(|(_, n)| n).sum()
+    }
+    pub fn clear_images(&self) {
+        for (p, _) in self.cached_images() {
+            let _ = fs::remove_file(p);
+        }
+    }
     pub fn prune_images(&self) {
         let Ok(items) = fs::read_dir(&self.root) else {
             return;
@@ -595,4 +648,49 @@ fn profile_cache_budget_cannot_remove_session_or_offline_queue() {
         "retained"
     );
     fs::remove_dir_all(root).unwrap()
+}
+
+#[test]
+fn migrate_only_local_folder_for_the_same_signed_in_identity() {
+    let root = std::env::temp_dir().join(format!("DorhamTest-{}", Uuid::new_v4()));
+    let mut store = Vault::at(root.clone()).unwrap();
+    let path = root.join("settings.json");
+    store.previous = Some(path.clone());
+    let session = Session {
+        origin: "https://example.test".into(),
+        account: "first".into(),
+        refresh: "Q".repeat(43),
+        ..Default::default()
+    };
+    for (folder, expected) in [
+        (r"D:\Downloads", true),
+        (r"\\example.test\share", false),
+        (r"\\?\D:\Downloads", false),
+        (r"D:Downloads", false),
+        (r"D:\Users\..\Other", false),
+    ] {
+        fs::write(
+            &path,
+            serde_json::json!({"downloadFolder":folder}).to_string(),
+        )
+        .unwrap();
+        store.commit(&session).unwrap();
+        assert_eq!(
+            store
+                .initial_download_folder(&session.origin, "first")
+                .is_some(),
+            expected
+        );
+        assert!(
+            store
+                .initial_download_folder(&session.origin, "other")
+                .is_none()
+        );
+        assert!(
+            store
+                .initial_download_folder("https://other.test", "first")
+                .is_none()
+        );
+    }
+    fs::remove_dir_all(&root).unwrap();
 }

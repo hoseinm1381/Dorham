@@ -388,6 +388,9 @@ impl Desktop {
         .detach()
     }
     pub fn fetch_thumbs(&mut self) {
+        if self.preferences.data_saver {
+            return;
+        }
         let Some(vault) = self.local.vault.as_ref() else {
             return;
         };
@@ -519,6 +522,10 @@ impl Desktop {
         let key = file["id"].as_str().unwrap_or_default().to_owned();
         let size = pretty(file["size"].as_u64().unwrap_or(0));
         let symbol = file_icon(&name);
+        let preview =
+            available && symbol == "image" && !matches!(self.files.images.get(&key), Some(Some(_)));
+        let preview_key = key.clone();
+        let preview_title = name.clone();
         let mut d = div()
             .flex()
             .flex_col()
@@ -574,6 +581,15 @@ impl Desktop {
                             "Expired or unavailable".into()
                         })),
                 )
+                .when(preview, |d| {
+                    d.child(
+                        call_ui::control("view-file", "eye", "Preview image", false).on_click(
+                            cx.listener(move |v, _, _, cx| {
+                                v.fetch_picture(preview_key.clone(), preview_title.clone(), cx)
+                            }),
+                        ),
+                    )
+                })
                 .when(available, |d| {
                     d.child(
                         call_ui::control("download", "download", "Save attachment", false)
@@ -740,6 +756,10 @@ impl Desktop {
         }
         let bytes = self.files.usage["usedBytes"].as_u64().unwrap_or_default();
         let limit = self.files.usage["limitBytes"].as_u64().unwrap_or_default();
+        let compact = self.viewport.width < px(890.)
+            || (self.show_members
+                && self.viewport.width >= px(1080.)
+                && self.viewport.width < px(1140.));
         let meter = div()
             .flex()
             .items_center()
@@ -747,7 +767,7 @@ impl Desktop {
             .flex_none()
             .min_w_0()
             .child(
-                call_ui::control("paperclip", "paperclip", "Attach files", false)
+                call_ui::control("paperclip", "paperclip", self.tr("Attach files"), false)
                     .on_click(cx.listener(|v, _, _, cx| v.choose_files(cx))),
             )
             .child(
@@ -756,33 +776,55 @@ impl Desktop {
                     .text_color(rgb(0x9095a8))
                     .min_w_0()
                     .truncate()
-                    .child("Drop files in this chat"),
+                    .child(self.tr("Drop files in this chat"))
+                    .when(self.palette().light, |d| {
+                        d.text_color(rgb(self.palette().muted))
+                    }),
             )
             .when(limit > 0, |d| {
-                d.child(label("Daily uploads").truncate())
-                    .child(
-                        div()
-                            .min_w(px(12.))
-                            .w(px(100.))
-                            .h(px(4.))
-                            .rounded_full()
-                            .bg(rgb(0x3c3e4b))
-                            .child(
-                                div()
-                                    .w(relative((bytes as f32 / limit as f32).min(1.)))
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(rgb(0x828afb)),
-                            ),
+                d.when(!compact, |d| {
+                    d.child(
+                        label(self.tr("Daily uploads"))
+                            .truncate()
+                            .when(self.palette().light, |d| {
+                                d.text_color(rgb(self.palette().muted))
+                            }),
                     )
-                    .child(label(format!("{} / {}", pretty(bytes), pretty(limit))).truncate())
+                })
+                .child(
+                    div()
+                        .min_w(px(12.))
+                        .w(px(if compact { 48. } else { 100. }))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgb(0x3c3e4b))
+                        .child(
+                            div()
+                                .w(relative((bytes as f32 / limit as f32).min(1.)))
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(0x828afb)),
+                        ),
+                )
+                .child(
+                    label(format!("{} / {}", pretty(bytes), pretty(limit)))
+                        .flex_none()
+                        .when(self.palette().light, |d| {
+                            d.text_color(rgb(self.palette().muted))
+                        }),
+                )
             })
             .child(
-                call_ui::control("all-transfers", "info", "View transfers and limits", false)
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.files.open = true;
-                        cx.notify()
-                    })),
+                call_ui::control(
+                    "all-transfers",
+                    "info",
+                    self.tr("View transfers and limits"),
+                    false,
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.files.open = true;
+                    cx.notify()
+                })),
             );
         bar.child(meter)
     }
@@ -824,7 +866,8 @@ impl Desktop {
         let conversation = self.current.clone();
         Textarea::new(&self.composer)
             .appearance(false)
-            .aria_label("Message")
+            .text_color(rgb(self.palette().text))
+            .aria_label(self.tr("Message"))
             .on_paste(move |item, _, cx| {
                 if !item.entries().iter().any(|e| {
                     matches!(

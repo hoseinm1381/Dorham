@@ -72,8 +72,29 @@ fn remote_id(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
+fn windows_device(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "NUL" | "AUX" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
 pub fn supported(name: &str) -> bool {
     !name.is_empty()
+        && !windows_device(name)
         && name.chars().count() <= 180
         && !name
             .chars()
@@ -125,6 +146,9 @@ pub fn run(f: impl std::future::Future<Output = ()> + Send + 'static) {
         .spawn(f);
 }
 impl Endpoint {
+    pub(crate) fn asset_client(&self) -> reqwest::Client {
+        self.client.clone()
+    }
     pub fn from_live(
         origin: &str,
         h: &voice::Live,
@@ -698,5 +722,29 @@ impl Job {
             self.state = Stage::Ready
         }
         self
+    }
+}
+
+#[test]
+fn windows_attachment_names_do_not_target_devices() {
+    for name in [
+        "prn.txt",
+        "NUL.backup.png",
+        "Aux .zip",
+        "lpt4.md",
+        "COM³.csv",
+        "conin$.json",
+        "temp/secret.pdf",
+    ] {
+        assert!(!supported(name), "{name}")
+    }
+    for name in [
+        "connect.txt",
+        "موسیقی.mp3",
+        "Photo 1.png",
+        "LPT101.md",
+        "archive.7z",
+    ] {
+        assert!(supported(name), "{name}")
     }
 }

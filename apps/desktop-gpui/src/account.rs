@@ -9,6 +9,12 @@ use voice::{Action, Signal};
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Saved {
+    activity: activities::Preferences,
+    preferences: settings::Preferences,
+    tts_muted: bool,
+    flagged: HashMap<String, String>,
+    recent: Vec<String>,
+    collapsed: HashSet<String>,
     drafts: HashMap<String, String>,
     pending: Option<Pending>,
     queue: Vec<Pending>,
@@ -24,6 +30,8 @@ struct Saved {
 }
 #[derive(Default)]
 pub struct Local {
+    pub collapsed: HashSet<String>,
+    pub profile_issue: Option<String>,
     pub vault: Option<vault::Vault>,
     pub restoring: bool,
     draft_change: u64,
@@ -51,6 +59,9 @@ pub struct Realtime {
     pub id: u64,
     pub socket: bool,
     pub online: HashSet<String>,
+    pub peak: u32,
+    pub since: Option<Instant>,
+    pub last_stats: Option<Instant>,
     pub latencies: Value,
     pub directory: Vec<Value>,
     pub call: voice::Call,
@@ -70,6 +81,10 @@ impl Desktop {
         self.persist_local(cx);
     }
     pub fn persist_local(&mut self, cx: &App) -> bool {
+        if let Some(message) = &self.local.profile_issue {
+            self.error = message.clone();
+            return false;
+        }
         let (Some(me), Some(v)) = (&self.me, &self.local.vault) else {
             return false;
         };
@@ -83,6 +98,12 @@ impl Desktop {
             }
         }
         let saved = Saved {
+            tts_muted: self.speech.disabled,
+            flagged: self.chat.browse.flagged.clone(),
+            recent: self.chat.browse.recent.clone(),
+            activity: self.activity.preferences.clone(),
+            preferences: self.preferences.clone(),
+            collapsed: self.local.collapsed.clone(),
             drafts,
             pending: None,
             queue: self.chat.queue.clone(),
@@ -169,9 +190,31 @@ impl Desktop {
             self.rows.clear();
             self.drafts.clear();
             self.chat = Default::default();
-            if let Some(v) = &self.local.vault
-                && let Ok(Some(state)) = v.load_scoped::<Saved>(&self.origin, &s.me.id, "account")
+            self.local.profile_issue = None;
+            #[cfg(feature = "loopback-test")]
+            if std::env::var_os("DORHAM_FIXTURE_LIGHT").is_some() {
+                self.preferences.theme = "light".into()
+            }
+            let stored = self
+                .local
+                .vault
+                .as_ref()
+                .map(|v| v.load_scoped::<Saved>(&self.origin, &s.me.id, "account"));
+            if let Some(Err(_)) = &stored {
+                self.local.profile_issue=Some("Windows couldn’t read your saved preferences or drafts. Reopen Dorham to retry. Your saved sign-in and local data have been kept.".into());
+            }
+            if matches!(stored, Some(Ok(None)))
+                && let Some(v) = &self.local.vault
             {
+                self.files.folder = v.initial_download_folder(&self.origin, &s.me.id);
+            }
+            if let Some(Ok(Some(state))) = stored {
+                self.speech.disabled = state.tts_muted;
+                self.chat.browse.flagged = state.flagged;
+                self.chat.browse.recent = state.recent;
+                self.activity.preferences = state.activity;
+                self.preferences = state.preferences;
+                self.local.collapsed = state.collapsed;
                 self.drafts = state.drafts;
                 self.show_members = !state.hidden_members;
                 self.chat.queue = state
@@ -203,6 +246,19 @@ impl Desktop {
             .or(self.rooms.first())
             .map(|r| r.id.clone())
             .unwrap_or_default();
+        let next = if let Some(into) = self.navigate_after.take() {
+            self.rooms
+                .iter()
+                .find(|r| {
+                    (into["id"] == r.server
+                        && (!into["channelId"].is_string() || into["channelId"] == r.channel))
+                        || into["dm"] == r.id
+                })
+                .map(|r| r.id.clone())
+                .unwrap_or(next)
+        } else {
+            next
+        };
         if first || next != self.current {
             if first {
                 self.current.clear()
@@ -244,6 +300,25 @@ impl Desktop {
         }
     }
     pub fn result(&mut self, tag: &str, r: wire::Reply, _w: &mut Window, _cx: &mut Context<Self>) {
+        if tag.starts_with("activity/") {
+            self.activity_background(tag, r, _w, _cx);
+            return;
+        }
+        if let Some(id) = tag.strip_prefix("loss/") {
+            if id == self.panel.id && self.panel.kind == "connection" && self.rt.call.connected {
+                self.panel.data = r.unwrap_or_default();
+                _cx.notify()
+            }
+            return;
+        }
+        if tag.starts_with("ui/") {
+            self.panel_result(tag, r, _w, _cx);
+            return;
+        }
+        if tag.starts_with("chat/") {
+            self.chat_response(tag, r, _w, _cx);
+            return;
+        }
         if tag.starts_with("share:") {
             match r {
                 Ok(data) => self.screen_event(tag, data, _cx),
@@ -268,6 +343,7 @@ impl Desktop {
         };
         match tag {
             "allowance" => self.files.usage = v,
+            "features" => self.catalog = v,
             "presence" => {
                 self.rt.online = v["online"]
                     .as_array()
@@ -294,10 +370,18 @@ impl Desktop {
             Signal::Refresh => {
                 let _ = self.tx.send(Command::Renew);
             }
+            Signal::Meter(n) => self.rt.peak = n,
             Signal::Online(online) => {
                 let reconnect = online && !self.rt.socket;
                 self.rt.socket = online;
                 if reconnect {
+                    self.rt.since = Some(Instant::now())
+                } else if !online {
+                    self.rt.since = None;
+                    self.rt.latencies = Value::Null;
+                }
+                if reconnect {
+                    self.fetch_invites();
                     self.request("presence", "GET", "/presence", None);
                     self.drive_files(cx);
                     self.fetch_thumbs();
@@ -305,6 +389,9 @@ impl Desktop {
                 }
             }
             Signal::Call(call) => {
+                if self.rt.call.epoch != call.epoch || call.deaf() || !call.connected {
+                    self.stop_speech()
+                }
                 if call.active() {
                     self.rt.transfer = Value::Null;
                 }
@@ -318,7 +405,18 @@ impl Desktop {
                     self.screens.busy = false;
                     self.screens.preview = false;
                 }
+                if call.connected != self.rt.call.connected {
+                    self.sound_cue(if call.connected { "join" } else { "leave" })
+                } else if call.connected && call.muted() != self.rt.call.muted() {
+                    self.sound_cue(if call.muted() { "mute" } else { "unmute" })
+                }
+                let refresh_activity = self.rt.call.deaf() != call.deaf()
+                    || self.rt.call.connected != call.connected
+                    || self.rt.call.epoch != call.epoch;
                 self.rt.call = call;
+                if refresh_activity {
+                    self.activity_tick(w, cx)
+                }
                 self.screen_sync(w, cx);
             }
             Signal::Publishing(epoch, data) => {
@@ -334,6 +432,13 @@ impl Desktop {
             }
             Signal::Reply(tag, r) => self.result(&tag, r, w, cx),
             Signal::Push(name, data) => match name.as_str() {
+                tag if ["game:", "chess:", "music:", "soundboard:"]
+                    .iter()
+                    .any(|prefix| tag.starts_with(prefix)) =>
+                {
+                    self.activity_push(tag, &data, w, cx)
+                }
+                tag if tag.starts_with("voice:tts") => self.speech_push(tag, data, cx),
                 tag if tag.starts_with("share:") => self.screen_event(tag, data, cx),
                 "presence" => {
                     if let Some(id) = data["userId"].as_str() {
@@ -365,6 +470,27 @@ impl Desktop {
                     let _ = self.tx.send(Command::Reload);
                 }
                 "conversation:event" => {
+                    if let Some((title, body)) = self.settings_alert(&data, w) {
+                        self.sound_cue("message");
+                        if self.preferences.desktop_alerts
+                            && let Some(room) = data["conversationId"].as_str()
+                        {
+                            self.windows_notice(room, title, body)
+                        }
+                    }
+                    if data["payload"]["sequence"] == data["sequence"]
+                        && let (Some(id), Some(seq)) =
+                            (data["conversationId"].as_str(), data["sequence"].as_u64())
+                        && self.rooms.iter().any(|r| r.id == id)
+                    {
+                        let seen = self.snapshot.unread[id]["sequence"]
+                            .as_u64()
+                            .unwrap_or_default();
+                        self.snapshot.unread[id]["sequence"] = json!(seen.max(seq));
+                        if data["payload"]["author"]["id"] == self.snapshot.me.id {
+                            self.chat.browse.reads.insert(id.into(), seen.max(seq));
+                        }
+                    }
                     if data["conversationId"] == self.current {
                         if data["kind"] == "message"
                             && let Ok(m) =
@@ -374,6 +500,7 @@ impl Desktop {
                                 self.scroll.max_offset().y + self.scroll.offset().y < px(32.);
                             self.rt.typing.remove(&m.author.id);
                             merge(&mut self.rows, &self.current, vec![m]);
+                            self.fetch_invites();
                             self.fetch_thumbs();
                             if tail {
                                 self.scroll.scroll_to_bottom()
@@ -394,7 +521,10 @@ impl Desktop {
                 _ => {}
             },
             #[cfg(any(test, feature = "loopback-test"))]
-            Signal::Audio(_) => {}
+            Signal::Audio(frames) => {
+                // The window fixture consumes decoded frames silently.
+                let _ = frames;
+            }
         }
     }
     pub fn offline_bar(&self, cx: &Context<Self>) -> Div {
@@ -407,13 +537,17 @@ impl Desktop {
             .items_center()
             .justify_between()
             .gap_2()
-            .child("Offline · Saved messages are available. Reconnecting…")
+            .child(self.tr("Offline · Saved messages are available. Reconnecting…"))
             .child(
-                button("reconnect", "Retry now", false).on_click(cx.listener(|v, _, _, cx| {
-                    v.route = "Connecting…";
-                    let _ = v.tx.send(Command::Connect);
-                    cx.notify()
-                })),
+                button("reconnect", self.tr("Retry now"), false).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.route = "Connecting…";
+                        v.access.offline = false;
+                        v.access.started = Some(Instant::now());
+                        let _ = v.tx.send(Command::Connect);
+                        cx.notify()
+                    },
+                )),
             )
     }
 }

@@ -69,6 +69,9 @@ fn fetch(client: &Client, origin: &str, path: &str) -> Option<Picture> {
     decode(&bytes, 192)
 }
 impl Art {
+    pub fn clear(&self) {
+        self.entries.borrow_mut().clear()
+    }
     pub fn start(
         client: Option<&Client>,
         origin: &str,
@@ -110,7 +113,9 @@ impl Art {
     }
     pub fn accept(&self, path: &str, image: Option<Picture>) {
         if let Some(slot) = self.entries.borrow_mut().get_mut(path) {
-            slot.image = image
+            if image.is_some() || slot.image.is_none() {
+                slot.image = image
+            }
         }
     }
     pub fn get(&self, source: Option<&str>) -> Option<Picture> {
@@ -159,6 +164,7 @@ impl Desktop {
             .items_center()
             .justify_center()
             .bg(hsla(hue as f32 / 360., 0.26, 0.35, 1.))
+            .text_color(rgb(0xf7f8ff))
             .rounded(radius)
             .font_weight(FontWeight::BOLD)
             .text_size(px((size * 0.35).clamp(10., 22.)));

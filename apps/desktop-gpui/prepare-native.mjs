@@ -16,6 +16,7 @@ mkdirSync(parent,{recursive:true});
 const cached=resolve(parent,lib+".crate");
 let archive=existsSync(source)?source:cached;
 if(!existsSync(archive)){
+    assert.ok(!process.argv.includes("--offline"),"Offline mode needs the pinned webrtc-sys crate");
     const response=await fetch("https://static.crates.io/crates/webrtc-sys/"+lib+".crate");
     assert.ok(response.ok,"Cannot download webrtc-sys");
     const bytes=Buffer.from(await response.arrayBuffer());

@@ -24,6 +24,7 @@ pub enum Command {
     Request(String, String, String, Option<Value>),
 }
 pub enum Event {
+    Speech(u64, String, String, Option<crate::speech::Clip>),
     Transfer(crate::transfer::Job),
     Pasted(String, String, Result<crate::transfer::Job, String>),
     Picture(String, String, bool, Option<std::sync::Arc<gpui::Image>>),
@@ -141,7 +142,11 @@ impl Worker {
         let server = origin(&self.session);
         let auth = !self.session.refresh.is_empty() && !self.session.revoked;
         for relay in [self.relay, !self.relay] {
-            if relay && server != ORIGIN {
+            // Changing the route tears down the old transport. A failed HTTP
+            // read alone must never interrupt a working call or live stream.
+            if (relay && server != ORIGIN)
+                || (relay != self.relay && self.live.as_ref().is_some_and(voice::Live::in_call))
+            {
                 continue;
             }
             self.emit(Event::Trying(relay));
@@ -325,6 +330,13 @@ impl Worker {
                 return;
             }
             Command::Route(alternate) => {
+                if self.live.as_ref().is_some_and(voice::Live::in_call) {
+                    self.emit(Event::Error(
+                        "Leave the call before switching routes.".into(),
+                    ));
+                    self.establish();
+                    return;
+                }
                 if self.relay != alternate {
                     self.finish_live();
                     self.relay = alternate

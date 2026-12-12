@@ -13,8 +13,9 @@ use std::{
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 pub struct Media {
+    cutoff: sound::Cutoff,
     pub frames: crate::broadcast::Frames,
-    pub room: Room,
+    pub room: std::sync::Arc<Room>,
     pub events: mpsc::UnboundedReceiver<RoomEvent>,
     pub errors: mpsc::UnboundedReceiver<String>,
     fail: mpsc::UnboundedSender<String>,
@@ -36,6 +37,7 @@ impl Media {
         credentials: &Value,
         settings: Settings,
         test: Option<u32>,
+        cutoff: sound::Cutoff,
     ) -> Result<Self> {
         crate::relay::install();
         let url = credentials["url"]
@@ -92,7 +94,8 @@ impl Media {
             None
         };
         let mut m = Self {
-            room,
+            cutoff,
+            room: std::sync::Arc::new(room),
             events,
             errors,
             fail,
@@ -124,12 +127,31 @@ impl Media {
             self.disable();
             return Ok(());
         }
+        // LiveKit can withdraw a publication independently of the Dorham socket
+        // (for example during a moderator mute). Never reuse that detached track.
+        let local = self.room.local_participant();
+        if self
+            .published
+            .as_ref()
+            .is_some_and(|track| !local.track_publications().contains_key(&track.sid()))
+        {
+            self.disable();
+            self.published = None;
+            self.mic = None;
+        }
         if self.published.is_none() {
+            // The grant may arrive shortly after voice:room allows speaking again.
+            timeout(Duration::from_secs(5), async{
+                while !local.permission().is_some_and(|p|p.can_publish&&(p.can_publish_sources.is_empty()||p.can_publish_sources.contains(&2))){
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+            }).await.map_err(|_|anyhow!("The voice server has not granted microphone access yet. Check speaking permissions and try again."))?;
             let mic = Mic::start(
                 self.settings.clone(),
                 self.mixer.clone(),
                 self.fail.clone(),
                 self.test,
+                self.cutoff.clone(),
             )
             .map_err(|e| anyhow!("{}", sound::device_error(&e.to_string())))?;
             let track = LocalAudioTrack::create_audio_track(
@@ -198,6 +220,9 @@ impl Media {
             for track in p.track_publications().into_values() {
                 let should = match track.source() {
                     TrackSource::Microphone => true,
+                    _ if uid(&identity) == "dorham-music" && track.kind() == TrackKind::Audio => {
+                        true
+                    }
                     TrackSource::Screenshare | TrackSource::ScreenshareAudio => {
                         self.watching.contains(uid(&identity))
                     }

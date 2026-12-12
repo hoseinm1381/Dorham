@@ -7,22 +7,35 @@ import {tmpdir,freemem,totalmem} from "node:os";
 import {setTimeout as delay} from "node:timers/promises";
 import assert from "node:assert/strict";
 const exe=resolve(process.argv[2]||"");
-for(const [flag,key] of Object.entries({"--offline":"DORHAM_TEST_RESTART","--legacy":"DORHAM_TEST_LEGACY","--voice":"DORHAM_FIXTURE_CALL","--media":"DORHAM_MEDIA_TEST"}))if(process.argv.includes(flag))process.env[key]="1";
+for(const [flag,key] of Object.entries({"--chat":"DORHAM_FIXTURE_CHAT","--offline":"DORHAM_TEST_RESTART","--legacy":"DORHAM_TEST_LEGACY","--voice":"DORHAM_FIXTURE_CALL","--media":"DORHAM_MEDIA_TEST"}))if(process.argv.includes(flag))process.env[key]="1";
 assert.ok(process.argv[2] && existsSync(exe),"Supply the compiled Rust test binary");
 const dir=mkdtempSync(join(tmpdir(),"dorham-gpui-"));
 const host="http://127.0.0.1:38473";
 const ram=()=>(totalmem()-freemem())/2**30;
+const panels=process.argv.find(v=>v.startsWith("--panels="))?.slice(9);
+if(panels){
+  assert.match(panels,/^[a-z-]+(?:,[a-z-]+){0,23}$/);
+  process.env.DORHAM_FIXTURE_PANELS=panels;
+}
+if(process.argv.includes("--light"))process.env.DORHAM_FIXTURE_LIGHT="1";
+if(process.argv.includes("--persian"))process.env.DORHAM_FIXTURE_PERSIAN="1";
+if(process.argv.includes("--inbox")){assert.ok(panels?.split(",").includes("inbox"));process.env.DORHAM_FIXTURE_INBOX="1"}
+if(process.argv.includes("--settings-test"))process.env.DORHAM_SETTINGS_TEST="1";
+if(process.argv.includes("--updater-fixture"))process.env.DORHAM_UPDATER_FIXTURE="1";
+if(process.argv.includes("--overlay-fixture"))process.env.DORHAM_OVERLAY_FIXTURE=resolve("artifacts/v250");
 let peak=ram(),test,windows,aborted=false;
 assert.ok(peak<15.5,"RAM threshold reached");
 const useMedia=process.env.DORHAM_MEDIA_TEST==="1";
+const music=process.argv.includes('--music')?(await import('./music-fixture.mjs')).musicFixture(useMedia,dir):{};
+if(process.argv.includes('--music'))process.env.DORHAM_MUSIC_TEST='1';
 const secret=crypto.randomUUID().replaceAll("-","")+crypto.randomUUID().slice(0,8);
 const turnSecret=crypto.randomUUID();
 const turn=useMedia ? spawn(resolve("artifacts/v250/fixture-turn.exe"),[],{cwd:dir,windowsHide:true,stdio:["pipe","ignore","inherit"],env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,DORHAM_FIXTURE_TURN:turnSecret}}):undefined;
 const media=useMedia ? spawn(resolve("artifacts/v250/livekit/livekit-server.exe"),[],{cwd:dir,windowsHide:true,stdio:["ignore","ignore","inherit"],env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,LIVEKIT_CONFIG:[
-"port: 38474","bind_addresses: [127.0.0.1]","rtc:","  node_ip: 127.0.0.1","  use_external_ip: false","  enable_loopback_candidate: true","  tcp_port: 38475","  udp_port: 38476","  ips:","    includes: [127.0.0.1/32]","keys:","  dorhamlocal: "+secret,"logging:",process.env.DORHAM_RTC_LOG==="1"?"  level: info":"  level: error"
+"port: 38474","bind_addresses: [127.0.0.1]","rtc:","  node_ip: 127.0.0.1","  use_external_ip: false","  enable_loopback_candidate: true",...(process.argv.includes("--music")?["  stun_servers: [127.0.0.1:38476]", "  turn_servers:", "    - host: 127.0.0.1", "      port: 38477", "      protocol: tcp", "      username: dorham-fixture", "      credential: " + turnSecret]:[]),"  tcp_port: 38475","  udp_port: 38476","  ips:","    includes: [127.0.0.1/32]","keys:","  dorhamlocal: "+secret,"logging:",process.env.DORHAM_RTC_LOG==="1"?"  level: info":"  level: error"
 ].join("\n")}}):undefined;
 const startServer=()=>spawn(resolve(existsSync("artifacts/v250/dorham.exe")?"artifacts/v250/dorham.exe":"apps/api-go/dist/dorham.exe"),[],{cwd:dir,windowsHide:true,stdio:"inherit",
- env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,DATA_DIR:dir,HOST:"127.0.0.1",SERVER_PORT:"38473",PUBLIC_URL:host,TTS_KEEP_WARM:"false",...(useMedia?{MEDIA_TRANSPORT:"livekit",LIVEKIT_URL:"ws://127.0.0.1:38474",LIVEKIT_API_URL:"http://127.0.0.1:38474",LIVEKIT_API_KEY:"dorhamlocal",LIVEKIT_API_SECRET:secret}:{})}});
+ env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,DATA_DIR:dir,HOST:"127.0.0.1",SERVER_PORT:"38473",PUBLIC_URL:host,TTS_KEEP_WARM:"false",...music,...(useMedia?{MEDIA_TRANSPORT:"livekit",LIVEKIT_URL:"ws://127.0.0.1:38474",LIVEKIT_API_URL:"http://127.0.0.1:38474",LIVEKIT_API_KEY:"dorhamlocal",LIVEKIT_API_SECRET:secret}:{})}});
 let server=startServer();
 const guard=setInterval(()=>{
  peak=Math.max(peak,ram());
@@ -52,7 +65,12 @@ try{
  assert.ok(ports.stdout.split("\n").some(l=>l.includes("127.0.0.1:38477 ") && l.trim().split(/\s+/).at(-1)===String(turn.pid) && l.includes("LISTENING")),"Local TURN did not own its port");
  }
  assert.ok(!aborted);
- if(process.argv[3]==="--window"){
+ if(process.argv[3]==="--window"&&process.argv.includes("--upgrade")){
+   assert.equal(exe,resolve("apps/desktop-gpui/upgrade-test.ps1"));
+   assert.ok(!useMedia&&!panels&&!process.argv.includes("--capture"));
+   test=spawn("pwsh",["-NoProfile","-File",exe],{stdio:"inherit",windowsHide:true,env:{...process.env,DORHAM_FIXTURE_PROFILE:join(dir,"gpui"),DORHAM_FIXTURE_PASSWORD:crypto.randomUUID()}});
+   assert.equal((await once(test,"exit"))[0],0,"Disposable Windows session migration failed");
+ }else if(process.argv[3]==="--window"){
  if(process.argv.includes("--capture")){
    assert.ok(useMedia&&process.env.DORHAM_FIXTURE_CALL==="1");
    const id=crypto.randomUUID();
@@ -69,7 +87,8 @@ try{
  assert.ok(res.ok,path);
  return res.json();
  }
- access=(await request("auth/register",{username:"preview_test",displayName:"Native QA",password})).accessToken;
+ const initial=await request("auth/register",{username:"preview_test",displayName:"Native QA",password,language:process.env.DORHAM_FIXTURE_PERSIAN?"fa-IR":"en-US"});
+ access=initial.accessToken;
  const studio=await request("servers",{name:"Studio"});
  const icon=readFileSync(resolve("apps/web/public/icon-192.png"));
  const files=process.argv.includes("--files");
@@ -81,13 +100,35 @@ try{
  }
 
  const room=(await request("bootstrap")).channels.find(c=>c.kind==="text");
+ if(process.env.DORHAM_FIXTURE_INBOX){
+   const code=(await request("servers/"+studio.id+"/invites",{uses:1,hours:1})).code;
+   access="";
+   const peer=await request("auth/register",{username:"preview_peer",displayName:"Sara",password:crypto.randomUUID()});
+   access=peer.accessToken;
+   await request("invites/join",{code});
+   await request("dms",{userId:initial.user.id});
+   const dm=(await request("bootstrap")).dms.find(d=>d.user.id===initial.user.id);
+   assert.ok(dm);
+   await request("messages",{conversationId:dm.id,content:"سلام، آماده‌ای؟"});
+   access=initial.accessToken;
+ }
  test=spawn("pwsh",["-NoProfile","-File",exe],{stdio:"inherit",windowsHide:true,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret,DORHAM_FIXTURE_PROFILE:join(dir,"gpui"),DORHAM_FIXTURE_PASSWORD:password}});
  assert.equal((await once(test,"exit"))[0],0);
+ if(process.env.DORHAM_FIXTURE_INBOX){assert.equal(readFileSync(join(dir,"gpui","inbox-ok"),"utf8"),"matched");console.log("GPUI unread direct-message inbox passed")}
+ if(process.env.DORHAM_SETTINGS_TEST==="1"){assert.equal(readFileSync(join(dir,"gpui","settings-ok"),"utf8"),"passed");console.log("Settings profile, recovery, preferences and restore verified");}
  if(process.env.DORHAM_FIXTURE_CALL==="1"){assert.equal(readFileSync(join(dir,"gpui","voice-ok"),"utf8"),"connected");console.log("GPUI window joined the local voice room");}
  if(windows){assert.equal(readFileSync(join(dir,"gpui","capture-ok"),"utf8"),"switched");console.log("Windows source previews, screen capture, live window swap and frame validation passed");}
  const rows=(await request("conversations/"+room.conversationId+"/messages")).messages;
  const expected=files?["سلام از دورهم","Image fixture"]:["سلام از دورهم"];
- assert.deepEqual(rows.map(m=>m.content),expected);
+ if(process.env.DORHAM_FIXTURE_CHAT==="1"){
+ assert.deepEqual(rows.map(m=>m.content),["سلام از دورهم","Edited :emoji-happy: @preview_test"]);
+ assert.equal(rows[1].replyTo,rows[0].id);assert.ok(rows[1].editedAt>0);
+ assert.equal(rows[1].reactions[0].emoji,"👍");
+ const pins=await request("conversations/"+room.conversationId+"/pins");
+ assert.deepEqual(pins.messages.map(m=>m.id),[rows[1].id]);
+ assert.equal(readFileSync(join(dir,"gpui","search-ok"),"utf8"),"found");
+ console.log("GPUI reply, edit, reaction, pin and search passed");
+ }else assert.deepEqual(rows.map(m=>m.content),expected);
  if(files){assert.equal(rows[1].attachments.length,1);const file=rows[1].attachments[0];assert.equal(file.name,"tester.png");assert.equal(file.size,icon.length);console.log("GPUI file staging, upload and message attachment passed")}
  console.log("Window login, draft isolation, send and server receipt passed");
  if(process.env.DORHAM_TEST_RESTART==="1"){
@@ -111,7 +152,7 @@ try{
  console.log("Reconnected on disk session alone. Both offline messages received exactly once in order");
  }
  }else{
- test=spawn(exe,["--include-ignored","--test-threads=1",...(process.env.DORHAM_TEST_FILTER?[process.env.DORHAM_TEST_FILTER]:[])],{stdio:"inherit",windowsHide:true,cwd:dir,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret}});
+ test=spawn(exe,["--include-ignored","--test-threads=1","--skip","wire::windows_public_readiness",...(process.env.DORHAM_TEST_FILTER?[process.env.DORHAM_TEST_FILTER]:[])],{stdio:"inherit",windowsHide:true,cwd:dir,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret}});
  const [status]=await once(test,"exit");
  assert.equal(status,0,"GPUI integration tests failed");
  }

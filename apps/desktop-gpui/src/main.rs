@@ -3,30 +3,46 @@ mod api;
 mod auth;
 const TITLE: &str = if cfg!(feature = "loopback-test") {
     "Dorham 2.5 Fixture"
+} else if cfg!(feature = "installed") {
+    "Dorham"
 } else {
     "Dorham 2.5 Preview"
 };
 mod account;
+mod activities;
 mod art;
 mod broadcast;
 mod call_ui;
 mod capture;
 mod chat;
+mod community;
+mod connection;
+mod emoji;
 mod files_ui;
+mod inbox;
 #[cfg(test)]
 mod live_test;
 mod media;
+mod messages;
 mod model;
+mod navigation;
+mod panels;
+mod people;
 mod placement;
 mod relay;
 #[path = "../../desktop-tauri/src/route.rs"]
 mod route;
+mod settings;
 mod sound;
+mod spaces;
+mod speech;
 mod stream_ui;
 mod transfer;
 mod vault;
 mod visual;
 mod voice;
+mod widgets;
+mod windows_ui;
 mod wire;
 mod worker;
 
@@ -40,6 +56,11 @@ use std::collections::HashMap;
 use worker::{Command, Event};
 
 struct Desktop {
+    windows: windows_ui::Integration,
+    activity: activities::Activities,
+    preferences: settings::Preferences,
+    speech: speech::Speech,
+    catalog: serde_json::Value,
     access: auth::Access,
     local: account::Local,
     rt: account::Realtime,
@@ -70,6 +91,8 @@ struct Desktop {
     more: bool,
     drafts: HashMap<String, String>,
     chat: chat::Chat,
+    panel: panels::Panel,
+    navigate_after: Option<serde_json::Value>,
     viewport: Size<Pixels>,
     scroll: ScrollHandle,
     loading: bool,
@@ -87,6 +110,7 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
+        .text_color(rgb(0xf6f7ff))
         .bg(rgb(if primary { 0x6355df } else { 0x303443 }))
         .hover(move |d| d.bg(rgb(if primary { 0x7667ef } else { 0x414759 })))
         .child(label)
@@ -149,6 +173,11 @@ impl Desktop {
         .detach();
         let _ = tx.send(Command::Connect);
         Self {
+            windows: windows_ui::Integration::start(w, cx),
+            activity: Default::default(),
+            preferences: Default::default(),
+            speech: Default::default(),
+            catalog: Default::default(),
             access: auth::Access::new(w, cx),
             local: Default::default(),
             rt: Default::default(),
@@ -182,6 +211,8 @@ impl Desktop {
             more: false,
             drafts: HashMap::new(),
             chat: Default::default(),
+            panel: Default::default(),
+            navigate_after: None,
             viewport: Default::default(),
             scroll: ScrollHandle::new(),
             loading: false,
@@ -200,7 +231,25 @@ impl Desktop {
             w,
             cx,
         );
+        if self.current != id {
+            self.chat.browse.pin_ids.clear();
+            self.chat.browse.highlighted = None;
+            self.chat.browse.pending.clear();
+        }
         self.current = id.clone();
+        if !id.is_empty() {
+            self.chat.browse.recent.retain(|i| i != &id);
+            self.chat.browse.recent.insert(0, id.clone());
+            self.chat.browse.recent.truncate(32);
+        }
+        let title = self
+            .rooms
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| format!("{} {}", self.tr("Message"), r.title.replace("#  ", "#")))
+            .unwrap_or_else(|| self.tr("Write a message").into());
+        self.composer
+            .update(cx, |v, cx| v.set_placeholder(title, w, cx));
         if self.screens.expanded {
             self.expand_screen(w, false)
         }
@@ -232,6 +281,9 @@ impl Desktop {
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
         match e {
+            Event::Speech(generation, id, epoch, clip) => {
+                self.play_speech(generation, id, epoch, clip)
+            }
             Event::Pasted(user, room, r) if user == self.snapshot.me.id => {
                 self.pasted(&room, r, cx)
             }
@@ -274,6 +326,7 @@ impl Desktop {
             }
             Event::Codes(codes) => self.access.codes = codes,
             Event::Trying(relay) => {
+                self.access.phase_started = std::time::Instant::now();
                 self.access.relay = relay;
                 if !self.access.offline {
                     self.access
@@ -287,6 +340,11 @@ impl Desktop {
                 self.local.restoring = true;
             }
             Event::Connected(name, origin, art, restoring) => {
+                if let Some(requested) = self.access.route_requested.take() {
+                    self.access.fallback = (requested != (name == "Botkeep")).then_some(requested);
+                } else {
+                    self.access.fallback = None;
+                }
                 self.access.started = None;
                 self.access.offline = false;
                 self.origin = origin;
@@ -354,6 +412,14 @@ impl Desktop {
                 self.accept_snapshot(s, w, cx);
                 self.chat.synced = online;
                 if online {
+                    self.request(
+                        "features",
+                        "GET",
+                        "/features?platform=windows&version=2.5.0",
+                        None,
+                    )
+                }
+                if online {
                     self.drive_outbox(cx);
                     self.resume_files(cx);
                 }
@@ -374,6 +440,10 @@ impl Desktop {
                 self.members.clear();
                 self.busy = false;
                 self.me = None;
+                self.activity = Default::default();
+                self.preferences = Default::default();
+                self.speech = Default::default();
+                self.catalog = Default::default();
                 self.snapshot = Default::default();
                 self.rooms.clear();
                 self.rows.clear();
@@ -381,11 +451,26 @@ impl Desktop {
                 self.current.clear();
                 self.drafts.clear();
                 self.chat = Default::default();
+                self.panel = Default::default();
+                self.navigate_after = None;
                 compose_text(&self.composer, String::new(), w, cx);
                 field(&self.password, String::new(), w, cx);
                 field(&self.user, String::new(), w, cx);
             }
             Event::Rows(id, h, older, replace) if self.current == id => {
+                if !older {
+                    let seq = self.snapshot.unread[&id]["sequence"]
+                        .as_u64()
+                        .unwrap_or_default()
+                        .max(
+                            h.messages
+                                .iter()
+                                .map(|m| m.sequence)
+                                .max()
+                                .unwrap_or_default(),
+                        );
+                    self.snapshot.unread[&id]["sequence"] = serde_json::json!(seq);
+                }
                 if replace {
                     self.rows.clear();
                 }
@@ -397,6 +482,7 @@ impl Desktop {
                 self.loading = false;
                 self.error.clear();
                 merge(&mut self.rows, &id, h.messages);
+                self.fetch_invites();
                 self.fetch_thumbs();
                 #[cfg(feature = "loopback-test")]
                 if replace
@@ -422,8 +508,11 @@ impl Desktop {
             Event::Sent(p, response, status) => self.receipt(p, response, status, w, cx),
             Event::Result(tag, r) => self.result(&tag, r, w, cx),
             Event::Live(id, h) => {
+                self.rt.socket = false;
+                self.rt.since = None;
                 self.rt.id = id;
                 self.rt.live = Some(h);
+                self.action(voice::Action::ManualMic(self.windows_manual_mic()));
                 self.connect_files(cx);
                 self.configure_audio();
             }
@@ -461,13 +550,24 @@ impl Render for Desktop {
         let root = div()
             .size_full()
             .flex()
-            .bg(rgb(if self.legacy { 0x202431 } else { 0x202126 }))
-            .text_size(px(if self.legacy { 13. } else { 14. }))
-            .text_color(rgb(0xf1f2fa))
-            .font_family("Segoe UI");
+            .bg(rgb(self.palette().main))
+            .text_size(px(if self.preferences.large_text {
+                16.
+            } else if self.legacy {
+                13.
+            } else {
+                14.
+            }))
+            .text_color(rgb(self.palette().text))
+            .font_family("Segoe UI")
+            .capture_key_down(cx.listener(|v, ev: &KeyDownEvent, w, cx| v.shortcuts(ev, w, cx)));
         let error = div()
             .text_sm()
-            .text_color(rgb(0xffa49b))
+            .text_color(rgb(if self.palette().light && self.me.is_some() {
+                0xa92730
+            } else {
+                0xffa49b
+            }))
             .child(self.error.clone());
         let width = window.viewport_size().width;
         if self.viewport != window.viewport_size() {
@@ -503,7 +603,7 @@ impl Render for Desktop {
             .py_3();
         if self.more {
             feed = feed.child(
-                button("older", "Earlier messages", false).on_click(cx.listener(
+                button("older", self.tr("Earlier messages"), false).on_click(cx.listener(
                     |this, _, _, _| {
                         if let Some(first) = this.rows.first() {
                             let _ = this.tx.send(Command::Older(first.sequence));
@@ -520,65 +620,19 @@ impl Render for Desktop {
             feed = feed.child(self.intro(r))
         }
         if self.rows.is_empty() && (room.is_none() || self.loading) {
-            feed = feed.child(muted(if self.loading {
-                "Loading messages…"
-            } else {
-                "Join a channel or start a DM in Dorham, then refresh."
-            }))
-        }
-        for row in &self.rows {
-            let mine = row.author.id == me.id;
-            let mut msg = div().py_2().flex().flex_col().gap_1().child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if mine { 0x9c92ff } else { 0x6adcc2 }))
-                            .child(row.author.display_name.clone()),
-                    )
-                    .child(muted(time_label(row.created_at))),
-            );
-            if row.deleted {
-                msg = msg.child(muted("Message deleted"))
-            } else {
-                let rtl = row
-                    .content
-                    .chars()
-                    .find(|c| c.is_alphabetic())
-                    .is_some_and(|c| ('\u{0590}'..='\u{08ff}').contains(&c));
-                msg = msg.child(
-                    div()
-                        .w_full()
-                        .when(rtl, |d| d.text_right())
-                        .child(row.content.clone()),
-                );
-                for file in &row.attachments {
-                    msg = msg.child(
-                        div()
-                            .id(format!("attachment-{}", file["id"]))
-                            .child(self.attachment(file, cx)),
-                    );
-                }
-                for reaction in &row.reactions {
-                    msg = msg.child(muted(format!(
-                        "{}  {}",
-                        reaction["emoji"].as_str().unwrap_or(""),
-                        reaction["userIds"].as_array().map_or(0, Vec::len)
-                    )))
-                }
-            }
             feed = feed.child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_start()
-                    .child(self.portrait(&row.author, 40., false).mt_2())
-                    .child(msg.flex_1().min_w_0()),
-            );
+                muted(self.tr(if self.loading {
+                    "Loading messages…"
+                } else {
+                    "Create a server, join with an invite, or start a conversation."
+                }))
+                .when(self.palette().light, |d| d.text_color(rgb(0x444955))),
+            )
+        }
+        for (i, row) in self.rows.iter().enumerate() {
+            let previous = i.checked_sub(1).and_then(|n| self.rows.get(n));
+            let grouped = previous.is_some_and(|p| messages::group_messages(p, row));
+            feed = feed.child(self.message_row(row, grouped, cx));
         }
         let mut main = div()
             .flex_1()
@@ -588,6 +642,15 @@ impl Render for Desktop {
             .flex_col()
             .child(self.top(room, cx, width))
             .when(self.route == "Offline", |d| d.child(self.offline_bar(cx)))
+            .when_some(self.local.profile_issue.clone(), |d, message| {
+                d.child(
+                    muted(message)
+                        .px_3()
+                        .py_2()
+                        .bg(rgb(0x43332a))
+                        .text_color(rgb(0xffcd95)),
+                )
+            })
             .when(self.rt.stage, |d| {
                 d.child(self.stage(room, width, window.viewport_size().height, cx))
             })
@@ -602,11 +665,18 @@ impl Render for Desktop {
         } else if room.is_some_and(|r| r.writable) {
             main = main.child(self.compose(cx));
         } else if room.is_some() {
-            main = main.child(div().p_4().child(muted("Read only")))
+            main = main.child(
+                div().p_4().child(
+                    muted(self.tr("Read only"))
+                        .when(self.palette().light, |d| d.text_color(rgb(0x444955))),
+                ),
+            )
         }
         root.relative()
             .when(
                 !self.picker_open()
+                    && self.chat.browse.page.is_none()
+                    && !self.panel.active()
                     && !self.files.open
                     && self.rt.prompt.is_none()
                     && self.files.viewer.is_none(),
@@ -627,9 +697,13 @@ impl Render for Desktop {
                     && self.show_members
                     && !self.server.is_empty()
                     && !self.screens.expanded,
-                |d| d.child(self.roster()),
+                |d| d.child(self.roster(cx)),
             )
             .child(self.access_overlay(cx))
+            .when(self.chat.browse.page.is_some(), |d| {
+                d.child(self.render_chat_view(cx))
+            })
+            .when(self.panel.active(), |d| d.child(self.render_panel(cx)))
             .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)))
             .when(self.picker_open(), |d| d.child(self.picker(cx)))
             .when(self.files.open, |d| d.child(self.transfers_panel(cx)))
@@ -677,6 +751,8 @@ fn main() {
             0,
             if cfg!(feature = "loopback-test") {
                 w!("Local\\DorhamGPUI25Fixture")
+            } else if cfg!(feature = "installed") {
+                w!("Local\\DorhamNative")
             } else {
                 w!("Local\\DorhamGPUI25Preview")
             },
@@ -692,6 +768,8 @@ fn main() {
                 std::ptr::null(),
                 if cfg!(feature = "loopback-test") {
                     w!("Dorham 2.5 Fixture")
+                } else if cfg!(feature = "installed") {
+                    w!("Dorham")
                 } else {
                     w!("Dorham 2.5 Preview")
                 },
@@ -699,6 +777,8 @@ fn main() {
             if !hwnd.is_null() {
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
+                } else if IsWindowVisible(hwnd) == 0 {
+                    ShowWindow(hwnd, SW_SHOW);
                 }
                 SetForegroundWindow(hwnd);
             }
@@ -733,9 +813,14 @@ fn main() {
                     let view = cx.new(|cx| Desktop::new(w, cx));
                     let closing = view.downgrade();
                     w.on_window_should_close(cx, move |w, cx| {
-                        let _ = closing.update(cx, |v, cx| v.save_local(cx));
+                        let allow = closing
+                            .update(cx, |v, cx| {
+                                v.save_local(cx);
+                                v.windows_close(w, cx)
+                            })
+                            .unwrap_or(true);
                         placement::save(w.window_bounds());
-                        true
+                        allow
                     });
                     cx.new(|cx| Root::new(view, w, cx))
                 },

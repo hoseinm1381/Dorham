@@ -8,6 +8,8 @@ use uuid::Uuid;
 pub struct User {
     pub username: String,
     pub bio: String,
+    pub tags: Vec<Value>,
+    pub deleted: bool,
     pub avatar: Option<String>,
     pub profile_frame: Option<String>,
     pub profile_badge: Option<String>,
@@ -46,6 +48,9 @@ pub struct Channel {
     pub public_id: Option<String>,
     pub user_limit: Option<u32>,
     pub locked: bool,
+    pub tag_mode: String,
+    pub required_tags: Vec<String>,
+    pub timeout_until: Option<i64>,
     pub server_id: String,
     pub name: String,
     pub conversation_id: Option<String>,
@@ -74,6 +79,7 @@ pub struct Snapshot {
     pub media_transport: String,
     pub direct_calls: bool,
     pub screen_policy: Value,
+    pub limits: Value,
     pub me: User,
     pub servers: Vec<Server>,
     pub channels: Vec<Channel>,
@@ -122,7 +128,7 @@ impl Snapshot {
                 group: "Direct messages".into(),
                 title: dm.user.display_name.clone(),
                 id: dm.id.clone(),
-                writable: !dm.blocked,
+                writable: !dm.blocked && !dm.user.deleted,
             });
         }
         out
