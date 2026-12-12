@@ -60,6 +60,7 @@ export class DeferredTransport implements MediaTransport {
   async setShareQuality(quality: ScreenQuality, bandwidth?:number) { await this.inner?.setShareQuality(quality,bandwidth); }
   async stopShare() { await this.inner?.stopShare(); }
   get stopShareAudio() { return this.inner?.stopShareAudio?.bind(this.inner); }
+  get switchShareSource() { return this.inner?.switchShareSource?.bind(this.inner); }
   async getConnectionQuality() { return this.inner?.getConnectionQuality?.(); }
   async subscribe(share: Share, enabled: boolean) { await this.inner?.subscribe(share, enabled); }
   async getStats() { return await this.inner?.getStats() || {}; }

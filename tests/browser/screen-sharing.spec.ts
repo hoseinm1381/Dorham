@@ -1,4 +1,4 @@
-import { completeRecovery } from './recovery-helper';
+import { completeRecovery, watchStreamControl } from './recovery-helper';
 import {devices,test,expect,type Page} from '@playwright/test';
 import {writeFile} from 'node:fs/promises';
 import webPackage from '../../apps/web/package.json' with { type: 'json' };
@@ -18,6 +18,7 @@ async function instrument(p:Page){await p.addInitScript(()=>{
   const senderStats = RTCRtpSender.prototype.getStats;
   RTCRtpSender.prototype.getStats = async function () { return measuredStats(await senderStats.call(this)); };
   const Peer=RTCPeerConnection;(window as any).__sharePeers=[];(window as any).RTCPeerConnection=new Proxy(Peer,{construct(T,args){const pc=new T(args[0]);(window as any).__sharePeers.push(pc);
+    pc.addEventListener('connectionstatechange', () => { if (['disconnected', 'failed'].includes(pc.connectionState)) ((window as any).__mediaDrops ??= []).push(pc.connectionState); });
     const stats = pc.getStats.bind(pc);
     pc.getStats = async selector => measuredStats(await stats(selector));
     return pc;}});
@@ -26,6 +27,7 @@ async function instrument(p:Page){await p.addInitScript(()=>{
 async function limits(p:Page){return p.evaluate(()=>(window as any).__sharePeers.flatMap((pc:RTCPeerConnection)=>pc.getSenders().filter(sender=>sender.track?.kind==='video').flatMap(sender=>sender.getParameters().encodings.map(e=>({bitrate:e.maxBitrate,fps:e.maxFramerate})))));}
 
 async function configure(p:Page, quality:string, bitrate:number, starting=false, sound=false){
+  if (starting) await p.bringToFront();
   await p.getByRole('button',{name:starting?'Share screen':'Adjust sharing settings',exact:true}).click();
   const popup=p.getByRole('dialog',{name:'Screen sharing',exact:true});
   await popup.getByRole('button',{name:'Advanced',exact:true}).click();
@@ -38,7 +40,10 @@ async function configure(p:Page, quality:string, bitrate:number, starting=false,
     if (!sound) await shareSound.uncheck();
   }
   await popup.getByRole('button',{name:starting?'Choose screen':'Apply sharing settings',exact:true}).click();
-  await expect(popup).toBeHidden();
+  await expect(popup).toBeHidden().catch(async cause => {
+    const notice = await p.locator('.toast[role="alert"]').textContent({ timeout: 500 }).catch(() => '');
+    throw new Error(notice || 'The screen capture setup did not close.', { cause });
+  });
 }
 test('sharing popup applies every bandwidth live without recapture and preserves leases, rewatching and saved preferences',async({browser})=>{
   const contexts=await Promise.all([browser.newContext({permissions:['microphone']}),browser.newContext({permissions:['microphone']})]),[a,b]=await Promise.all(contexts.map(c=>c.newPage())),errors:string[]=[];
@@ -48,12 +53,15 @@ test('sharing popup applies every bandwidth live without recapture and preserves
     for(const p of [a,b]){await p.getByRole('button',{name:'Open Sharing controls',exact:true}).click();await p.getByRole('button',{name:'Lounge',exact:true}).click();}
     for(const p of [a,b]){await expect(p.locator('.voice-card')).toHaveCount(0);await expect(p.getByRole('button',{name:'Voice controls',exact:true})).toHaveCount(0);await expect(p.getByRole('button',{name:'Minimize voice',exact:true})).toHaveCount(0);await expect(p.locator('.voice-mini-members button')).toHaveCount(2);}
     const withAudio=process.env.MEDIA_TRANSPORT==='livekit',reserve=withAudio?48000:0;
+    if (withAudio) await a.evaluate(() => { (window as any).__outgoingBits = 8000000; });
     await expect(a.getByRole('combobox',{name:'Screen bandwidth',exact:true})).toHaveCount(0);await configure(a,'480p30',1500000,true,withAudio);
     const stage = a.getByRole('region', { name: 'Voice channel' });
     const controlBar = stage.locator('.own-share');
+    const shareSettings = stage.getByRole('button', { name: 'Screen share settings', exact: true });
+    if (await shareSettings.isVisible()) await shareSettings.click();
     await expect(controlBar.getByRole('checkbox', { name: 'Preview my screen' })).toBeVisible();
     await expect(controlBar.getByRole('checkbox', { name: 'Allow live pointers' })).toBeVisible();
-    expect((await stage.boundingBox())?.height).toBeLessThan(100);
+    expect((await controlBar.boundingBox())?.height).toBeLessThan(100);
     const evidence = `artifacts/v${webPackage.version}/output/playwright`;
     await stage.screenshot({ path: `${evidence}/share-toolbar-desktop.png` });
     const desktopSize = a.viewportSize()!;
@@ -62,9 +70,9 @@ test('sharing popup applies every bandwidth live without recapture and preserves
     expect(await stage.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await stage.screenshot({ path: `${evidence}/share-toolbar-phone.png` });
     await a.setViewportSize(desktopSize);
-    await expect(b.getByRole('button',{name:'Watch stream',exact:true})).toBeVisible();
+    await expect(watchStreamControl(b)).toBeVisible();
     await a.getByRole('checkbox',{name:'Preview my screen',exact:true}).check();await expect.poll(()=>a.locator('.screen video').evaluate((v:HTMLVideoElement)=>v.videoHeight)).toBe(480);await a.getByRole('button',{name:'Stop watching stream',exact:true}).click();await expect(a.locator('.screen video')).toHaveCount(0);await expect(a.getByRole('button',{name:'Stop sharing',exact:true})).toBeVisible();
-    await b.getByRole('button',{name:'Watch stream',exact:true}).click();await expect.poll(()=>b.locator('.screen video').evaluate((v:HTMLVideoElement)=>v.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(5);
+    await watchStreamControl(b).click();await expect.poll(()=>b.locator('.screen video').evaluate((v:HTMLVideoElement)=>v.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(5);
     const playerControls = b.locator('.screen-controls');
     if (withAudio) await expect(playerControls.getByRole('slider', { name: 'Stream sound volume' })).toBeVisible();
     else await expect(playerControls.getByText('Video only')).toBeVisible();
@@ -72,14 +80,14 @@ test('sharing popup applies every bandwidth live without recapture and preserves
     await expect(viewerBadge).toHaveAttribute('aria-label', 'Stream viewers · 1', { timeout: 10000 });
     await viewerBadge.click();
     await expect(a.locator('.stream-audience-list')).toContainText('ShareB'+suffix);
-    await expect(b.locator('.stream-audience')).toHaveCount(0);
+    await expect(b.locator('.stream-audience')).toBeHidden();
     await viewerBadge.click();
     await expect.poll(()=>limits(a)).toEqual([{bitrate:1500000-reserve,fps:30}]);expect(await a.evaluate(()=>(window as any).__captures[0].video.height.ideal)).toBe(480);
     const channel=(await api(a,'/bootstrap')).channels.find((c:any)=>c.kind==='voice'),lease=(await api(a,`/voice/${channel.id}`)).shares[0].id;
     const results=[];for(const n of [300000,450000,600000,750000,900000,1050000,1200000,1350000,1500000]){await configure(a,'480p30',n);await expect.poll(()=>limits(a)).toEqual([{bitrate:n-reserve,fps:30}]);results.push(await limits(a));}
     await configure(a,'720p15',1500000);await expect.poll(()=>limits(a)).toEqual([{bitrate:1500000-reserve,fps:15}]);await configure(a,'480p30',1500000);await expect.poll(()=>limits(a)).toEqual([{bitrate:1500000-reserve,fps:30}]);
     expect((await api(a,`/voice/${channel.id}`)).shares[0].id).toBe(lease);expect(await a.evaluate(()=>(window as any).__captures.length)).toBe(1);
-    await b.getByRole('button',{name:'Close stream',exact:true}).click();await expect(viewerBadge).toHaveAttribute('aria-label', 'Stream viewers · 0', { timeout: 10000 });await b.setViewportSize({width:390,height:844});await expect(b.getByRole('button',{name:'Watch stream',exact:true})).toBeVisible();expect(await b.locator('.gaming-voice').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);await b.getByRole('button',{name:'Watch stream',exact:true}).click();await expect.poll(()=>b.locator('.screen video').evaluate((v:HTMLVideoElement)=>v.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(5);await b.setViewportSize({width:1280,height:720});await b.screenshot({path:'artifacts/evidence/voice-stage-simplified-screen.png'});
+    await b.getByRole('button',{name:'Close stream viewer',exact:true}).click();await expect(viewerBadge).toHaveAttribute('aria-label', 'Stream viewers · 0', { timeout: 10000 });await b.setViewportSize({width:390,height:844});await expect(watchStreamControl(b)).toBeVisible();expect(await b.locator('.gaming-voice').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);await watchStreamControl(b).click();await expect.poll(()=>b.locator('.screen video').evaluate((v:HTMLVideoElement)=>v.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(5);await b.setViewportSize({width:1280,height:720});await b.screenshot({path:'artifacts/evidence/voice-stage-simplified-screen.png'});
     await a.getByRole('button',{name:'Adjust sharing settings',exact:true}).click();await a.getByRole('button',{name:'Advanced',exact:true}).click();
     await a.screenshot({path:`artifacts/evidence/v075-sharing-${withAudio?'sfu':'mesh'}-desktop.png`});await a.setViewportSize({width:390,height:844});
     expect(await a.locator('.modal').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);await a.screenshot({path:`artifacts/evidence/v075-sharing-${withAudio?'sfu':'mesh'}-mobile.png`});
@@ -89,6 +97,125 @@ test('sharing popup applies every bandwidth live without recapture and preserves
     await a.evaluate(()=>(window as any).__cancelCapture=true);await a.getByRole('button',{name:'Choose screen',exact:true}).click();await expect(a.getByRole('button',{name:'Choose screen',exact:true})).toBeEnabled();await expect.poll(async()=>(await api(a,`/voice/${channel.id}`)).shares.length).toBe(0);
     expect(errors).toEqual([]);await writeFile(`artifacts/evidence/v075-screen-sharing-${withAudio?'sfu':'mesh'}-browser.json`,JSON.stringify({transport:process.env.MEDIA_TRANSPORT||'mesh',popupOnly:true,startingChoiceHonored:true,bandwidths:results,sharedAudioWithinBudget:withAudio,liveChangesNoRecapture:true,sameLease:true,rewatchKeepsLimit:true,persisted:true,cancelReleasesLease:true,mobileNoOverflow:true,errors},null,2));
   }finally{await Promise.allSettled(contexts.map(c=>c.close()));}
+});
+
+
+test('a live source switch preserves the share, viewer and two-way voice', async ({ browser }) => {
+  const contexts = await Promise.all([browser.newContext({ permissions: ['microphone'] }), browser.newContext({ permissions: ['microphone'] })]);
+  try {
+    const [host, viewer] = await Promise.all(contexts.map(context => context.newPage()));
+    const suffix = Date.now().toString().slice(-7);
+    for (const [page, name] of [[host, 'SwitchHost'], [viewer, 'SwitchViewer']] as const) {
+      await instrument(page);
+      await page.addInitScript(() => {
+        navigator.mediaDevices.getUserMedia = async () => {
+          const context = new AudioContext();
+          const oscillator = context.createOscillator(), gain = context.createGain(), output = context.createMediaStreamDestination();
+          oscillator.frequency.value = 440;
+          gain.gain.value = .12;
+          oscillator.connect(gain).connect(output);
+          oscillator.start();
+          await context.resume();
+          return output.stream;
+        };
+      });
+      await register(page, name + suffix);
+    }
+    const space = await api(host, '/servers', { name: 'Source switching' });
+    const invite = await api(host, '/servers/' + space.id + '/invites', { uses: 3 });
+    await api(viewer, '/invites/join', { code: invite.code });
+    for (const page of [host, viewer]) {
+      await page.getByRole('button', { name: 'Open Source switching' }).click();
+      await page.getByRole('button', { name: 'Lounge', exact: true }).click();
+    }
+    const inboundVoice = (page: Page) => page.evaluate(async () => {
+      const packets: Record<string, number> = {};
+      for (const pc of (window as any).__sharePeers as RTCPeerConnection[]) {
+        for (const stat of (await pc.getStats()).values()) {
+          if (stat.type === 'inbound-rtp' && stat.kind === 'audio') packets[stat.id] = stat.packetsReceived;
+        }
+      }
+      return packets;
+    });
+    for (const page of [host, viewer]) {
+      const unmute = page.getByRole('button', { name: 'Unmute microphone', exact: true });
+      if (await unmute.isVisible() && await unmute.isEnabled()) await unmute.click();
+      await expect.poll(async () => Math.max(0, ...Object.values(await inboundVoice(page)))).toBeGreaterThan(10);
+    }
+    const originalVoice = await Promise.all([host, viewer].map(inboundVoice));
+    const usingSfu = process.env.MEDIA_TRANSPORT === 'livekit';
+    if (usingSfu) await host.evaluate(() => { (window as any).__outgoingBits = 280000; });
+    await host.evaluate(() => { (window as any).__captureSize = [854, 480]; });
+    const alerts: string[] = [];
+    await host.exposeFunction('recordShareError', (message: string) => alerts.push(message));
+    await host.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const alert = document.querySelector('.toast[role="alert"]');
+        if (alert?.textContent) void (window as any).recordShareError(alert.textContent);
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    try { await configure(host, '480p30', 1500000, true, true); }
+    catch (error) { throw new Error('Could not start fixture share: ' + alerts.join(', '), { cause: error }); }
+    const settings = () => host.getByRole('button', { name: 'Adjust sharing settings', exact: true }).click();
+    const dialog = host.getByRole('dialog', { name: 'Screen sharing' });
+    const change = dialog.getByRole('button', { name: 'Change shared screen' });
+    const tile = viewer.locator('.call-person').filter({ hasText: 'SwitchHost' + suffix });
+    const still = tile.locator('.call-still');
+    const stillSize = () => still.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]).catch(() => []);
+    await expect.poll(stillSize).toEqual([640, 360]);
+    await expect(viewer.locator('.screen video')).toHaveCount(0);
+    await tile.getByRole('button', { name: 'Watch stream from SwitchHost' + suffix }).click();
+    await viewer.getByRole('button', { name: 'Screen shares' }).click();
+    const visibleStill = viewer.locator('.remote-share .share-list-still');
+    const video = viewer.locator('.screen video');
+    const videoState = () => video.evaluate((v: HTMLVideoElement) => ({
+      width: v.videoWidth, height: v.videoHeight, trackId: (v.srcObject as MediaStream).getVideoTracks()[0].id,
+    }));
+    await expect.poll(async () => (await videoState()).height).toBe(480);
+    const originalVideo = await videoState();
+    const channel = (await api(host, '/bootstrap')).channels.find((c: any) => c.kind === 'voice');
+    const currentShare = async () => (await api(host, '/voice/' + channel.id)).shares[0]?.id;
+    const lease = await currentShare();
+    if (usingSfu) await expect.poll(() => limits(host)).toEqual([{ bitrate: 180000, fps: 3 }]);
+    await settings();
+    await host.evaluate(() => { (window as any).__cancelCapture = true; });
+    await change.click();
+    await expect(change).toBeEnabled();
+    expect(await currentShare()).toBe(lease);
+    expect(await videoState()).toEqual(originalVideo);
+    await expect.poll(() => visibleStill.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(640);
+    await host.evaluate(() => Object.assign(window, { __cancelCapture: false, __captureSize: [640, 480], __omitShareAudio: true }));
+    await change.click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(videoState).toEqual({ ...originalVideo, width: 640 });
+    await expect.poll(() => visibleStill.evaluate((img: HTMLImageElement) => img.naturalWidth).catch(() => 0)).toBe(480);
+    expect(await currentShare()).toBe(lease);
+    await settings();
+    await host.evaluate(() => Object.assign(window, { __captureSize: [854, 480], __omitShareAudio: false }));
+    await change.click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(videoState).toEqual(originalVideo);
+    await expect.poll(() => visibleStill.evaluate((img: HTMLImageElement) => img.naturalWidth).catch(() => 0)).toBe(640);
+    await settings();
+    await dialog.getByRole('checkbox', { name: 'Show a blurred snapshot to people in this call' }).uncheck();
+    await expect(visibleStill).toHaveCount(0);
+    await expect.poll(videoState).toEqual(originalVideo);
+    await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+    if (usingSfu) await host.evaluate(() => { (window as any).__outgoingBits = 2000000; });
+    await configure(host, '480p15', 750000);
+    await expect.poll(() => limits(host)).toEqual([{ bitrate: 702000, fps: 15 }]);
+    expect(await currentShare()).toBe(lease);
+    expect(await videoState()).toEqual(originalVideo);
+    expect(await host.evaluate(() => (window as any).__captures.length)).toBe(4);
+    for (const [i, page] of [host, viewer].entries()) {
+      await expect.poll(async () => {
+        const now = await inboundVoice(page);
+        return Object.keys(originalVoice[i]).every(id => now[id] > originalVoice[i][id]);
+      }).toBe(true);
+      expect(await page.evaluate(() => (window as any).__mediaDrops ?? [])).toEqual([]);
+    }
+  } finally { await Promise.allSettled(contexts.map(context => context.close())); }
 });
 
 test('browser keeps sharing and briefly warns when the picker returns video without sound', async ({ page }) => {
@@ -154,7 +281,7 @@ test('1080p30 is available without a grant and weak uploads preserve 720p at 5 a
     }
     await sharer.evaluate(() => Object.assign(window, { __captureSize: [1920, 1080], __outgoingBits: 2000000 }));
     await configure(sharer, '1080p30', 1500000, true);
-    await watcher.getByRole('button', { name: 'Watch stream', exact: true }).click();
+    await watchStreamControl(watcher).click();
     const height = () => watcher.locator('.screen video').evaluate((video: HTMLVideoElement) => video.videoHeight);
     await expect.poll(height).toBe(1080);
     await expect.poll(() => limits(sharer)).toEqual([{ bitrate: 1500000, fps: 30 }]);
@@ -163,7 +290,7 @@ test('1080p30 is available without a grant and weak uploads preserve 720p at 5 a
     await expect(watcher.locator('.screen video')).toHaveCount(0);
     await sharer.evaluate(() => Object.assign(window, { __captureSize: [1280, 720], __outgoingBits: 700000 }));
     await configure(sharer, '720p30', 600000, true);
-    await watcher.getByRole('button', { name: 'Watch stream', exact: true }).click();
+    await watchStreamControl(watcher).click();
     await expect.poll(height).toBe(720);
     for (const [available, bitrate, fps] of [[200000, 100000, 5], [100000, 32000, 1]]) {
       await sharer.evaluate(value => Object.assign(window, { __outgoingBits: value }), available);
@@ -195,12 +322,15 @@ test('mini player keeps the same stream and the sharer controls live pointers', 
       await page.getByRole('button', { name: 'Lounge', exact: true }).click();
     }
     await configure(sharer, '480p30', 450000, true);
-    await watcher.getByRole('button', { name: 'Watch stream', exact: true }).click();
+    await watchStreamControl(watcher).click();
     const video = watcher.locator('.screen video');
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(5);
     await expect(watcher.getByRole('button', { name: 'Point on shared screen' })).toHaveCount(0);
     const pointers = sharer.getByRole('checkbox', { name: 'Allow live pointers' });
+    const shareSettings = sharer.getByRole('button', { name: 'Screen share settings', exact: true });
+    if (await shareSettings.isVisible()) await shareSettings.click();
     await pointers.click();
+    await sharer.getByRole('button', { name: 'Screen shares', exact: true }).click();
     await expect(pointers).toBeChecked();
     await watcher.getByRole('button', { name: 'Point on shared screen' }).click();
     await video.click();
@@ -245,6 +375,108 @@ test('moves a voice room between signed-in devices and keeps the microphone mute
   } finally { await Promise.allSettled(contexts.map(context => context.close())); }
 });
 
+test('screen-share stage switches Focus and Grid without replacing live video', async ({ browser }, testInfo) => {
+  const contexts = await Promise.all(['discord', 'legacy', 'discord'].map(mode =>
+    browser.newContext({ viewport: { width: 1400, height: 900 }, permissions: ['microphone'] }).then(async context => {
+      await context.addInitScript(layout => {
+        localStorage.setItem('dorham.ui-mode', layout);
+        localStorage.setItem('dorham.ui-choice-v2', '1');
+      }, mode);
+      return context;
+    })));
+  try {
+    const [first, second, watcher] = await Promise.all(contexts.map(context => context.newPage()));
+    const suffix = Date.now().toString().slice(-7);
+    const names = ['StageOne' + suffix, 'StageTwo' + suffix, 'StageWatch' + suffix];
+    await instrument(first);
+    await instrument(second);
+    for (const [index, page] of [first, second, watcher].entries()) await register(page, names[index]);
+    const room = await api(first, '/servers', { name: 'Viewer stage fixture' });
+    const invite = await api(first, `/servers/${room.id}/invites`, { uses: 3 });
+    await api(second, '/invites/join', { code: invite.code });
+    await api(watcher, '/invites/join', { code: invite.code });
+    for (const page of [first, second, watcher]) {
+      await page.getByRole('button', { name: 'Open Viewer stage fixture', exact: true }).click();
+      await page.getByRole('button', { name: 'Lounge', exact: true }).click();
+    }
+    await configure(first, '480p30', 450000, true);
+    await configure(second, '480p30', 450000, true);
+    const tiles = watcher.locator('.call-participants-grid');
+    await expect(tiles.locator('.call-still')).toHaveCount(2);
+    for (const viewport of [{ width: 1400, height: 900 }, { width: 390, height: 844 }, { width: 844, height: 390 }, { width: 320, height: 620 }]) {
+      await watcher.setViewportSize(viewport);
+      await expect.poll(() => tiles.evaluate(grid => {
+        const bounds = grid.getBoundingClientRect();
+        const rows = new Map<number, DOMRect[]>();
+        for (const child of grid.children) {
+          const box = child.getBoundingClientRect();
+          const row = rows.get(box.top) || [];
+          row.push(box);
+          rows.set(box.top, row);
+        }
+        return rows.size > 0 && [...rows.values()].every(row =>
+          Math.abs(Math.min(...row.map(tile => tile.left)) - bounds.left) < 3 &&
+          Math.abs(Math.max(...row.map(tile => tile.right)) - bounds.right) < 18 &&
+          row.every(tile => tile.height >= 96 && tile.width > 100)
+        );
+      })).toBe(true);
+      await watcher.screenshot({ path: testInfo.outputPath(`call-tiles-${viewport.width}x${viewport.height}.png`) });
+    }
+    await watcher.setViewportSize({ width: 1400, height: 900 });
+    for (const theme of ['dark', 'ash', 'onyx', 'light']) {
+      await watcher.evaluate(value => { document.documentElement.dataset.discordTheme = value; }, theme);
+      await expect(tiles.locator('.call-person')).toHaveCount(3);
+      await expect(tiles.locator('.call-still').first()).toBeVisible();
+      if (theme === 'light') {
+        await expect(watcher.locator('.return-to-call span')).toHaveCSS('color', 'rgb(6, 6, 7)');
+        await expect(tiles.locator('.call-person[data-still=false] .call-person-focus')).toHaveCSS('color', 'rgb(6, 6, 7)');
+        await expect(watcher.locator('.space-heading')).toHaveCSS('color', 'rgb(6, 6, 7)');
+        await watcher.screenshot({ path: testInfo.outputPath('call-tiles-light.png'), animations: 'disabled' });
+      }
+    }
+    await watcher.evaluate(() => { document.documentElement.dataset.discordTheme = 'dark'; });
+    const shareRows = watcher.locator('.share-list');
+    await watcher.locator('.call-person').getByRole('button', { name: 'Watch stream from ' + names[0], exact: true }).click();
+    await expect(shareRows).toBeHidden();
+    const primary = watcher.locator('.stream-view[data-primary=true]');
+    await expect(primary).toContainText(names[0]);
+    const playback = (video: HTMLVideoElement) => video.getVideoPlaybackQuality().totalVideoFrames;
+    const firstVideo = watcher.getByRole('dialog', { name: names[0], exact: true }).locator('video');
+    await expect.poll(() => firstVideo.evaluate(playback)).toBeGreaterThan(5);
+    const firstElement = await firstVideo.elementHandle();
+    await watcher.getByRole('button', { name: 'Screen shares', exact: true }).click();
+    await shareRows.locator('.remote-share').filter({ hasText: names[1] }).getByRole('button', { name: 'Add to multiview', exact: true }).click();
+    await expect(primary).toContainText(names[1]);
+    await expect(watcher.getByRole('button', { name: 'Screen shares', exact: true })).toBeFocused();
+    await watcher.keyboard.press('Escape');
+    await expect(shareRows).toBeHidden();
+    await expect.poll(() => primary.locator('video').evaluate(playback)).toBeGreaterThan(5);
+    await watcher.getByRole('button', { name: 'Focus stream from ' + names[0], exact: true }).click();
+    await expect(primary).toContainText(names[0]);
+    const thumbnail = watcher.getByRole('button', { name: 'Focus stream from ' + names[1], exact: true });
+    expect((await primary.boundingBox())!.height).toBeGreaterThan((await thumbnail.boundingBox())!.height * 3);
+    await watcher.screenshot({ path: testInfo.outputPath('focus-stage.png') });
+    await watcher.getByRole('button', { name: 'Hide participant strip', exact: true }).click();
+    await expect(thumbnail).toBeHidden();
+    await watcher.getByRole('button', { name: 'Grid', exact: true }).click();
+    const players = watcher.locator('.screens .stream-view');
+    await expect(players).toHaveCount(2);
+    expect(Math.abs((await players.nth(0).boundingBox())!.width - (await players.nth(1).boundingBox())!.width)).toBeLessThan(2);
+    expect(await firstVideo.evaluate((video, original) => video === original, firstElement)).toBe(true);
+    await watcher.screenshot({ path: testInfo.outputPath('grid-stage.png') });
+    await watcher.getByRole('button', { name: 'Focus', exact: true }).click();
+    await watcher.setViewportSize({ width: 390, height: 740 });
+    await expect(watcher.locator('.mobile-watch')).toHaveClass(/watch-clean/);
+    await expect(watcher.getByRole('button', { name: 'Screen shares', exact: true })).toBeHidden();
+    await expect(watcher.locator('.discord-mobile-nav')).toBeHidden();
+    await expect(firstVideo).toHaveCSS('object-fit', 'contain');
+    await watcher.screenshot({ path: testInfo.outputPath('phone-stage.png') });
+    await primary.getByRole('button', { name: 'Show player controls', exact: true }).click();
+    await expect(primary.getByRole('button', { name: 'Fullscreen stream', exact: true })).toBeVisible();
+    expect(await firstVideo.evaluate((video, original) => video === original, firstElement)).toBe(true);
+  } finally { await Promise.allSettled(contexts.map(context => context.close())); }
+});
+
 test('phone web viewer keeps playing across rotation and expands without browser fullscreen', async ({ browser }) => {
   const publisher = await browser.newContext({ permissions: ['microphone'] });
   const viewer = await browser.newContext({ ...devices['iPhone 13'], permissions: ['microphone'] });
@@ -271,7 +503,7 @@ test('phone web viewer keeps playing across rotation and expands without browser
     }
     await expect(b.getByRole('button', { name: 'Close navigation', exact: true })).toBeHidden();
     await configure(a, '720p15', 900000, true);
-    await b.getByRole('button', { name: 'Watch stream', exact: true }).tap();
+    await watchStreamControl(b).tap();
     const video = b.locator('.screen video');
     await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(5);
     const original = await video.elementHandle();

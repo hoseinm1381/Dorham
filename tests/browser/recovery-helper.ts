@@ -9,3 +9,6 @@ export async function completeRecovery(page: Page) {
 export async function chooseScreen(page: Page) {
   await page.getByRole('dialog', { name: 'Screen sharing', exact: true }).getByRole('button', { name: 'Choose screen', exact: true }).click();
 }
+export function watchStreamControl(page: Page) {
+  return page.locator('.gaming-voice').getByRole('button', { name: /^Watch stream(?: from .+)?$/ }).first();
+}

@@ -83,6 +83,7 @@ struct Video {
     selection: Selection,
     granted: Instant,
     audio_used: bool,
+    audio: Option<audio::Audio>,
 }
 
 impl Drop for Video {
@@ -97,8 +98,7 @@ pub struct Capture {
     audio_binary: PathBuf,
     generation: u64,
     picker: Option<Picker>,
-    video: Option<Video>,
-    audio: Option<audio::Audio>,
+    videos: HashMap<u64, Video>,
 }
 
 impl Capture {
@@ -108,12 +108,16 @@ impl Capture {
             audio_binary: root.join("native/ShareAudio.exe"),
             generation: 0,
             picker: None,
-            video: None,
-            audio: None,
+            videos: HashMap::new(),
         }
     }
 
     pub fn stop(&mut self) {
+        self.cancel_picker();
+        self.videos.clear();
+    }
+
+    fn cancel_picker(&mut self) {
         self.generation += 1;
         if let Some(result) = self
             .picker
@@ -122,8 +126,6 @@ impl Capture {
         {
             let _ = result.try_send(None);
         }
-        self.audio = None;
-        self.video = None;
     }
 
     fn supported(&self) -> bool {
@@ -233,7 +235,7 @@ fn open_picker(app: &AppHandle, generation: u64) -> Result<(), Box<dyn std::erro
                 if capture.picker.as_ref().is_some_and(|picker| {
                     picker.generation == generation && picker.result.is_some()
                 }) {
-                    capture.stop();
+                    capture.cancel_picker();
                 }
             }
             if let Some(main) = app_handle.get_webview_window("main") {
@@ -451,6 +453,7 @@ pub async fn capture_video(
     window: WebviewWindow,
     settings: Settings,
     audio: bool,
+    replacing: Option<bool>,
 ) -> Result<Option<Value>, String> {
     main_window(&window)?;
     if !(1..=3840).contains(&settings.width)
@@ -469,7 +472,7 @@ pub async fn capture_video(
         if !allowed(&host)
             || !capture.supported()
             || capture.picker.is_some()
-            || capture.video.is_some()
+            || capture.videos.len() >= if replacing == Some(true) { 2 } else { 1 }
         {
             return Err("Join a voice call and close any other screen share first.".into());
         }
@@ -488,7 +491,10 @@ pub async fn capture_video(
     window
         .run_on_main_thread(move || {
             if open_picker(&app, generation).is_err() {
-                stop_all(&app);
+                if let Ok(mut capture) = app.state::<Host>().capture.lock() {
+                    capture.cancel_picker();
+                }
+                close_picker(&app);
             }
         })
         .map_err(|_| "Could not open the screen sharing picker")?;
@@ -518,7 +524,12 @@ pub async fn capture_video(
                     .lock()
                     .is_ok_and(|capture| capture.generation == generation);
                 if current {
-                    stop_all(&app);
+                    if let Ok(mut capture) = app.state::<Host>().capture.lock() {
+                        if capture.generation == generation {
+                            capture.cancel_picker();
+                        }
+                    }
+                    close_picker(&app);
                 }
             });
             return Ok(None);
@@ -553,7 +564,7 @@ pub async fn capture_video(
         "audioScope": selected.audio_scope,
         "surface": if selected.source.kind == Kind::Window { "window" } else { "monitor" },
     });
-    capture.video = Some(Video {
+    capture.videos.insert(generation, Video {
         id: generation,
         helper,
         latest,
@@ -562,6 +573,7 @@ pub async fn capture_video(
         selection: selected,
         granted: Instant::now(),
         audio_used: false,
+        audio: None,
     });
     Ok(Some(result))
 }
@@ -601,7 +613,7 @@ pub fn capture_quality(window: WebviewWindow, id: u64, settings: Settings) -> Re
     }
     let host = window.state::<Host>();
     let mut capture = host.capture.lock().map_err(|_| "Capture unavailable")?;
-    let input = capture.video.as_mut().filter(|v| allowed(&host) && v.id == id)
+    let input = capture.videos.get_mut(&id).filter(|_| allowed(&host))
         .and_then(|v| v.helper.stdin.as_mut()).ok_or("Screen share ended")?;
     let mut packet = [0; 12];
     for (chunk, value) in packet.chunks_exact_mut(4).zip([settings.width, settings.height, settings.fps]) {
@@ -652,9 +664,9 @@ pub fn video_frame(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
         .lock()
         .map_err(|_| "Screen capture unavailable")?;
     let video = capture
-        .video
-        .as_ref()
-        .filter(|video| allowed(&host) && video.id == id)
+        .videos
+        .get(&id)
+        .filter(|_| allowed(&host))
         .ok_or("Screen sharing stopped")?;
     if video.stopped.load(Ordering::Acquire) {
         return Err("Windows stopped capturing this source. Choose it again to retry.".into());
@@ -671,7 +683,7 @@ pub fn video_frame(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
 pub fn recycle_video_frame(app: &AppHandle, id: u64, bytes: Vec<u8>) {
     let host = app.state::<Host>();
     if let Ok(capture) = host.capture.lock()
-        && let Some(video) = capture.video.as_ref().filter(|v| v.id == id)
+        && let Some(video) = capture.videos.get(&id)
         && let Ok(mut spare) = video.spare.lock() {
         *spare = Some(bytes);
     }
@@ -686,15 +698,14 @@ pub fn capture_stop(window: WebviewWindow, id: u64) -> Result<(), String> {
         .capture
         .lock()
         .map_err(|_| "Screen capture unavailable")?;
-    if capture.video.as_ref().is_some_and(|video| video.id == id) {
-        capture.stop();
+    if capture.videos.remove(&id).is_some() {
         assets::clear_shared_video(Some(id));
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn capture_audio_start(window: WebviewWindow) -> Result<Value, String> {
+pub async fn capture_audio_start(window: WebviewWindow, capture_id: u64) -> Result<Value, String> {
     main_window(&window)?;
     let host = window.state::<Host>();
     let (id, selection, ready) = {
@@ -702,13 +713,13 @@ pub async fn capture_audio_start(window: WebviewWindow) -> Result<Value, String>
             .capture
             .lock()
             .map_err(|_| "Screen capture unavailable")?;
-        if !allowed(&host) || !capture.shared_audio() || capture.audio.is_some() {
+        if !allowed(&host) || !capture.shared_audio() {
             return Err("Application audio is unavailable for this session".into());
         }
         let binary = capture.audio_binary.clone();
         let video = capture
-            .video
-            .as_mut()
+            .videos
+            .get_mut(&capture_id)
             .filter(|video| {
                 !video.audio_used
                     && !video.stopped.load(Ordering::Acquire)
@@ -726,7 +737,7 @@ pub async fn capture_audio_start(window: WebviewWindow) -> Result<Value, String>
             "id": id.to_string(), "sourceName": video.selection.source.name, "audioScope": video.selection.audio_scope,
             "includesDorhamAudio": video.selection.audio_scope == AudioScope::System && OsVersion::current().build < 20348,
         });
-        capture.audio = Some(audio);
+        video.audio = Some(audio);
         (id, selection, ready)
     };
     let ready = tauri::async_runtime::spawn_blocking(move || {
@@ -738,11 +749,10 @@ pub async fn capture_audio_start(window: WebviewWindow) -> Result<Value, String>
         .capture
         .lock()
         .map_err(|_| "Screen capture unavailable")?;
-    if !capture.video.as_ref().is_some_and(|video| video.id == id) || !allowed(&host) {
-        return Err("Screen sharing was cancelled".into());
-    }
+    let video = capture.videos.get_mut(&id).filter(|_| allowed(&host))
+        .ok_or("Screen sharing was cancelled")?;
     if !ready {
-        capture.audio = None;
+        video.audio = None;
         return Err(
             "Windows could not capture audio for the selected scope. Share again to retry.".into(),
         );
@@ -756,10 +766,8 @@ pub fn audio_frame(app: &AppHandle, id: u64) -> Result<Vec<u8>, String> {
         .capture
         .lock()
         .map_err(|_| "Screen capture unavailable")?;
-    if !allowed(&host) || !capture.video.as_ref().is_some_and(|video| id == video.id) {
-        return Err("Screen sharing stopped".into());
-    }
-    let audio = capture.audio.as_ref().ok_or("Screen audio stopped")?;
+    let video = capture.videos.get(&id).filter(|_| allowed(&host)).ok_or("Screen sharing stopped")?;
+    let audio = video.audio.as_ref().ok_or("Screen audio stopped")?;
     audio.packet()
 }
 
@@ -772,12 +780,10 @@ pub fn capture_audio_stop(window: WebviewWindow, id: String) -> Result<(), Strin
         .capture
         .lock()
         .map_err(|_| "Screen capture unavailable")?;
-    if capture
-        .video
-        .as_ref()
-        .is_some_and(|video| id == video.id.to_string())
+    if let Ok(id) = id.parse::<u64>()
+        && let Some(video) = capture.videos.get_mut(&id)
     {
-        capture.audio = None;
+        video.audio = None;
     }
     Ok(())
 }

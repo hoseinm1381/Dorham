@@ -1,0 +1,11 @@
+.account-bar .microphone-help-button { flex: 0 0 24px; width: 24px; }
+.microphone-help-button, .mic-block-status { color: var(--warn, #e6ad72); }
+:root[data-ui="discord"][data-discord-theme="light"] :is(.microphone-help-button, .mic-block-status) { color: #854116; }
+.voice-panel .mic-block-status { margin-block: 4px; font-size: 11px; line-height: 1.4; }
+.microphone-help { display: grid; gap: 12px; }
+.microphone-help > p, .microphone-help ul { margin: 0; }
+.microphone-help .microphone-help-reason { font-weight: 650; color: var(--text, #e7e8f0); }
+.microphone-help ul { padding-inline-start: 20px; line-height: 1.55; }
+.microphone-help li + li { margin-block-start: 6px; }
+.microphone-help-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.microphone-help-actions .secondary { min-height: 36px; text-align: start; }

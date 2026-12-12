@@ -92,7 +92,6 @@
 .phone-web-landscape .voice-stage.gaming-voice:not(.viewer-open) { max-height:46%; }
 .phone-web-landscape .gaming-voice .share-list { margin-block-start:3px; }
 .phone-web-landscape .gaming-voice .share-list>.remote-share { width:auto; }
-.phone-web-landscape .viewer-open>.share-list:has(>div:only-child>.watch-stream[data-watching=true]) { display:none; }
 .phone-web-landscape .gaming-voice .screens { margin-block-start:4px; }
 .phone-web-landscape .gaming-voice .screens.multi-streams {
   grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));

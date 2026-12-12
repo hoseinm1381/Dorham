@@ -1,0 +1,257 @@
+.gaming-voice.viewer-open {
+  --viewer-matte: #0a0d14;
+  --viewer-ink: #eff3fb;
+  --viewer-line: var(--line, #ffffff24);
+  gap: 6px;
+}
+.gaming-voice .viewer-toolbar { flex: none; gap: 8px; padding-block-end: 4px; }
+.viewer-toolbar .call-layout-choices { padding: 2px; border: 1px solid var(--viewer-line); border-radius: 9px; }
+.viewer-toolbar .call-layout-choices button { border: 0; }
+.viewer-toolbar .call-layout-choices button[aria-pressed=true] {
+  box-shadow: inset 0 0 0 1px var(--viewer-line);
+  color: var(--accent, #b2a7ff);
+}
+.viewer-toolbar button[aria-expanded=true] { background: var(--surface-hover, #ffffff18); }
+.viewer-share-count { font-size: 11px; font-variant-numeric: tabular-nums; }
+.gaming-voice.viewer-open > .share-list:not([hidden]) {
+  flex: none;
+  max-height: min(32dvh, 240px);
+  overflow: auto;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--viewer-line);
+  border-radius: 8px;
+}
+.viewer-open .share-list > .call-layout-choices { flex-basis: 100%; }
+.voice-stage.gaming-voice.viewer-open .screens { margin: 0; gap: 6px; }
+.gaming-voice.viewer-open .screens.stream-focus {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  grid-auto-rows: clamp(48px, 12dvh, 105px);
+}
+.stream-focus .stream-view[data-primary=true] { grid-column: 1 / -1; order: -1; }
+.gaming-voice .screens.stream-focus-only > [data-primary=false],
+.mobile-watch.watch-clean .screens.stream-focus > [data-primary=false],
+.watch-clean > .call-participants-strip { display: none; }
+.gaming-voice.viewer-open > .call-participants-strip { padding-block: 0; }
+.viewer-open .call-participants-strip .call-person { flex-basis: min(164px, 61vw); }
+.viewer-open .call-participants-strip .call-person-focus { min-height: 38px; gap: 6px; padding-block: 5px; padding-inline: 8px 36px; }
+.viewer-open .call-participants-strip .call-person:has(.live-badge) .call-person-focus { padding-inline-end: 74px; }
+.gaming-voice.viewer-open .call-participants-strip .avatar { width: 23px; height: 23px; }
+
+.call-tiles-view:not(.dedicated-call-chat) > :is(.message-scroll, .composer-wrap) { display: none; }
+.main.call-tiles-view > .call-grid-open:not(.viewer-open) {
+  max-height: 100dvh;
+  transition: max-height 180ms ease-out;
+}
+.main.call-tiles-view.dedicated-call-chat > .call-grid-open:not(.viewer-open) { max-height: 52dvh; }
+.main.call-tiles-view.dedicated-call-chat:not(.stream-viewer-active) > .message-scroll { flex: 1 1 0; }
+.call-grid-open > .call-participants-grid {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  align-content: stretch;
+}
+.gaming-voice .stream-tile-grid, .gaming-voice .call-participants-grid { gap: 8px; }
+.gaming-voice :is(.call-participants-grid, .stream-tile-grid) > .call-person {
+  container-type: size;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 0;
+  border-radius: 12px;
+}
+.gaming-voice :is(.call-participants-grid, .stream-tile-grid) .call-person-focus {
+  min-height: 0;
+  height: 100%;
+  flex-direction: column;
+  gap: 7px;
+  padding: 18px 10px 12px;
+}
+.gaming-voice :is(.call-participants-grid, .stream-tile-grid) .avatar {
+  width: clamp(32px, min(22cqi, 32cqb), 84px);
+  height: clamp(32px, min(22cqi, 32cqb), 84px);
+  font-size: clamp(13px, min(8cqi, 13cqb), 30px);
+}
+.call-person-focus .call-person-caption { display: flex; align-items: center; gap: 5px; max-width: 100%; }
+.call-person-caption svg { flex: none; }
+.call-person-focus:focus-visible { outline-offset: -3px; }
+.call-person[data-live=true] { isolation: isolate; overflow: hidden; }
+.call-still {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.call-person[data-still=true] { background: #171b26; color: #fff; }
+:root[data-ui="discord"][data-discord-theme="light"] .call-person[data-still=false] { background: #f7f8fb; color: var(--dc-text); }
+:root[data-ui="discord"][data-discord-theme="light"] .call-person[data-still=false] :is(.call-person-focus, .call-person-actions > button) { color: var(--dc-text); }
+.call-person[data-still=true]::before {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  background: linear-gradient(180deg, #0b0e18a6, #0b0e1840 47%, #0b0e18e6);
+  pointer-events: none;
+}
+.call-person[data-live=true] .call-person-focus,
+.call-person[data-still=true] .call-person-actions { position: relative; z-index: 1; }
+.call-person[data-still=true] .call-person-actions { position: absolute; }
+.call-person[data-still=true] .call-person-actions button { background: #0b0e1890; color: #fff; }
+.call-live-tag {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 9px;
+  inset-inline-start: 9px;
+  pointer-events: none;
+}
+.call-watch-cue {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 18px;
+  height: 36px;
+  padding-inline: 12px;
+  background: #101523ed;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  flex: none;
+}
+.gaming-voice :is(.call-participants-grid, .stream-tile-grid) .call-person[data-live=true] .call-person-focus { justify-content: flex-end; align-items: flex-start; }
+.gaming-voice :is(.call-participants-grid, .stream-tile-grid) .call-person[data-live=true] .avatar { width: 24px; height: 24px; font-size: 10px; }
+.gaming-voice :is(.call-participants-grid, .stream-tile-grid) .call-person[data-live=true] .call-person-caption { position: absolute; inset-block-end: 12px; inset-inline: 40px 10px; }
+.gaming-voice :is(.call-participants-grid, .stream-tile-grid) .call-watch-cue { position: absolute; inset: 0; margin: auto; width: max-content; }
+.call-participants-list .call-live-tag, .call-participants-strip .call-live-tag { inset-inline: auto 41px; inset-block-start: 5px; }
+.call-participants-list .call-watch-cue, .call-participants-strip .call-watch-cue { display: none; }
+.call-participants-list .call-person:not([data-live=true]) .call-person-focus,
+.call-participants-strip .call-person:not([data-live=true]) .call-person-focus { padding-inline-end: 39px; }
+.share-list-still { width: 62px; height: 35px; object-fit: cover; border-radius: 4px; flex: none; }
+.share-list[data-tile-summaries=true] > .remote-share { display: none; }
+.screen-still-option { align-items: flex-start; }
+@container (max-width: 154px) or (max-height: 120px) {
+  .call-watch-cue > span { display: none; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .gaming-voice :is(.call-participants-grid, .stream-tile-grid) .call-person:not(:is(:hover, :focus-within)) .call-person-actions { opacity: 0; }
+  .gaming-voice :is(.call-participants-grid, .stream-tile-grid) .call-person[data-still=true]:not(:is(:hover, :focus-within)) .call-watch-cue { opacity: .8; }
+}
+.gaming-voice .own-share-toggle {
+  min-height: 34px;
+  padding-inline: 5px;
+  border-radius: 6px;
+}
+.gaming-voice .own-share-toggle:is(:hover, [aria-expanded=true]) { background: var(--surface-hover, #ffffff18); }
+.call-grid-open:not(.viewer-open) > :is(.gaming-voice-header, .share-list) { flex-shrink: 0; }
+.call-grid-open:not(.viewer-open) > .share-list { max-height: min(28dvh, 180px); overflow: auto; }
+
+@media (min-width: 1100px) {
+  .main.call-tiles-view:has(> .message-scroll):not(:has(> :is(.feature-announcement, .voice-transfer, .blocked-chat-note, .invite-voice-landing, .message-notice, .queued-messages))) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0px);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    transition: grid-template-columns 190ms ease-out;
+  }
+  .main.call-tiles-view.dedicated-call-chat:has(> .message-scroll):not(:has(> :is(.feature-announcement, .voice-transfer, .blocked-chat-note, .invite-voice-landing, .message-notice, .queued-messages))) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, clamp(240px, 25vw, 360px));
+  }
+  .call-tiles-view > .topbar { grid-area: 1 / 1 / 2 / -1; }
+  .main.call-tiles-view > .call-grid-open {
+    grid-area: 2 / 1 / -1 / 2;
+    max-height: none;
+    min-width: 0;
+  }
+  .main.call-tiles-view.dedicated-call-chat > .call-grid-open:not(.viewer-open) { max-height: none; }
+  .call-tiles-view.dedicated-call-chat > .call-grid-open { border-inline-end: 1px solid var(--line, #ffffff20); }
+  .main.call-tiles-view > .message-scroll {
+    grid-area: 2 / 2;
+    min-width: 0;
+    min-height: 0;
+    border-block-start: 0;
+  }
+  .call-tiles-view > .composer-wrap { grid-area: 3 / 2; min-width: 0; }
+}
+
+.gaming-voice .screen-controls > .stream-identity {
+  display: inline-flex;
+  flex: 1 1 96px;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+}
+.screen-controls .stream-identity svg { flex: none; }
+.gaming-voice .screen-controls .stream-identity bdi { flex: 0 1 auto; }
+.stream-mini .stream-identity :is(svg, .live-badge) { display: none; }
+.stream-thumbnail { display: none; }
+.stream-focus .stream-view[data-primary=false] { position: relative; }
+.stream-focus .stream-view[data-primary=false] :is(.screen-controls, .stream-volume, .stream-tap-surface, .stream-pointer-instructions) { display: none; }
+.stream-focus .stream-thumbnail {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--viewer-line);
+  border-radius: 8px;
+  background: linear-gradient(transparent 35%, #0a0d14e8);
+  color: var(--viewer-ink);
+  font-size: 12px;
+}
+.stream-thumbnail:hover { border-color: var(--accent, #a599fa); }
+.stream-thumbnail bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stream-thumbnail :is(svg, small) { flex: none; }
+/* The Android video layer draws above the web view. Use a labeled switcher
+   for secondary streams so it can never cover the switcher's hit area. */
+.android-mobile .stream-focus .stream-view[data-primary=false] > .screen { display: none; }
+.android-mobile .stream-focus .stream-thumbnail { align-items: center; background: var(--panel, #171a23); }
+
+.app.phone-web:has(.mobile-watch) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.app.phone-web:has(.mobile-watch) > .main {
+  grid-area: 1 / 1;
+  min-height: 0;
+  padding: 0;
+}
+.app.phone-web:has(.mobile-watch) > :is(.server-rail, .sidebar) { display: none; }
+.app .main > .voice-stage.gaming-voice.mobile-watch { padding: 0; background: var(--viewer-matte); }
+
+.gaming-voice.viewer-open:not(.mobile-watch) .stream-view:not(.stream-mini) > .screen {
+  position: relative;
+  isolation: isolate;
+  border-radius: 8px;
+  box-shadow: none;
+  background: var(--viewer-matte);
+}
+.gaming-voice.viewer-open:not(.mobile-watch) .stream-view:not(.stream-mini) .screen-controls {
+  position: absolute;
+  z-index: 2;
+  inset: auto 0 0;
+  min-height: 40px;
+  padding: 15px 8px 6px;
+  border: 0;
+  background: linear-gradient(transparent, #0a0d14ed 62%);
+  color: var(--viewer-ink);
+  pointer-events: none;
+}
+.gaming-voice.viewer-open:not(.mobile-watch) .screen-controls :is(button, input) { pointer-events: auto; color: inherit; }
+@media (hover: hover) and (pointer: fine) {
+  .gaming-voice.viewer-open:not(.mobile-watch) .stream-view:not(.stream-mini) .screen-controls { opacity: 0; }
+  .gaming-voice.viewer-open:not(.mobile-watch) .stream-view:is(:hover, :focus-within, :has(.pointer-mode[aria-pressed=true])) .screen-controls { opacity: 1; }
+}
+@media (max-width: 700px) {
+  .viewer-open .call-participants-strip .call-person-focus { min-height: 44px; }
+}
+@media (max-width: 360px) {
+  .call-grid-open:not(.viewer-open) .gaming-voice-header { flex-wrap: nowrap; }
+  .call-grid-open:not(.viewer-open) .gaming-voice-header > span:last-child { flex-wrap: nowrap; flex-shrink: 0; }
+  .call-grid-open:not(.viewer-open) .gaming-voice-header small { position: absolute; clip-path: inset(50%); }
+}

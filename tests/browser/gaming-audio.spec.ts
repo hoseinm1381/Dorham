@@ -1,4 +1,4 @@
-import { completeRecovery, chooseScreen } from './recovery-helper';
+import { completeRecovery, chooseScreen, watchStreamControl } from './recovery-helper';
 import { test, expect, type Page, type BrowserContext } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { io, type Socket } from 'socket.io-client';
@@ -33,8 +33,8 @@ test('SFU screen audio is opt-in and watched-only; stream gain, deafen, PTT and 
     await second.keyboard.press('Escape');
     await first.getByRole('button', { name: 'Share screen', exact: true }).click();
     await expect(first.getByRole('checkbox', { name: 'Share sound', exact: true })).not.toBeChecked(); await first.getByRole('checkbox', { name: 'Share sound', exact: true }).check(); await chooseScreen(first); console.log('Share started with audio requested');
-    await expect(second.getByRole('button', { name: 'Watch stream', exact: true })).toBeVisible(); await expect(second.locator('.voice-card')).toHaveCount(0); await second.screenshot({ path: 'artifacts/evidence/v102-web-watch-visible.png' }); await second.waitForTimeout(500); expect(await level(second)).toBeLessThan(0.000001);
-    await second.getByRole('button', { name: 'Watch stream', exact: true }).click(); await expect.poll(() => second.locator('.screen video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
+    await expect(watchStreamControl(second)).toBeVisible(); await expect(second.locator('.voice-card')).toHaveCount(0); await second.screenshot({ path: 'artifacts/evidence/v102-web-watch-visible.png' }); await second.waitForTimeout(500); expect(await level(second)).toBeLessThan(0.000001);
+    await watchStreamControl(second).click(); await expect.poll(() => second.locator('.screen video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
     await expect.poll(() => level(second)).toBeGreaterThan(0.005); let full = 0; const stream = second.getByRole('slider', { name: 'Stream sound volume', exact: true });
     const encodings = await first.evaluate(() => (window as any).__peers.flatMap((pc: RTCPeerConnection) => pc.getSenders().filter(s => s.track).map(s => ({ kind: s.track!.kind, encodings: s.getParameters().encodings }))));
     expect(encodings.some((s: any) => s.kind === 'audio' && s.encodings.some((e: any) => e.maxBitrate === 48000))).toBe(true);
@@ -52,7 +52,7 @@ test('SFU screen audio is opt-in and watched-only; stream gain, deafen, PTT and 
     await first.getByRole('button', { name: 'Mute microphone', exact: true }).click(); await expect.poll(() => level(second)).toBeGreaterThan(0.005);
     await second.getByRole('button', { name: 'Deafen', exact: true }).click(); await expect.poll(() => level(second)).toBeLessThan(0.000001); await second.getByRole('button', { name: 'Undeafen', exact: true }).click(); await expect.poll(() => level(second)).toBeGreaterThan(0.005);
     await second.getByRole('button', { name: 'Close stream viewer', exact: true }).click(); await expect.poll(() => level(second)).toBeLessThan(0.000001); await expect(second.locator('.screen video')).toHaveCount(0);
-    await second.getByRole('button', { name: 'Watch stream', exact: true }).click(); await expect.poll(() => level(second)).toBeGreaterThan(0.005);
+    await watchStreamControl(second).click(); await expect.poll(() => level(second)).toBeGreaterThan(0.005);
     await first.getByRole('button', { name: 'Stop sharing', exact: true }).click(); await expect(second.locator('.screen video')).toHaveCount(0); await expect.poll(() => level(second)).toBeLessThan(0.000001);
     // The microphone remains independent: choose PTT and verify real decoded
     // output only while held, including its fail-closed browser blur path.
@@ -77,7 +77,7 @@ test('a real fallback publication decodes, promotes without raising fps and stop
     const a = await browser.newContext({ permissions: ['microphone'] }), b = await browser.newContext({ permissions: ['microphone'] }); contexts.push(a,b); first = await a.newPage(); second = await b.newPage(); for (const page of [first,second]) await instrument(page);
     await register(first, `FallbackA${suffix}`); await register(second, `FallbackB${suffix}`); const publisher = (await api(first, '/bootstrap')).me;
     for (const page of [first,second]) { await api(page, '/invites/join', { code: invite.code }); await page.getByRole('button', { name: 'Open Fallback publication lab', exact: true }).click(); await page.getByRole('button', { name: 'Fallback voice', exact: true }).click(); }
-    await first.getByRole('checkbox', { name: 'Share sound', exact: true }).check(); await chooseScreen(first); await expect(first.locator('.share-tier')).toHaveText('15fps · waiting for a 30fps slot'); await second.getByRole('button', { name: 'Watch stream', exact: true }).click(); await expect.poll(() => second!.locator('.screen video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
+    await first.getByRole('checkbox', { name: 'Share sound', exact: true }).check(); await chooseScreen(first); await expect(first.locator('.share-tier')).toHaveText('15fps · waiting for a 30fps slot'); await watchStreamControl(second).click(); await expect.poll(() => second!.locator('.screen video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
     await action(sockets[0], 'share:stop', {}); await expect(first.locator('.share-tier')).toHaveText('30fps available');
     const limits = () => first!.evaluate(() => (window as any).__peers.flatMap((pc: RTCPeerConnection) => pc.getSenders().filter(s => s.track?.kind === 'video').flatMap(s => s.getParameters().encodings.map(e => e.maxFramerate))));
     expect(await limits()).toEqual([15]); const quality = first.getByRole('combobox', { name: 'Screen quality', exact: true }); await expect(quality).toHaveValue('720p15'); await quality.selectOption('720p30'); await expect.poll(limits).toEqual([30]);

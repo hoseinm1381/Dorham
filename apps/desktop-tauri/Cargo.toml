@@ -1,6 +1,6 @@
 [package]
 name = "dorham-desktop"
-version = "2.1.0"
+version = "2.1.4"
 description = "Dorham"
 edition = "2024"
 publish = false

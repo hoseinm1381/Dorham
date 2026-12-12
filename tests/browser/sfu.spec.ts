@@ -1,4 +1,4 @@
-import { completeRecovery, chooseScreen } from './recovery-helper';
+import { completeRecovery, chooseScreen, watchStreamControl } from './recovery-helper';
 import { test, expect, _electron as electron, type Page, type ElectronApplication } from '@playwright/test';
 import { mkdir, writeFile, mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
@@ -82,7 +82,7 @@ test('hosted SFU decodes audio and two screens, applies the traffic policy and s
       await target.click({ button: 'right' }); await first.getByRole('menuitem', { name: 'Server mute', exact: true }).click(); await expect.poll(async () => (await api(first, '/voice/' + fixtureRoom)).members.find((m: any) => m.user.displayName === names[1]).serverMuted).toBe(true);
       await target.click({ button: 'right' }); await first.getByRole('menuitem', { name: 'Allow microphone', exact: true }).click(); await expect.poll(async () => (await api(first, '/voice/' + fixtureRoom)).members.find((m: any) => m.user.displayName === names[1]).serverMuted).toBe(false);
       await second.getByRole('button', { name: 'Stop watching stream', exact: true }).click(); await expect(second.locator('.screen video')).toHaveCount(0);
-      await second.getByRole('button', { name: 'Watch stream', exact: true }).click(); await expect(second.locator('.screen video')).toBeVisible(); await expect(second.locator('.screen-status')).toHaveCount(0);
+      await watchStreamControl(second).click(); await expect(second.locator('.screen video')).toBeVisible(); await expect(second.locator('.screen-status')).toHaveCount(0);
       await target.click({ button: 'right' }); await first.getByRole('menuitem', { name: 'Stop screen share', exact: true }).click(); await expect(second.getByRole('button', { name: 'Share screen', exact: true })).toBeVisible(); await expect(first.locator('.screen video')).toHaveCount(0);
       await target.click({ button: 'right' }); await first.getByRole('menuitem', { name: 'Disconnect from voice', exact: true }).click(); await expect(second.locator('.voice-stage')).toHaveCount(0); await expect(first.locator('.voice-mini-members button')).toHaveCount(1);
       await writeFile('artifacts/evidence/ninecraft-sfu-controls.json', JSON.stringify({ measuredAt: new Date().toISOString(), moderatorMuteUnmute: true, unsubscribeResubscribe: true, moderatorStopsShare: true, voiceKick: true, limitations: 'Cooperative product clients; not an adversarial-client audit.' }, null, 2));

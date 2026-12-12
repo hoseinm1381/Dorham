@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ptr;
 use tauri::AppHandle;
 use url::Url;
@@ -8,7 +9,6 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows_core::{HSTRING, Interface, PWSTR, Result, w};
 
 struct SharedVideo {
-    id: u64,
     capacity: usize,
     buffer: ICoreWebView2SharedBuffer,
 }
@@ -19,15 +19,17 @@ impl Drop for SharedVideo {
     }
 }
 
-// WebView2 owns the mapping on its UI thread. One capture can hold one mapping.
+// WebView2 owns these mappings on its UI thread.
 thread_local! {
-    static SHARED_VIDEO: RefCell<Option<SharedVideo>> = const { RefCell::new(None) };
+    static SHARED_VIDEO: RefCell<HashMap<u64, SharedVideo>> = RefCell::new(HashMap::new());
 }
 
 pub fn clear_shared_video(id: Option<u64>) {
     SHARED_VIDEO.with_borrow_mut(|shared| {
-        if shared.as_ref().is_some_and(|video| id.is_none_or(|id| id == video.id)) {
-            *shared = None;
+        if let Some(id) = id {
+            shared.remove(&id);
+        } else {
+            shared.clear();
         }
     });
 }
@@ -39,17 +41,17 @@ fn share_video(
     bytes: &[u8],
 ) -> Result<usize> {
     SHARED_VIDEO.with_borrow_mut(|shared| {
-        let replace = shared.as_ref().is_none_or(|video| video.id != id || video.capacity < bytes.len());
+        let replace = shared.get(&id).is_none_or(|video| video.capacity < bytes.len());
         if replace {
             let environment: ICoreWebView2Environment12 = environment.cast()?;
             let capacity = bytes.len();
-            let video = SharedVideo { id, capacity, buffer: unsafe { environment.CreateSharedBuffer(capacity as u64)? } };
+            let video = SharedVideo { capacity, buffer: unsafe { environment.CreateSharedBuffer(capacity as u64)? } };
             let webview: ICoreWebView2_17 = sender.cast()?;
             let metadata = HSTRING::from(serde_json::json!({ "dorhamVideoId": id, "capacity": capacity }).to_string());
             unsafe { webview.PostSharedBufferToScript(&video.buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &metadata)? };
-            *shared = Some(video);
+            shared.insert(id, video);
         }
-        let video = shared.as_ref().expect("allocated shared capture buffer");
+        let video = shared.get(&id).expect("allocated shared capture buffer");
         let mut target = ptr::null_mut();
         unsafe { video.buffer.Buffer(&mut target)? };
         if target.is_null() {

@@ -86,7 +86,7 @@ class DorhamMediaPlugin : Plugin() {
     private var sfuReady = false
     private var sfuScreenPriority = ScreenPlayback.FULL
     private var dataSaver = false
-    private var outgoingScreenRatio = 1.0
+    private var outgoingScreenRatio = .18
     private var appliedScreenEncoding: Pair<Int, Int>? = null
     private var appliedScreenSender: RtpSender? = null
     private var receiveScreenFps: Int? = null
@@ -461,7 +461,7 @@ class DorhamMediaPlugin : Plugin() {
         val quality = live.localParticipant.connectionQuality
         val poor = dataSaver || quality == ConnectionQuality.POOR || quality == ConnectionQuality.LOST
         val ratio = ((available ?: screenBitrate.toDouble()) / screenBitrate).coerceIn(0.0, if (poor) .55 else 1.0)
-        outgoingScreenRatio = minOf(ratio, outgoingScreenRatio + .1)
+        outgoingScreenRatio = minOf(ratio, outgoingScreenRatio + .30)
         val track = live.localParticipant.getTrackPublication(LiveTrack.Source.SCREEN_SHARE)?.track as? LocalScreencastVideoTrack
         val sender = track?.sender ?: return
         val encoding = AndroidMediaPolicy.screenEncoding(screenBitrate, screenFps, outgoingScreenRatio)
@@ -580,8 +580,9 @@ class DorhamMediaPlugin : Plugin() {
         }
     }
     private fun sfuShareOptions(): VideoTrackPublishOptions {
+        val (bitrate, fps) = AndroidMediaPolicy.screenEncoding(screenBitrate, screenFps, outgoingScreenRatio)
         return VideoTrackPublishOptions(
-            videoEncoding = VideoEncoding(screenBitrate, screenFps),
+            videoEncoding = VideoEncoding(bitrate, fps),
             simulcast = false,
             videoCodec = "vp8",
             backupCodec = null,
@@ -589,23 +590,40 @@ class DorhamMediaPlugin : Plugin() {
             degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
         )
     }
+    @Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
     @PluginMethod fun setShareQuality(call: PluginCall) = ui(call) {
         shareSettings(call)
         val live = sfu
         if (live != null && screenLease != null) {
             val track = live.localParticipant.trackPublications.values.mapNotNull { it.track as? LocalScreencastVideoTrack }.firstOrNull()
             if (track == null) { call.reject("Screen capture is not active"); return@ui }
-            scope.launch { try {
+            try {
                 track.options = track.options.copy(captureParams = VideoCaptureParameter(screenWidth, screenHeight, screenFps))
                 track.capturer.changeCaptureFormat(screenWidth, screenHeight, screenFps)
-                live.localParticipant.unpublishTrack(track, stopOnUnpublish = false)
-                if (!live.localParticipant.publishVideoTrack(track, sfuShareOptions())) throw IllegalStateException("Screen quality change could not be published")
+                val sender = checkNotNull(track.sender) { "Screen capture is reconnecting. Try again shortly." }
+                val encoding = AndroidMediaPolicy.screenEncoding(screenBitrate, screenFps, outgoingScreenRatio)
+                check(setScreenEncoding(sender, encoding)) { "Screen quality could not be applied. Try again." }
+                appliedScreenSender = sender
+                appliedScreenEncoding = encoding
                 call.resolve()
-            } catch (e: Exception) { stopCapture(); emit("captureStopped", JSONObject()); call.reject(e.message) } }
+            } catch (e: Exception) { call.reject(e.message) }
         } else {
             capturer?.changeCaptureFormat(screenWidth, screenHeight, screenFps)
             peers.values.forEach { it.screenSender?.let { sender -> setScreenEncoding(sender, screenBitrate to screenFps) } }
             call.resolve()
+        }
+    }
+    @PluginMethod fun captureSharePreview(call: PluginCall) = ui(call) {
+        val lease = requireNotNull(call.getString("leaseId"))
+        require(lease == screenLease)
+        val track = sfu?.localParticipant?.trackPublications?.values
+            ?.firstNotNullOfOrNull { it.track as? LocalScreencastVideoTrack } ?: screenTrack
+        scope.launch {
+            try {
+                val image = captureShareStill(requireNotNull(track))
+                require(lease == screenLease)
+                call.resolve(JSObject().put("image", image))
+            } catch (error: Exception) { call.reject("Screen preview is unavailable.", error) }
         }
     }
     @PluginMethod fun startShare(call: PluginCall) = ui(call) { if (screenLease != null) { call.resolve(); return@ui }; require(pendingProjectionGeneration < 0) { "A screen capture request is already open" }; pendingProjectionGeneration = generation; val manager = context.getSystemService(MediaProjectionManager::class.java); startActivityForResult(call, manager.createScreenCaptureIntent(), "projectionResult") }
@@ -634,7 +652,7 @@ class DorhamMediaPlugin : Plugin() {
     @PluginMethod fun stopShare(call: PluginCall) = ui(call) { stopCapture(); call.resolve() }
     private fun stopCapture() {
         pendingProjectionGeneration = -1
-        outgoingScreenRatio = 1.0
+        outgoingScreenRatio = .18
         appliedScreenEncoding = null
         appliedScreenSender = null
         screenAudio?.close(); screenAudio = null

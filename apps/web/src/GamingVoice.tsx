@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { MonitorUp, Radio, X, MessageCircle, Maximize, Minimize, LayoutGrid, Phone, Volume2, VolumeX, PictureInPicture2, MousePointer2, ExternalLink, MoveHorizontal, Users } from 'lucide-react';
+import { MonitorUp, Radio, X, MessageCircle, Maximize, Minimize, LayoutGrid, Phone, Volume2, VolumeX, PictureInPicture2, MousePointer2, ExternalLink, MoveHorizontal, Users, ChevronDown } from 'lucide-react';
 import type { Share, VoiceRoom } from '@dorham/contracts';
 import type { MediaTransport, RemoteScreen } from '@dorham/media';
 import { NativeScreenSurface } from './NativeScreenSurface';
@@ -9,10 +9,12 @@ import type { PublicUser } from '@dorham/contracts';
 import { t, formatNumber } from './i18n';
 import './gaming.css';
 import './android-stream.css';
+import './stream-stage.css';
 import { StreamAudience } from './StreamAudience';
 import type { StreamPointer, useStreamAudience } from './StreamAudience';
 import { pointOnVideo, VideoPointer } from './StreamPointer';
-import { CallParticipants } from './CallParticipants';
+import { CallParticipants, CallPerson } from './CallParticipants';
+import { useCallTileGrid } from './call-tile-layout';
 
 function ConnectingStream({ cancel }: { cancel?: () => void }) {
   const [delayed, setDelayed] = useState(false);
@@ -27,8 +29,9 @@ type StreamViewProps = {
   screen?: RemoteScreen; name: string; close: () => void; videoOnly?: boolean; children?: ReactNode;
   mini?: boolean; setMini?: (value: boolean) => void; pointer?: StreamPointer;
   pointerEnabled?: boolean; point?: (x: number, y: number) => void; error?: (cause: unknown) => void;
+  primary?: boolean; focus?: () => void; cellStyle?: CSSProperties;
 };
-function StreamView({ toggleControls, controlsVisible, screen, name, close, videoOnly, children, mini, setMini, pointer, pointerEnabled, point, error }: StreamViewProps) {
+function StreamView({ toggleControls, controlsVisible, screen, name, close, videoOnly, children, mini, setMini, pointer, pointerEnabled, point, error, primary, focus, cellStyle }: StreamViewProps) {
   const android = Capacitor.getPlatform() === 'android';
   const browser = !android && !window.desktop;
   const container = useRef<HTMLDivElement>(null), [fullscreen, setFullscreen] = useState(false);
@@ -126,10 +129,12 @@ function StreamView({ toggleControls, controlsVisible, screen, name, close, vide
   };
   async function floatOutside() {
     if (window.desktop?.setMiniWindow) {
+      if (isFullscreen) await toggleFullscreen();
       await window.desktop.setMiniWindow(true);
       compactWindow.current = true;
       setDesktopMini(true);
       document.documentElement.setAttribute('data-stream-window', '');
+      setMini?.(true);
       return;
     }
     if (android) {
@@ -143,7 +148,7 @@ function StreamView({ toggleControls, controlsVisible, screen, name, close, vide
   }
   const sendPoint = pointing && pointerEnabled && !mini ? point : undefined;
   const hasPicture = Boolean(android || screen || lastFrame.current?.width);
-  const player = <div ref={container} className={`stream-view ${android && fullscreen ? 'android-stream-expanded' : ''} ${mini ? 'stream-mini' : ''} ${mini && otherCorner ? 'stream-mini-other-corner' : ''}`}>
+  const player = <div ref={container} style={cellStyle} className={`stream-view ${android && fullscreen ? 'android-stream-expanded' : ''} ${mini ? 'stream-mini' : ''} ${mini && otherCorner ? 'stream-mini-other-corner' : ''}`} data-primary={primary}>
     {hasPicture ? <div className="screen">
       {screen?.native ? <NativeScreenSurface screen={screen} watch={mini ? undefined : toggleControls} controlsVisible={controlsVisible} resetZoom={resetZoom} marker={pointer} point={sendPoint} enterMini={nativeMini}/> : android && !screen ? <ConnectingStream/> : <video ref={video} hidden={!screen} className={sendPoint ? 'pointer-target' : undefined} onClick={event => pointOnVideo(event, sendPoint)} onDoubleClick={sendPoint ? undefined : toggleFullscreen} autoPlay playsInline muted onLoadedData={() => setReceived(true)} onEmptied={() => setReceived(false)}/>}
       {!screen?.native && <VideoPointer video={video} marker={pointer}/>}
@@ -151,15 +156,16 @@ function StreamView({ toggleControls, controlsVisible, screen, name, close, vide
       {!screen?.native && (!android || screen) && (!received || !screen || stalled) && <p className="screen-status" role="status">{t(lastFrame.current?.width ? 'Video interrupted. Keeping the last frame while reconnecting.' : delayed ? 'No video received yet. Check the media connection or reopen this stream.' : 'Connecting to screen…')}</p>}
       {toggleControls && (!screen?.native || mini) && !sendPoint && <button className="stream-tap-surface" type="button" aria-label={t(controlsVisible ? 'Hide player controls' : 'Show player controls')} aria-expanded={controlsVisible} onClick={toggleControls}/>}
       <div className="screen-controls">
-        <bdi>{name}</bdi>
+        <span className="stream-identity"><MonitorUp size={14} aria-hidden="true"/><bdi>{name}</bdi><small className="live-badge">{t('LIVE')}</small></span>
         {videoOnly && <small className="screen-video-only" title={t(noStreamSound)} aria-description={t(noStreamSound)}>{t('Video only')}</small>}
         {!android && !mini && children}
-        <span>
+        <span className="stream-actions">
+          {focus && <button type="button" aria-label={t('Focus stream from {name}', { name })} title={t('Focus')} onClick={focus}><LayoutGrid size={17}/></button>}
           {screen?.native && !mini && toggleControls && <button type="button" aria-label={t('Fit entire screen')} onClick={() => resetZoom.current?.()}>{t('Fit')}</button>}
           {pointerEnabled && !mini && <button type="button" aria-label={t('Point on shared screen')} title={t('Point on shared screen')} className="pointer-mode" aria-pressed={pointing} onClick={() => setPointing(!pointing)}><MousePointer2 size={17}/></button>}
           {setMini && <button type="button" aria-label={t(mini ? 'Restore stream' : 'Open mini player')} title={t(mini ? 'Restore stream' : 'Open mini player')} onClick={() => { void toggleMini().catch(error); }}>{mini ? <Maximize size={17}/> : <PictureInPicture2 size={17}/>}</button>}
           {mini && !desktopMini && <button type="button" aria-label={t('Move mini player to other corner')} title={t('Move mini player to other corner')} onClick={() => setOtherCorner(!otherCorner)}><MoveHorizontal size={17}/></button>}
-          {mini && !desktopMini && (android ? Boolean(screen?.native) : Boolean(window.desktop?.setMiniWindow || document.pictureInPictureEnabled)) && <button type="button" aria-label={t('Float above other apps')} title={t('Float above other apps')} onClick={() => { void floatOutside().catch(error); }}><ExternalLink size={16}/></button>}
+          {(mini || setMini && !toggleControls) && !desktopMini && (android ? Boolean(screen?.native) : Boolean(window.desktop?.setMiniWindow || document.pictureInPictureEnabled)) && <button type="button" aria-label={t('Float above other apps')} title={t('Float above other apps')} onClick={() => { void floatOutside().catch(error); }}><ExternalLink size={16}/></button>}
           {!mini && <button aria-label={t(isFullscreen ? 'Exit fullscreen stream' : 'Fullscreen stream')} onClick={toggleFullscreen}>{isFullscreen ? <Minimize size={17}/> : <Maximize size={17}/>}</button>}
           <button aria-label={t('Stop watching stream')} onClick={close}><X size={17}/></button>
         </span>
@@ -167,8 +173,9 @@ function StreamView({ toggleControls, controlsVisible, screen, name, close, vide
     </div> : <ConnectingStream cancel={close}/>}
     {pointing && pointerEnabled && !mini && <p className="stream-pointer-instructions" role="status">{t('Tap or click the video to show everyone where you’re pointing.')}</p>}
     {(android || !hasPicture) && !mini && children}
+    {focus && <button type="button" className="stream-thumbnail" aria-label={t('Focus stream from {name}', { name })} onClick={focus}><MonitorUp size={15}/><bdi>{name}</bdi><small className="live-badge">{t('LIVE')}</small></button>}
   </div>;
-  return browser ? <dialog ref={expandedDialog} open className="web-stream-dialog" aria-label={name} onCancel={e => { e.preventDefault(); void toggleFullscreen(); }}>{player}</dialog> : player;
+  return browser ? <dialog ref={expandedDialog} open className="web-stream-dialog" data-primary={primary} aria-label={name} onCancel={e => { e.preventDefault(); void toggleFullscreen(); }}>{player}</dialog> : player;
 }
 type Props = {
   mobilePlayer?: boolean;
@@ -177,11 +184,12 @@ type Props = {
   error: (e: unknown) => void; viewer: (active: boolean) => void;
   watching: (ids: string[]) => void;
   streamTools: ReturnType<typeof useStreamAudience>;
+  sharePreviews: Record<string, string>;
   callOpen: boolean; tiled: boolean; toggleCall: () => void; returnSignal: number;
   watchUser?: string; clearWatch: () => void; chatUnread: boolean;
   streamAudio: Record<string, { level: number; muted: boolean }>;
   changeStreamAudio: (id: string, level: number, muted: boolean) => void;
-  music?: React.ReactNode; musicRow?: React.ReactNode; chatOpen: boolean; chatAvailable?: boolean; toggleChat: () => void; closeChat: () => void; participants?: () => void; memberActions?: (user: PublicUser, event: React.MouseEvent<HTMLElement>) => void;
+  musicRow?: React.ReactNode; chatOpen: boolean; chatAvailable?: boolean; toggleChat: () => void; closeChat: () => void; participants?: () => void; memberActions?: (user: PublicUser, event: React.MouseEvent<HTMLElement>) => void;
 };
 
 function shareAudioLabel(screen: RemoteScreen) {
@@ -206,7 +214,7 @@ export function GamingVoice(p: Props) {
   const mini = selected.length === 1 && selected[0] === miniId && !showOwn;
   const active = (selected.length > 0 || showOwn) && !mini;
   const focusedStream = selected.includes(focusId || '') ? focusId : selected[0];
-  const orderedStreams = layout === 'focus' && focusedStream ? [focusedStream, ...selected.filter(id => id !== focusedStream)] : selected;
+  const primaryStream = showOwn && (focusId === own?.id || !focusedStream) ? own?.id : focusedStream;
   const watchingKey = JSON.stringify(selected.filter(id => Boolean(p.screens[id]) && p.room.shares.some(share => share.id === id)));
   useEffect(() => { p.watching(JSON.parse(watchingKey)); }, [p.watching, watchingKey]);
   useEffect(() => () => p.watching([]), [p.watching]);
@@ -267,7 +275,12 @@ export function GamingVoice(p: Props) {
   function watch(share: Share, mode: 'only' | 'add', replace?: string) {
     const current = selectedRef.current;
     if (updatingSelection.current || !p.transport) return;
-    if (mode === 'add' && current.length >= 3 && !replace) { setReplaceWith(share.id); return; }
+    if (mode === 'add' && current.length >= 3 && !replace) {
+      setReplaceWith(share.id);
+      setStreamListOpen(true);
+      setControlsVisible(true);
+      return;
+    }
     void updateSelection(async () => {
       const transport = p.transport!;
       const newSubscription = !current.includes(share.id);
@@ -282,9 +295,11 @@ export function GamingVoice(p: Props) {
       }
       setSelected(old => old.includes(share.id) ? old : [...old, share.id]);
       setFocusId(share.id);
+      if (mode === 'only' || !current.length) setLayout('focus');
       setMiniId(undefined);
       setReplaceWith(undefined);
       if (mode === 'only') { setPreviewClosed(true); setStreamListOpen(false); }
+      else if (streamListOpen) shareListButton.current?.focus();
     });
   }
   const watchRequest = useRef({ watch, clear: p.clearWatch });
@@ -315,6 +330,7 @@ export function GamingVoice(p: Props) {
   closeChatRef.current = p.closeChat;
   useEffect(() => { if (focused) closeChatRef.current(); }, [focused]);
   const [controlsVisible, setControlsVisible] = useState(false);
+  const shareListButton = useRef<HTMLButtonElement>(null);
   const [interaction, setInteraction] = useState(0);
   const stage = useRef<HTMLElement>(null);
   useEffect(() => { setControlsVisible(false); }, [active, p.navigation]);
@@ -331,51 +347,87 @@ export function GamingVoice(p: Props) {
     setStreamListOpen(false);
     setCallControlsOpen(false);
   } : undefined;
-  const memberCount = formatNumber(p.room.members.filter(member => member.user.kind !== 'music').length);
-  const hasMultipleViews = selected.length + Number(showOwn) > 1;
-  const chatLabel = t(p.chatOpen ? 'Hide chat' : 'Show chat');
-  const chatButton = p.chatAvailable !== false && <button className="viewer-chat-toggle call-chat-button" aria-label={active ? chatLabel : t('Voice chat')} aria-description={p.chatUnread ? t('Unread voice messages') : undefined} aria-expanded={active ? p.chatOpen : undefined} onClick={p.toggleChat}><MessageCircle size={16}/>{!focused && <span>{t('Voice chat')}</span>}{p.chatUnread && <i className="call-chat-unread"/>}</button>;
-  const layoutButtons = <div className="call-layout-choices" role="group" aria-label={t('Call layout')}>
-    <button type="button" aria-pressed={layout === 'grid'} onClick={() => setLayout('grid')}><LayoutGrid size={15}/>{t('Grid')}</button>
-    <button type="button" aria-pressed={layout === 'focus'} onClick={() => setLayout('focus')}><Maximize size={15}/>{t('Focus')}</button>
-    {layout === 'focus' && <button type="button" aria-pressed={showMembers} aria-label={t(showMembers ? 'Hide participant strip' : 'Show participant strip')} onClick={() => setShowMembers(value => !value)}><Users size={15}/></button>}
-  </div>;
   const members = p.room.members.filter(member => member.user.kind !== 'music');
+  const memberCount = formatNumber(members.length);
+  const hasMultipleViews = selected.length + Number(showOwn) > 1;
+  const callGrid = p.callOpen && p.tiled;
+  const unwatchedMembers = members.filter(member => !p.room.shares.some(share =>
+    share.userId === member.user.id && (selected.includes(share.id) || showOwn && share.id === own?.id)));
+  const hasSecondaryTiles = active ? hasMultipleViews || unwatchedMembers.length > 0 : members.length > 1;
+  const viewerGrid = active && layout === 'grid';
+  const gridPeople = viewerGrid && callGrid ? unwatchedMembers : [];
+  const screenGrid = useCallTileGrid(selected.length + Number(showOwn) + gridPeople.length, viewerGrid, true);
+  const compactShareControls = callGrid && !p.mobilePlayer && !active;
+  const [shareDetailsOpen, setShareDetailsOpen] = useState(false);
+  const chatLabel = t(p.chatOpen ? 'Hide chat' : 'Show chat');
+  const chatButton = p.chatAvailable !== false && <button className="viewer-chat-toggle call-chat-button" aria-label={active || callGrid ? chatLabel : t('Voice chat')} title={chatLabel} aria-description={p.chatUnread ? t('Unread voice messages') : undefined} aria-expanded={p.chatOpen} onClick={p.toggleChat}><MessageCircle size={16}/>{!focused && !callGrid && !active && <span>{t('Voice chat')}</span>}{p.chatUnread && <i className="call-chat-unread"/>}</button>;
+  const nextLayout = layout === 'grid' ? 'focus' : 'grid';
+  const layoutLabel = t(nextLayout === 'grid' ? 'Grid' : 'Focus');
+  const stripLabel = t(showMembers ? 'Hide participant strip' : 'Show participant strip');
+  const canSwitchLayout = active ? hasMultipleViews || callGrid && unwatchedMembers.length > 0 : members.length > 1;
+  const layoutButtons = (canSwitchLayout || layout === 'focus' && hasSecondaryTiles) && <div className="call-layout-choices" role="group" aria-label={t('Call layout')}>
+    {canSwitchLayout && <button type="button" aria-label={layoutLabel} title={layoutLabel} onClick={() => setLayout(nextLayout)}>{nextLayout === 'grid' ? <LayoutGrid size={16}/> : <Maximize size={16}/>}</button>}
+    {layout === 'focus' && hasSecondaryTiles && <button type="button" aria-pressed={showMembers} aria-label={stripLabel} title={stripLabel} onClick={() => setShowMembers(value => !value)}><Users size={16}/></button>}
+  </div>;
   const focusedMember = members.find(member => member.user.id === focusedUser) ?? members[0];
-  const sharing = new Set(p.room.shares.filter(share => share.userId !== p.userId).map(share => share.userId));
+  const sharing = new Map(p.room.shares.map(share => [share.userId, { own: share.userId === p.userId, image: p.sharePreviews[share.id] }]));
   const memberActions = p.memberActions ?? (() => {});
-  const watchMember = (id: string) => { const share = p.room.shares.find(item => item.userId === id); if (share) watch(share, 'only'); };
+  const watchMember = (id: string) => {
+    const share = p.room.shares.find(item => item.userId === id);
+    if (!share) return;
+    if (share.id === own?.id) {
+      if (!p.localScreen) return;
+      setPreviewClosed(false);
+      if (!p.previewOwn) p.toggleOwn();
+      focusStream(share.id);
+    } else watch(share, active ? 'add' : 'only');
+  };
+  const focusStream = (id: string) => { setFocusId(id); setLayout('focus'); };
   const focusMember = (id: string) => {
     setFocusedUser(id);
-    const stream = selected.find(lease => p.room.shares.some(share => share.id === lease && share.userId === id));
-    if (stream) setFocusId(stream);
+    const stream = p.room.shares.find(share => share.userId === id);
+    if (stream && (selected.includes(stream.id) || showOwn && stream.id === own?.id)) focusStream(stream.id);
+    else if (active) {
+      if (stream && id !== p.userId) watch(stream, 'add');
+      return;
+    }
     setLayout('focus');
   };
-  const participants = (people: VoiceRoom['members'], display: 'grid' | 'list' | 'strip') => <CallParticipants members={people} sharing={sharing} layout={display} focusedId={display === 'grid' ? undefined : focusedMember?.user.id} onFocus={focusMember} onMenu={memberActions} onWatch={watchMember}/>;
+  const participants = (people: VoiceRoom['members'], display: 'grid' | 'list' | 'strip') => <CallParticipants members={people} sharing={sharing} layout={display} focusedId={!active && layout === 'focus' ? focusedMember?.user.id : undefined} onFocus={!active && display !== 'list' && members.length > 1 ? focusMember : undefined} onMenu={memberActions} onWatch={watchMember}/>;
+  const sharesButton = <button ref={shareListButton} type="button" aria-expanded={streamListOpen} aria-controls={shareListId} aria-label={t('Screen shares')} title={t('Screen shares')} onClick={() => setStreamListOpen(!streamListOpen)}><MonitorUp size={17}/><span className="viewer-share-count">{formatNumber(p.room.shares.length)}</span></button>;
   const close = <button aria-label={t('Close stream viewer')} onClick={() => { void closeViewer().catch(p.error); }}><X size={18}/></button>;
-  return <section ref={stage} onPointerUp={focused && controlsVisible ? () => setInteraction(value => value + 1) : undefined} onBlur={focused && controlsVisible ? () => setInteraction(value => value + 1) : undefined} className={`voice-stage gaming-voice ${p.callOpen ? 'call-view-open' : ''} ${p.room.shares.length ? 'has-shares' : ''} ${active ? 'viewer-open' : ''} ${focused ? `android-stream-viewer mobile-watch ${controlsVisible ? 'watch-controls-visible' : 'watch-clean'}` : ''} ${focused && callControlsOpen ? 'viewer-call-controls-open' : ''}`} aria-label={t('Voice channel')}>
+  return <section ref={stage} onKeyDown={event => {
+    if (event.key !== 'Escape' || !streamListOpen || document.fullscreenElement) return;
+    event.stopPropagation();
+    setStreamListOpen(false);
+    shareListButton.current?.focus();
+  }} onPointerUp={focused && controlsVisible ? () => setInteraction(value => value + 1) : undefined} onBlur={focused && controlsVisible ? () => setInteraction(value => value + 1) : undefined} className={`voice-stage gaming-voice ${p.callOpen ? 'call-view-open' : ''} ${callGrid ? 'call-grid-open' : ''} ${p.room.shares.length ? 'has-shares' : ''} ${active ? 'viewer-open' : ''} ${focused ? `android-stream-viewer mobile-watch ${controlsVisible ? 'watch-controls-visible' : 'watch-clean'}` : ''} ${focused && callControlsOpen ? 'viewer-call-controls-open' : ''}`} aria-label={t('Voice channel')}>
     {focused ? <header className="android-stream-header">
       <strong><MonitorUp size={18}/><bdi>{p.name}</bdi></strong>
       <div>
-        {Boolean(p.room.shares.length) && <button aria-expanded={streamListOpen} aria-controls={shareListId} aria-label={t('Screen shares')} onClick={() => setStreamListOpen(!streamListOpen)}><LayoutGrid size={18}/></button>}
+        {Boolean(p.room.shares.length) && sharesButton}
         {chatButton}
         <button className="android-stream-call-toggle" aria-label={t('Call controls')} aria-expanded={callControlsOpen} onClick={() => setCallControlsOpen(!callControlsOpen)}><Phone size={17}/></button>
         {close}
       </div>
+    </header> : active ? <header className="gaming-voice-header viewer-toolbar">
+      <span><Radio size={16}/><strong><bdi>{p.name}</bdi></strong><small>{t('{count}/16 in voice', { count: memberCount })}</small></span>
+      <span>{layoutButtons}{sharesButton}{chatButton}{close}</span>
     </header> : <header className="gaming-voice-header">
       <span><Radio size={16}/><strong><bdi>{p.name}</bdi></strong><small>{t('{count}/16 in voice', { count: memberCount })}</small></span>
-      <span>{p.music}
-        <button type="button" aria-expanded={p.callOpen} onClick={p.toggleCall}><Users size={16}/>{t(p.callOpen ? 'Close call view' : 'Open call view')}</button>
-        {((p.callOpen && p.tiled) || hasMultipleViews) && layoutButtons}
-        {p.participants && p.room.shares.length > 0 && <button type="button" className="stream-participants" aria-label={t('Show participants')} title={t('Show participants')} onClick={p.participants}><Users size={16}/></button>}
-        {chatButton}{active && close}
+      <span>
+        {callGrid && layoutButtons}
+        {callGrid && p.room.shares.some(share => share.userId !== p.userId) && sharesButton}
+        {p.participants && !p.callOpen && p.room.shares.length > 0 && <button type="button" className="stream-participants" aria-label={t('Show participants')} title={t('Show participants')} onClick={p.participants}><Users size={16}/></button>}
+        {chatButton}
+        <button type="button" aria-label={t(p.callOpen ? 'Close call view' : 'Open call view')} title={t(p.callOpen ? 'Close call view' : 'Open call view')} aria-expanded={p.callOpen} onClick={p.toggleCall}>{p.callOpen ? <Minimize size={16}/> : <Users size={16}/>}</button>
       </span>
     </header>}
-    {p.callOpen && !active && (p.tiled ? (layout === 'grid' ? participants(members, 'grid') : <>{focusedMember && participants([focusedMember], 'grid')}{showMembers && participants(members, 'strip')}</>) : participants(members, 'list'))}
-    {p.callOpen && p.musicRow && !focused && <div className="call-music-row">{p.musicRow}</div>}
+    {p.callOpen && !active && (p.tiled ? (layout === 'grid' || members.length < 2 ? participants(members, 'grid') : <>{focusedMember && participants([focusedMember], 'grid')}{showMembers && participants(members.filter(member => member !== focusedMember), 'strip')}</>) : participants(members, 'list'))}
+    {p.callOpen && p.musicRow && !active && <div className="call-music-row">{p.musicRow}</div>}
     {p.participants && !p.callOpen && !p.room.shares.length && <div className="mobile-voice-people"><button onClick={p.participants}>{t('Show participants')} · {memberCount}</button><ParticipantList musicRow={p.musicRow} members={p.room.members} actions={memberActions}/></div>}
-    <div id={shareListId} className="share-list" hidden={focused && !streamListOpen}>
-      {focused && ((p.callOpen && p.tiled) || hasMultipleViews) && layoutButtons}
+    <div id={shareListId} className="share-list" hidden={active && !streamListOpen || callGrid && !streamListOpen && !own} data-tile-summaries={callGrid && !active && !streamListOpen}>
+      {focused && layoutButtons}
       {p.room.shares.map(share => {
         const isOwn = share.id === own?.id;
         const title = person(share.userId);
@@ -383,10 +435,12 @@ export function GamingVoice(p: Props) {
         const audioLabel = isOwn && p.localScreen?.sourceName ? shareAudioLabel(p.localScreen) : undefined;
         const viewerIds = p.streamTools.viewersFor(share.id);
         const names = viewerIds && p.room.members.filter(member => viewerIds.includes(member.user.id)).map(member => member.user.displayName);
+        const still = p.sharePreviews[share.id];
         return <div key={share.id} className={isOwn ? 'own-share' : 'remote-share'}>
-          <span className="share-identity"><MonitorUp size={16}/><bdi title={title}>{title}</bdi><small className="live-badge">{t('LIVE')}</small></span>
+          {still && (!callGrid || active) && <img className="share-list-still" src={still} alt="" draggable={false}/>}
+          {isOwn && compactShareControls ? <button type="button" className="share-identity own-share-toggle" aria-label={t('Screen share settings')} title={t('Screen share settings')} aria-expanded={shareDetailsOpen} onClick={() => setShareDetailsOpen(value => !value)}><MonitorUp size={16}/><small className="live-badge">{t('LIVE')}</small><ChevronDown size={13}/></button> : <span className="share-identity"><MonitorUp size={16}/><bdi title={title}>{title}</bdi><small className="live-badge">{t('LIVE')}</small></span>}
           {(names || isOwn) && <StreamAudience names={names ?? []}/>}
-          {isOwn ? <>
+          {isOwn ? (!compactShareControls || shareDetailsOpen) && <>
             <span className="share-tier">{t(share.tier === 'fallback' ? '15fps · waiting for a 30fps slot' : '30fps available')}</span>
             <div className="share-switches">
               <label className="share-switch" title={t('Preview my screen')}><input type="checkbox" aria-label={t('Preview my screen')} checked={previewSelected} onChange={() => { if (p.previewOwn && previewClosed) setPreviewClosed(false); else { setPreviewClosed(false); p.toggleOwn(); } }}/>{t('Preview')}</label>
@@ -399,17 +453,17 @@ export function GamingVoice(p: Props) {
           </> : <>
             <button type="button" className="watch-stream" data-watching={watching} disabled={selectionBusy} onClick={() => watching ? void updateSelection(() => stopWatching(share.id)) : watch(share, 'only')}>{t(watching ? 'Close stream' : 'Watch stream')}</button>
             {!watching && selected.length > 0 && <button className="stream-option" type="button" disabled={selectionBusy} onClick={() => watch(share, 'add')}>{t('Add to multiview')}</button>}
-            {watching && selected.length > 1 && <button className="stream-option" type="button" aria-pressed={focusedStream === share.id && layout === 'focus'} onClick={() => { setFocusId(share.id); setLayout('focus'); }}>{t('Focus stream')}</button>}
+            {watching && hasMultipleViews && <button className="stream-option" type="button" aria-pressed={primaryStream === share.id && layout === 'focus'} onClick={() => focusStream(share.id)}>{t('Focus stream')}</button>}
             {replaceWith === share.id && <div className="stream-replace" role="group" aria-label={t('Choose a stream to replace')}><span>{t('Choose a stream to replace')}</span>{selected.map(id => <button key={id} type="button" disabled={selectionBusy} onClick={() => watch(share, 'add', id)}>{person(p.room.shares.find(item => item.id === id)?.userId || '')}</button>)}<button type="button" onClick={() => setReplaceWith(undefined)}>{t('Cancel')}</button></div>}
           </>}
         </div>;
       })}
     </div>
-    {(active || mini) && <div className={`screens ${hasMultipleViews ? 'multi-streams' : 'single-stream'} ${layout === 'focus' && !mini ? 'stream-focus' : ''} ${layout === 'focus' && !showMembers && !mini ? 'stream-focus-only' : ''} ${mini ? 'screens-mini' : ''}`}>
-      {orderedStreams.map(id => {
+    {(active || mini) && <div ref={screenGrid.ref} style={screenGrid.style} className={`screens ${hasMultipleViews ? 'multi-streams' : 'single-stream'} ${viewerGrid ? 'stream-tile-grid' : ''} ${layout === 'focus' && !mini ? 'stream-focus' : ''} ${layout === 'focus' && !showMembers && !mini ? 'stream-focus-only' : ''} ${mini ? 'screens-mini' : ''}`}>
+      {selected.map((id, index) => {
         const screen = p.screens[id], share = p.room.shares.find(s => s.id === id);
         const { level = 100, muted = false } = p.streamAudio[id] ?? {};
-        return <StreamView toggleControls={toggleControls} controlsVisible={controlsVisible} key={id} screen={screen} name={share ? person(share.userId) : t('Member')} videoOnly={Boolean(share && !share.includeAudio)} close={() => { void updateSelection(() => stopWatching(id)); }} mini={mini} setMini={selected.length === 1 && !showOwn && screen ? value => setMiniId(value ? id : undefined) : undefined} error={p.error} pointer={marker(id)} pointerEnabled={p.streamTools.policy.includes(id)} point={point(id)}>
+        return <StreamView cellStyle={screenGrid.cellStyle(index)} primary={id === primaryStream} focus={(canSwitchLayout && viewerGrid || hasMultipleViews && id !== primaryStream) ? () => focusStream(id) : undefined} toggleControls={toggleControls} controlsVisible={controlsVisible} key={id} screen={screen} name={share ? person(share.userId) : t('Member')} videoOnly={Boolean(share && !share.includeAudio)} close={() => { void updateSelection(() => stopWatching(id)); }} mini={mini} setMini={selected.length === 1 && !showOwn && screen ? value => setMiniId(value ? id : undefined) : undefined} error={p.error} pointer={marker(id)} pointerEnabled={p.streamTools.policy.includes(id)} point={point(id)}>
           {share?.includeAudio ? <div className="stream-volume">
             <label htmlFor={`stream-volume-${id}`}>{t('Stream sound')}</label>
             <input id={`stream-volume-${id}`} aria-label={t('Stream sound volume')} type="range" min={0} max={200} value={level} onChange={e => {
@@ -422,8 +476,9 @@ export function GamingVoice(p: Props) {
           </div> : null}
         </StreamView>;
       })}
-      {showOwn && p.localScreen && own && <StreamView toggleControls={toggleControls} controlsVisible={controlsVisible} key="local" screen={p.localScreen} name={t('Your screen preview')} close={() => setPreviewClosed(true)} error={p.error} pointer={marker(own.id)} pointerEnabled={p.streamTools.policy.includes(own.id)} point={point(own.id)}/>}
+      {showOwn && p.localScreen && own && <StreamView cellStyle={screenGrid.cellStyle(selected.length)} primary={own.id === primaryStream} focus={(canSwitchLayout && viewerGrid || hasMultipleViews && own.id !== primaryStream) ? () => focusStream(own.id) : undefined} toggleControls={toggleControls} controlsVisible={controlsVisible} key="local" screen={p.localScreen} name={t('Your screen preview')} close={() => setPreviewClosed(true)} error={p.error} pointer={marker(own.id)} pointerEnabled={p.streamTools.policy.includes(own.id)} point={point(own.id)}/>}
+      {gridPeople.map((member, index) => <CallPerson key={member.user.id} member={member} live={sharing.get(member.user.id)} style={screenGrid.cellStyle(selected.length + Number(showOwn) + index)} onWatch={watchMember} onMenu={memberActions}/>)}
     </div>}
-    {p.callOpen && p.tiled && active && !focused && layout === 'focus' && showMembers && participants(members, 'strip')}
+    {active && layout === 'focus' && showMembers && participants(unwatchedMembers, 'strip')}
   </section>;
 }

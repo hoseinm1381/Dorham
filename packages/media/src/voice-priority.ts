@@ -1,4 +1,6 @@
 export type ScreenPlayback = 'full' | 'reduced';
+export const initialScreenRatio = .18;
+export const screenRatioStep = .30;
 
 export class VoicePriority {
   level: ScreenPlayback = 'full';

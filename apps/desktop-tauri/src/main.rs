@@ -595,6 +595,8 @@ fn main() {
         .setup(move |app| setup(app, benchmark_profile.as_deref()))
         .invoke_handler(tauri::generate_handler![
             desktop_command,
+            webview::open_microphone_settings,
+            webview::reset_microphone_permission,
             capture::capture_video,
             capture::capture_quality,
             capture::capture_stop,

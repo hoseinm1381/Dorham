@@ -24,3 +24,16 @@
 @media (pointer:coarse) {
   .screen-share-setup .screen-share-options-row :is(.check-row,.secondary) { min-height:44px; }
 }
+
+.screen-share-source {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .6rem;
+}
+.screen-share-source > bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

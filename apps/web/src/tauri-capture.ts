@@ -21,18 +21,18 @@ async function frame(kind: 'video' | 'audio', id: string | number, stopped: Abor
 }
 
 const webview = (window as Window & { chrome?: { webview?: WebView } }).chrome?.webview;
-let receiveVideoBuffer: ((event: SharedVideoEvent, buffer: ArrayBuffer) => boolean) | undefined;
+const receiveVideoBuffers = new Map<number, (event: SharedVideoEvent, buffer: ArrayBuffer) => boolean>();
 webview?.addEventListener('sharedbufferreceived', event => {
   const shared = event as SharedVideoEvent;
   if (typeof shared.additionalData?.dorhamVideoId !== 'number') return;
   const buffer = shared.getBuffer();
-  if (!receiveVideoBuffer?.(shared, buffer)) webview.releaseBuffer?.(buffer);
+  if (!receiveVideoBuffers.get(shared.additionalData.dorhamVideoId)?.(shared, buffer)) webview.releaseBuffer?.(buffer);
 });
 
-export async function captureNativeVideo(settings: ScreenCaptureSettings, audio: boolean): Promise<NativeVideo> {
+export async function captureNativeVideo(settings: ScreenCaptureSettings, audio: boolean, replacing = false): Promise<NativeVideo> {
   const Generator = frameGenerator();
   if (!Generator || typeof VideoFrame !== 'function') throw new Error('Update Microsoft WebView2 to share your screen.');
-  const selection = await invoke<Selection | null>('capture_video', { settings, audio });
+  const selection = await invoke<Selection | null>('capture_video', { settings, audio, replacing });
   if (!selection) throw new DOMException('Screen sharing was cancelled.', 'NotAllowedError');
   let generator: VideoGenerator;
   try { generator = new Generator({ kind: 'video' }); }
@@ -52,6 +52,7 @@ export async function captureNativeVideo(settings: ScreenCaptureSettings, audio:
   let unlisten: (() => void) | undefined;
   let wake: (() => void) | undefined;
   let pending = true;
+  let latestFrame: VideoFrame | undefined;
   const onBuffer = (event: SharedVideoEvent, buffer: ArrayBuffer) => {
     if (closed || !useShared || event.additionalData?.dorhamVideoId !== selection.id || event.additionalData.capacity !== buffer.byteLength) return false;
     if (sharedBuffer) webview?.releaseBuffer?.(sharedBuffer);
@@ -59,9 +60,9 @@ export async function captureNativeVideo(settings: ScreenCaptureSettings, audio:
     bufferArrived?.();
     return true;
   };
-  if (useShared) receiveVideoBuffer = onBuffer;
+  if (useShared) receiveVideoBuffers.set(selection.id, onBuffer);
   const releaseShared = () => {
-    if (receiveVideoBuffer === onBuffer) receiveVideoBuffer = undefined;
+    receiveVideoBuffers.delete(selection.id);
     if (sharedBuffer) webview?.releaseBuffer?.(sharedBuffer);
     sharedBuffer = undefined;
     bufferArrived?.();
@@ -72,6 +73,8 @@ export async function captureNativeVideo(settings: ScreenCaptureSettings, audio:
     stopped.abort();
     unlisten?.();
     wake?.();
+    latestFrame?.close();
+    latestFrame = undefined;
     releaseShared();
     void invoke('capture_stop', { id: selection.id }).catch(() => {});
     void writer.abort().catch(() => {}).finally(() => writer.releaseLock());
@@ -113,6 +116,8 @@ export async function captureNativeVideo(settings: ScreenCaptureSettings, audio:
     let output = videoFrame;
     try {
       output = floor(videoFrame);
+      latestFrame?.close();
+      latestFrame = output.clone();
       await writer.write(output);
     } finally {
       videoFrame.close();
@@ -124,9 +129,24 @@ export async function captureNativeVideo(settings: ScreenCaptureSettings, audio:
   // while the user is interacting with the window they are sharing.
   const nextFrame = async () => {
     while (!closed) {
-      if (!pending) await new Promise<void>(resolve => { wake = resolve; });
+      if (!pending) {
+        let idle: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>(resolve => {
+          wake = resolve;
+          if (latestFrame) idle = setTimeout(resolve, 1000);
+        });
+        clearTimeout(idle);
+      }
       wake = undefined;
       if (closed) return;
+      if (!pending && latestFrame) {
+        // A still window may produce only one native frame. Replay it so a
+        // newly attached sender can display the source without waiting for motion.
+        const replay = new VideoFrame(latestFrame, { timestamp: Math.round(performance.now() * 1000) });
+        try { await writer.write(replay); }
+        finally { replay.close(); }
+        return;
+      }
       pending = false;
       if (await pull()) return;
     }
@@ -155,13 +175,13 @@ export async function captureNativeVideo(settings: ScreenCaptureSettings, audio:
       generator.dispatchEvent(new Event('ended'));
     }
   });
-  return { stream, selection, stop, setQuality: settings => invoke<void>('capture_quality', { id: selection.id, settings }) };
+  return { stream, selection, stop, captureId: selection.id, setQuality: settings => invoke<void>('capture_quality', { id: selection.id, settings }) };
 }
 
 type AudioSelection = { id: string; sourceName: string; audioScope: 'application' | 'system' };
 type AudioPacket = { id: string; pcm?: Uint8Array; error?: string };
 const audioListeners = new Set<(packet: AudioPacket) => void>();
-let audioSession: { id: string; outstanding: number; stopped: AbortController } | undefined;
+const audioSessions = new Map<string, { outstanding: number; stopped: AbortController }>();
 // The native queue contains 20 ms PCM packets. A request can deliver several
 // packets so WebView2 does not need to dispatch each one separately.
 const audioPollInterval = 32;
@@ -172,13 +192,14 @@ export function onCaptureAudio(listener: (packet: AudioPacket) => void) {
   return () => { audioListeners.delete(listener); };
 }
 
-export async function startCaptureAudio(): Promise<AudioSelection> {
-  const selection = await invoke<AudioSelection>('capture_audio_start');
+export async function startCaptureAudio(captureId?: number): Promise<AudioSelection> {
+  if (captureId === undefined) throw new Error('Choose a screen or application with sound first.');
+  const selection = await invoke<AudioSelection>('capture_audio_start', { captureId });
   const session = { id: selection.id, outstanding: 0, stopped: new AbortController() };
-  audioSession = session;
+  audioSessions.set(session.id, session);
   void (async () => {
     await delay(0);
-    while (audioSession === session) {
+    while (audioSessions.get(session.id) === session) {
       const started = performance.now();
       if (session.outstanding >= maxAudioBatchesInFlight) {
         await delay(audioPollInterval);
@@ -186,7 +207,7 @@ export async function startCaptureAudio(): Promise<AudioSelection> {
       }
       const response = await frame('audio', session.id, session.stopped.signal);
       const data = await response.arrayBuffer();
-      if (audioSession !== session) return;
+      if (audioSessions.get(session.id) !== session) return;
       if (data.byteLength) {
         const pcm = new Uint8Array(data);
         session.outstanding++;
@@ -195,7 +216,7 @@ export async function startCaptureAudio(): Promise<AudioSelection> {
       await delay(Math.max(0, audioPollInterval - (performance.now() - started)));
     }
   })().catch(error => {
-    if (audioSession === session) {
+    if (audioSessions.get(session.id) === session) {
       stopCaptureAudio(session.id);
       for (const listener of audioListeners) listener({ id: session.id, error: String(error) });
     }
@@ -204,13 +225,12 @@ export async function startCaptureAudio(): Promise<AudioSelection> {
 }
 
 export function stopCaptureAudio(id: string) {
-  if (audioSession?.id === id) {
-    audioSession.stopped.abort();
-    audioSession = undefined;
-  }
+  audioSessions.get(id)?.stopped.abort();
+  audioSessions.delete(id);
   void invoke('capture_audio_stop', { id }).catch(() => {});
 }
 
 export function acknowledgeCaptureAudio(id: string) {
-  if (audioSession?.id === id && audioSession.outstanding > 0) audioSession.outstanding--;
+  const session = audioSessions.get(id);
+  if (session && session.outstanding > 0) session.outstanding--;
 }

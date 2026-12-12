@@ -259,14 +259,16 @@
 }
 
 :root[data-ui="discord"] .app {
-  grid-template-columns: 72px 248px minmax(0, 1fr) 244px;
   background: var(--dc-rail);
 }
-:root[data-ui="discord"] .app.members-collapsed {
+:root[data-ui="discord"] .app:not(.phone-web, .android-mobile) {
+  grid-template-columns: 72px 248px minmax(0, 1fr) 244px;
+}
+:root[data-ui="discord"] .app.members-collapsed:not(.phone-web, .android-mobile) {
   grid-template-columns: 72px 248px minmax(0, 1fr);
 }
 @media (max-width: 1200px) {
-  :root[data-ui="discord"] .app {
+  :root[data-ui="discord"] .app:not(.phone-web, .android-mobile) {
     grid-template-columns: 70px 232px minmax(0, 1fr);
   }
 }
@@ -518,6 +520,7 @@ html[dir="rtl"] .discord-rail-pill {
   border-start-start-radius: 10px;
   overflow: visible;
 }
+:root[data-ui="discord"] .app.phone-web > .sidebar { position: fixed; }
 :root[data-ui="discord"] .space-heading {
   height: 48px;
   min-height: 48px;
@@ -790,7 +793,6 @@ html[dir="rtl"]:root[data-ui="discord"] .voice-mini-members {
   color: var(--dc-text-muted);
   font-size: 12px;
   margin-top: 2px;
-  display: block;
 }
 :root[data-ui="discord"] .voice-panel-actions {
   margin-top: 8px;
@@ -1978,7 +1980,7 @@ html[dir="rtl"]:root[data-ui="discord"] .voice-mini-members {
     left: auto;
     right: auto;
     inset-inline-start: 72px;
-    width: min(272px, calc(100vw - 72px));
+    width: min(272px, calc(100vw - 108px));
     z-index: 61;
     border-radius: 0 16px 16px 0;
     padding-top: env(safe-area-inset-top, 0px);
@@ -2194,8 +2196,7 @@ html[dir="rtl"]:root[data-ui="discord"] .voice-mini-members {
   }
 
   /* Discord Mobile Bottom Tab Bar (grid-row 3 — never overlaps content!) */
-  :root[data-ui="discord"] .app.android-mobile .discord-mobile-nav,
-  :root[data-ui="discord"] .app.phone-web .discord-mobile-nav {
+  :root[data-ui="discord"] .app:is(.android-mobile, .phone-web):not(:has(.mobile-watch)) .discord-mobile-nav {
     grid-column: 1;
     grid-row: 3;
     position: static;

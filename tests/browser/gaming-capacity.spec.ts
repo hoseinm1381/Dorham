@@ -1,3 +1,4 @@
+import { watchStreamControl } from './recovery-helper';
 import { test, expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
@@ -40,7 +41,7 @@ test('ten gaming clients hold three deliberately watched SFU streams for five mi
     for (let i = 0; i < 10; i++) { const page = await contexts[i].newPage(); pages.push(page); await page.goto('/'); await page.getByRole('button', { name: `Open ${runId}`, exact: true }).click(); await page.getByRole('button', { name: 'Lounge', exact: true }).click(); await expect(page.getByText('Voice connected through SFU', { exact: true })).toBeVisible({ timeout: 45000 }); console.log(`Voice ${i + 1}/10 connected`); }
     for (let i = 0; i < 3; i++) { await pages[i].getByRole('button', { name: 'Share screen', exact: true }).click(); await expect(pages[i].getByRole('checkbox', { name: 'Preview my screen', exact: true })).toBeVisible(); await pages[i].getByRole('checkbox', { name: 'Preview my screen', exact: true }).check(); }
     for (const page of pages) {
-      await page.getByRole('button', { name: 'Watch stream', exact: true }).first().click();
+      await watchStreamControl(page).first().click();
       const add = page.getByRole('button', { name: 'Add to multiview', exact: true });
       const count = await page.locator('.remote-share').count();
       for (let i = 1; i < count; i++) await add.first().click();

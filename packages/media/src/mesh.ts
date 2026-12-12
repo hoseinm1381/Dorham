@@ -1,5 +1,5 @@
 import { applyShareCaptureLimit, captureScreen, captureDetails, stopScreenCapture, updateCaptureQuality, sharedSoundSupported } from './screen-capture';
-import { microphoneUnavailable, listenOnlyNotice } from './microphone-access';
+import { microphoneBlock, listenOnlyNotice } from './microphone-access';
 import type { NoiseRemoval } from './strong-denoiser';
 import type { Signal, VoiceRoom, Share } from '@dorham/contracts';
 import { ack } from './signaling';
@@ -16,7 +16,7 @@ export class MeshTransport implements MediaTransport {
   private shareAttempt: AbortController | null = null;
   private streamVolumes = new Map<string, number>();
   room: VoiceRoom | null = null;
-  getCapabilities() { return { audio: typeof navigator.mediaDevices?.getUserMedia === 'function', screenCapture: typeof navigator.mediaDevices?.getDisplayMedia === 'function', nativeVideo: false, amplification: true, microphoneGain: true, sharedAudio: sharedSoundSupported(), outputSelection: typeof (AudioContext.prototype as any).setSinkId === 'function' }; }
+  getCapabilities() { return { audio: typeof navigator.mediaDevices?.getUserMedia === 'function', screenCapture: typeof navigator.mediaDevices?.getDisplayMedia === 'function', switchShareSource: typeof navigator.mediaDevices?.getDisplayMedia === 'function' || Boolean(window.desktop?.captureNativeVideo), nativeVideo: false, amplification: true, microphoneGain: true, sharedAudio: sharedSoundSupported(), outputSelection: typeof (AudioContext.prototype as any).setSinkId === 'function' }; }
   async reconnect() { if (this.channelId && !this.joining && !this.recovery.request()) await this.rejoin(); }
   private recovery: VoiceRecovery;
   private heartbeatBusy = false;
@@ -89,11 +89,12 @@ export class MeshTransport implements MediaTransport {
     try {
       const processing = { ...this.audioProcessing };
       try {
-        if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Microphone unavailable', 'NotFoundError');
+        if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Microphone unavailable', 'MicrophoneUnsupportedError');
         acquired = await navigator.mediaDevices.getUserMedia({ audio: { ...processing }, video: false });
       } catch (error) {
-        if (!microphoneUnavailable(error)) throw error;
-        this.listenOnly = true; this.options.emit('listenOnly', true); this.options.emit('notice', listenOnlyNotice);
+        const reason = microphoneBlock(error);
+        if (!reason) throw error;
+        this.listenOnly = true; this.options.emit('listenOnly', reason); this.options.emit('notice', listenOnlyNotice);
       }
       current(); this.mic = acquired || null;
       for (const track of this.mic?.getAudioTracks() || []) track.enabled = !this.muted && !this.room?.members.find(member => member.user.id === this.options.userId)?.serverMuted && !this.room?.members.find(member => member.user.id === this.options.userId)?.serverDeafened;
@@ -134,7 +135,7 @@ export class MeshTransport implements MediaTransport {
   private metadata(): NonNullable<Signal['streams']> {
     const streams: NonNullable<Signal['streams']> = [];
     if (this.outgoing) streams.push({ streamId: this.outgoing.id, kind: 'audio' });
-    if (this.screen && this.lease) streams.push({ streamId: this.screen.id, kind: 'screen', leaseId: this.lease.id }); return streams;
+    if (this.screenSignalingStream && this.lease) streams.push({ streamId: this.screenSignalingStream.id, kind: 'screen', leaseId: this.lease.id }); return streams;
   }
   private async signal(userId: string, payload: Partial<Signal>) {
     if (!this.channelId || !this.epoch) return;
@@ -153,7 +154,7 @@ export class MeshTransport implements MediaTransport {
     pc.onicecandidateerror = event => { p.iceErrors = [...p.iceErrors.slice(-4), event.errorCode]; };
     for (const track of this.outgoing?.getTracks() || []) pc.addTrack(track, this.outgoing!);
     if (!this.outgoing?.getAudioTracks().length) pc.addTransceiver('audio', { direction: 'recvonly' });
-    if (this.screen) { const transceiver = pc.addTransceiver('video', { direction: 'sendrecv', streams: [this.screen] }); p.screenSender = transceiver.sender; if (this.screen.getAudioTracks().length) p.screenAudioSender = pc.addTransceiver('audio', { direction: 'sendrecv', streams: [this.screen] }).sender; }
+    if (this.screenSignalingStream && this.lease) { const transceiver = pc.addTransceiver('video', { direction: 'sendrecv', streams: [this.screenSignalingStream] }); p.screenSender = transceiver.sender; if (this.lease.includeAudio) p.screenAudioSender = pc.addTransceiver('audio', { direction: 'sendrecv', streams: [this.screenSignalingStream] }).sender; }
     pc.onnegotiationneeded = async () => {
       // Elect one initial offerer. This avoids needless rollback/glare while
       // both peers are still gathering their first ICE candidates. Subsequent
@@ -371,6 +372,8 @@ export class MeshTransport implements MediaTransport {
     this.audioProcessing = { ...settings };
     this.captureProcessing = { ...settings };
   }
+  private screenSignalingStream: MediaStream | null = null;
+  private screenQuality: ScreenQuality = '720p15';
   async startShare(quality: ScreenQuality = '720p15', options:{includeAudio?: boolean; bandwidth?:number}={}) {
     if (!this.channelId) throw new Error('Join a voice channel first.');
     if (this.screen || this.shareAttempt) return;
@@ -411,6 +414,8 @@ export class MeshTransport implements MediaTransport {
       this.screenBandwidth = options.bandwidth === undefined ? undefined : clampScreenBandwidth(options.bandwidth);
       this.screenTarget = { bitrate: settings.bitrate, fps: settings.fps };
       this.screen = screen;
+      this.screenSignalingStream = screen;
+      this.screenQuality = quality;
       for (const [userId, p] of this.peers) {
         if (p.screenSender) { p.screenSender.setStreams(screen); await p.screenSender.replaceTrack(p.screenSubscribed ? screen.getVideoTracks()[0] : null); } else { p.screenSender = p.pc.addTransceiver('video', { direction: 'sendrecv', streams: [screen] }).sender; if (p.screenSubscribed) await p.screenSender.replaceTrack(screen.getVideoTracks()[0]); }
         await this.limitShareSenders(p).catch(() => {});
@@ -439,6 +444,45 @@ export class MeshTransport implements MediaTransport {
       if (this.shareAttempt === attempt) this.shareAttempt = null;
     }
   }
+  async switchShareSource() {
+    const lease = this.lease, previous = this.screen;
+    if (!lease || !previous || this.shareAttempt) throw new Error('Screen sharing is not active.');
+    const attempt = new AbortController();
+    this.shareAttempt = attempt;
+    const active = () => this.screen === previous && this.lease?.id === lease.id;
+    const current = () => !attempt.signal.aborted && active();
+    let screen: MediaStream | undefined;
+    const changed = new Map<RTCRtpSender, MediaStreamTrack | null>();
+    try {
+      screen = await captureScreen(screenSettings(this.screenQuality, this.options.screenPolicy, lease, this.screenBandwidth), Boolean(lease.includeAudio), true);
+      const video = screen.getVideoTracks()[0], audio = screen.getAudioTracks()[0];
+      if (!current() || video?.readyState !== 'live') throw new Error('Screen sharing was cancelled.');
+      video.addEventListener('ended', () => {
+        if (this.screen === screen) void this.stopShare();
+        else attempt.abort();
+      }, { once: true });
+      // Keep the original stream ID so viewers stay subscribed to this lease.
+      for (const peer of this.peers.values()) {
+        for (const [sender, track] of [[peer.screenSender, video], [peer.screenAudioSender, audio]] as const) {
+          if (!sender || !peer.screenSubscribed) continue;
+          if (!current()) throw new Error('Screen sharing was cancelled.');
+          changed.set(sender, sender.track);
+          await sender.replaceTrack(track ?? null);
+        }
+      }
+      if (!current()) throw new Error('Screen sharing was cancelled.');
+      this.screen = screen;
+      stopScreenCapture(previous);
+      const details = captureDetails(screen);
+      this.options.emit('localScreen', { userId: this.options.userId, leaseId: lease.id, stream: screen, sourceName: details.sourceName, audioScope: audio ? details.audioScope : 'none' });
+    } catch (error) {
+      if (active()) await Promise.allSettled([...changed].map(([sender, track]) => sender.replaceTrack(track)));
+      stopScreenCapture(screen);
+      throw error;
+    } finally {
+      if (this.shareAttempt === attempt) this.shareAttempt = null;
+    }
+  }
   private updatingScreenQuality = false;
   async setShareQuality(quality: ScreenQuality, bandwidth?:number) {
     if (!this.lease) return;
@@ -449,21 +493,20 @@ export class MeshTransport implements MediaTransport {
     } finally { this.updatingScreenQuality = false; }
   }
   private async applyScreenQuality(quality: ScreenQuality, bandwidth?:number) {
-    try {
     const settings = screenSettings(quality, this.options.screenPolicy, this.lease!, bandwidth??this.screenBandwidth);
     await updateCaptureQuality(this.screen ?? null, settings);
     this.screenTarget = { bitrate: settings.bitrate, fps: settings.fps }; this.screenBandwidth=bandwidth??this.screenBandwidth;
+    this.screenQuality = quality;
     for (const p of this.peers.values()) if (p.screenSender?.track) {
       const params = p.screenSender.getParameters();
       params.degradationPreference = 'maintain-resolution';
       for (const encoding of params.encodings) { encoding.maxBitrate = settings.bitrate; encoding.maxFramerate = settings.fps; }
       await p.screenSender.setParameters(params);
     }
-    }catch(e){await this.stopShare();throw e;}
   }
   async stopShare() {
     this.shareAttempt?.abort();
-    const screen = this.screen, lease = this.lease; this.screen = null; this.lease = null;
+    const screen = this.screen, lease = this.lease; this.screen = null; this.screenSignalingStream = null; this.lease = null;
     this.options.emit('localScreen', null);
     if (screen) { for (const track of screen.getTracks()) track.onended = null; stopScreenCapture(screen); }
     for (const p of this.peers.values()) { p.screenSubscribed = false; if (p.screenSender) await p.screenSender.replaceTrack(null).catch(() => {}); if (p.screenAudioSender) await p.screenAudioSender.replaceTrack(null).catch(() => {}); }

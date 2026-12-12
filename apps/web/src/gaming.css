@@ -90,7 +90,9 @@
 .main.stream-viewer-active.chat-drawer-open>.composer-wrap { flex-shrink:0; padding-block:6px; }
 .stream-viewer-active .conversation-start { display:none; }
 .voice-panel { padding:7px 10px; }
-.voice-panel .voice-signal { font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:185px; }
+.voice-panel .voice-signal { font-size:11px; min-width:0; flex:1; }
+.voice-panel .voice-signal > svg { flex:none; }
+.voice-panel .voice-signal > span, .voice-panel .return-to-call > bdi { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .voice-panel .voice-location { font-size:10px; margin-block:4px; }
 .voice-panel .share-audio-choice { font-size:11px; margin-block:4px; }
 .voice-panel .voice-panel-actions>button { min-height:32px; }
@@ -141,14 +143,14 @@ dialog.modal-backdrop::backdrop { background:#0009; }
 .voice-mini-members .voice-member-profile > svg { flex:none; margin-inline-start:auto; }
 .voice-mini-members .voice-member-profile:hover { background:var(--surface-hover,#ffffff12); }
 .gaming-voice .share-list .watch-stream { min-height:36px; }
-.voice-panel .voice-location.return-to-call { display:flex; flex-wrap:wrap; gap:5px; align-items:center; text-align:start; }
-.return-to-call span { color:var(--text,#e5e8f4); font-weight:700; }
+.voice-panel .voice-location.return-to-call { display:flex; gap:5px; align-items:center; max-width:100%; text-align:start; }
+.return-to-call span { color:var(--dc-text,var(--text,#e5e8f4)); font-weight:700; }
 .voice-panel .return-to-call { min-height:30px; }
 .main.dedicated-call-view > .call-view-open:not(.mobile-watch) { flex:1 1 0; min-height:0; max-height:none; display:flex; flex-direction:column; gap:8px; }
 .main.dedicated-call-view.dedicated-call-chat > .message-scroll { flex:0 1 230px; min-height:72px; border-block-start:1px solid var(--line,#ffffff20); }
 .main.dedicated-call-view .conversation-start { display:none; }
-.main.dedicated-call-view:not(.stream-viewer-active) > .call-view-open { flex:0 0 auto; max-height:min(42dvh,350px); }
-.main.dedicated-call-view.dedicated-call-chat:not(.stream-viewer-active) > .message-scroll { flex:1 1 0; }
+.main.dedicated-call-view:not(.call-tiles-view,.stream-viewer-active) > .call-view-open { flex:0 0 auto; max-height:min(42dvh,350px); }
+.main.dedicated-call-view.dedicated-call-chat:not(.call-tiles-view,.stream-viewer-active) > .message-scroll { flex:1 1 0; }
 .legacy-ui .main.dedicated-call-view:not(.stream-viewer-active) > .call-view-open { flex:0 0 auto; max-height:min(35dvh,260px); }
 .call-layout-choices { display:flex; gap:4px; align-items:center; flex:none; }
 .call-layout-choices button[aria-pressed=true], .stream-option[aria-pressed=true] { background:var(--surface-hover,#a193ff26); color:var(--text,#eee); }
@@ -173,10 +175,6 @@ dialog.modal-backdrop::backdrop { background:#0009; }
 .call-music-row { max-width:320px; }
 .gaming-voice .share-list .stream-option, .stream-replace button { min-height:30px; border:1px solid var(--line,#ffffff28); border-radius:6px; padding:4px 8px; font-size:12px; }
 .stream-replace { display:flex; flex:1 0 100%; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px; }
-.gaming-voice .screens.multi-streams.stream-focus { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-rows:minmax(0,1fr) clamp(70px,16vh,160px); }
-.gaming-voice .screens.stream-focus > :first-child { grid-column:1 / -1; }
-.gaming-voice .screens.multi-streams.stream-focus-only { grid-template-rows:minmax(0,1fr); }
-.gaming-voice .screens.stream-focus-only > :not(:first-child) { display:none; }
 .phone-web .gaming-voice .stream-mini { inset-block-end:calc(65px + env(safe-area-inset-bottom)); }
 @media (max-width:700px) {
   .gaming-voice-header > span:last-child { flex-wrap:wrap; }

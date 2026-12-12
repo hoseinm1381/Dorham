@@ -110,7 +110,7 @@ func (s *Service) RoomView(tx *DB, id string) M {
 		shares = append(shares, ShareView(r, s.C))
 	}
 	coordinator := tx.One("SELECT * FROM coordinators WHERE channel_id=?", id)
-	result := M{"channelId": id, "members": members, "shares": shares, "coordinatorId": serviceNullString(S(coordinator["user_id"])), "coordinatorEpoch": N(coordinator["epoch"]), "transport": s.C.MediaTransport}
+	result := M{"channelId": id, "members": members, "shares": shares, "sharePreviews": true, "coordinatorId": serviceNullString(S(coordinator["user_id"])), "coordinatorEpoch": N(coordinator["epoch"]), "transport": s.C.MediaTransport}
 	if startedAt := N(tx.One("SELECT "+voiceSessionStart+" FROM voice_members WHERE channel_id=? AND heartbeat>=?", id, Now()-30000)["started_at"]); startedAt > 0 {
 		result["startedAt"] = startedAt
 	}

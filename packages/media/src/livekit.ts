@@ -1,4 +1,4 @@
-import { microphoneUnavailable, listenOnlyNotice } from './microphone-access';
+import { microphoneBlock, listenOnlyNotice } from './microphone-access';
 import { applyShareCaptureLimit, captureScreen, captureDetails, sharedSoundSupported, stopScreenAudio, stopScreenCapture, updateCaptureQuality } from './screen-capture';
 import type { NoiseRemoval } from './strong-denoiser';
 import { clampScreenBandwidth, screenSettings, shareHeight, type ScreenQuality } from './screen-quality';
@@ -10,13 +10,13 @@ import { ack } from './signaling';
 import { VoiceRecovery } from './voice-recovery';
 import type { MediaOptions, MediaTransport } from './index';
 import { defaultAudioProcessing, browserAudioProcessing, processingMismatch, type AudioProcessing } from './audio-processing';
-import { VoicePriority, availableScreenBitrate, bufferMusic, outgoingScreenShare, receivingScreenFps, screenEncodingTarget, type ScreenPlayback } from './voice-priority';
+import { VoicePriority, availableScreenBitrate, bufferMusic, initialScreenRatio, outgoingScreenShare, receivingScreenFps, screenEncodingTarget, screenRatioStep, type ScreenPlayback } from './voice-priority';
 import { reportMediaPressure, speechTransferWaiting } from './network-pressure';
 
 const screenRelayPrefix = 'dorham-screen:';
 
 export class LiveKitTransport implements MediaTransport {
-  getCapabilities() { return { audio: typeof navigator.mediaDevices?.getUserMedia === 'function', screenCapture: typeof navigator.mediaDevices?.getDisplayMedia === 'function', nativeVideo: false, amplification: true, microphoneGain: true, sharedAudio: sharedSoundSupported(), outputSelection: typeof (AudioContext.prototype as any).setSinkId === 'function' || (typeof HTMLMediaElement !== 'undefined' && typeof HTMLMediaElement.prototype.setSinkId === 'function') }; }
+  getCapabilities() { return { audio: typeof navigator.mediaDevices?.getUserMedia === 'function', screenCapture: typeof navigator.mediaDevices?.getDisplayMedia === 'function', switchShareSource: typeof navigator.mediaDevices?.getDisplayMedia === 'function' || Boolean(window.desktop?.captureNativeVideo), nativeVideo: false, amplification: true, microphoneGain: true, sharedAudio: sharedSoundSupported(), outputSelection: typeof (AudioContext.prototype as any).setSinkId === 'function' || (typeof HTMLMediaElement !== 'undefined' && typeof HTMLMediaElement.prototype.setSinkId === 'function') }; }
   async reconnect() { const channel = this.channelId; if (channel && !this.recovery.request()) { await this.leave(); await this.join(channel); } }
   private recovery: VoiceRecovery;
   private heartbeatBusy = false;
@@ -41,7 +41,7 @@ export class LiveKitTransport implements MediaTransport {
   private screenStalled = false;
   private screenPackets = new Map<string, { received: number; lost: number; freezes: number }>();
   private streamFreezes = 0;
-  private outgoingRatio = 1;
+  private outgoingRatio = initialScreenRatio;
   private appliedScreenTarget?: string;
   private receiveFps = 0;
   private availableScreenBits?: number;
@@ -50,6 +50,7 @@ export class LiveKitTransport implements MediaTransport {
   private sharePermissionWait: AbortController | null = null;
   private updatingScreenQuality = false;
   private screenCapture: MediaStream | null = null;
+  private screenQuality: ScreenQuality = '720p15';
   private screenCaptureDetails: ReturnType<typeof captureDetails> | null = null;
   private listenOnly = false; private joining = false; private generation = 0;
   private audioProcessing: AudioProcessing = { ...defaultAudioProcessing };
@@ -89,10 +90,8 @@ export class LiveKitTransport implements MediaTransport {
       const capture = this.screenCapture, lease = this.lease;
       const canPublish = () => current() && this.lease?.id === lease.id;
       if (capture?.getVideoTracks()[0]?.readyState === 'live' && canPublish()) {
-        const height = lease.maxHeight === 1080 ? 1080 : 720;
-        const quality = `${height}p${lease.maxFrameRate === 30 ? 30 : 15}` as ScreenQuality;
         try {
-          await this.publishScreenCapture(capture, screenSettings(quality, this.options.screenPolicy, lease, this.screenBandwidth), Boolean(lease.includeAudio), () => {
+          await this.publishScreenCapture(capture, screenSettings(this.screenQuality, this.options.screenPolicy, lease, this.screenBandwidth), Boolean(lease.includeAudio), () => {
             if (!canPublish()) throw new Error('Screen sharing was cancelled.');
           });
           this.emitLocalScreen();
@@ -196,9 +195,16 @@ export class LiveKitTransport implements MediaTransport {
     } catch (e) { if (generation === this.generation) await this.leave(); throw e; } finally { if (generation === this.generation) this.joining = false; }
   }
   private microphoneEnabled() { const self = this.room?.members.find(m => m.user.id === this.options.userId); return !this.listenOnly && !this.muted && !self?.serverMuted && !self?.serverDeafened; }
+  private reportMicrophoneBlock(error: unknown) {
+    const reason = microphoneBlock(error);
+    if (!reason) throw error;
+    this.listenOnly = true;
+    this.options.emit('listenOnly', reason);
+    this.options.emit('notice', listenOnlyNotice);
+  }
   private async createMicrophone() {
     const generation = this.generation;
-    if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Microphone unavailable', 'NotFoundError');
+    if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Microphone unavailable', 'MicrophoneUnsupportedError');
     const [track] = await this.media.localParticipant.createTracks({ audio: { ...this.captureProcessing }, video: false }) as LocalAudioTrack[];
     if (generation !== this.generation || !this.channelId) { track.stop(); throw new Error('Voice connection was cancelled.'); }
     const gain = new MicrophoneGain(this.gainValue); void gain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); gain.setClarity(this.options.voiceClarity !== false); gain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold); gain.setEnabled(false); this.inputGain = gain;
@@ -232,21 +238,24 @@ export class LiveKitTransport implements MediaTransport {
         const self = this.room?.members.find(m => m.user.id === this.options.userId);
         if (!this.listenOnly && !self?.serverMuted && !self?.serverDeafened && !this.media.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack) {
           try { await this.createMicrophone(); }
-          catch (error) {
-            if (!microphoneUnavailable(error)) throw error;
-            this.listenOnly = true; this.options.emit('listenOnly', true); this.options.emit('notice', listenOnlyNotice);
-          }
+          catch (error) { this.reportMicrophoneBlock(error); }
         }
         const existing = this.media.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack;
         if (existing?.getProcessor && (!existing.getProcessor()?.processedTrack || existing.getProcessor() !== this.inputGain)) {
           const gain = new MicrophoneGain(this.gainValue); void gain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); gain.setClarity(this.options.voiceClarity !== false); gain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold); gain.setEnabled(false); this.inputGain = gain; await existing.setProcessor(gain);
         }
         const enabled = this.microphoneEnabled();
-        await this.media.localParticipant.setMicrophoneEnabled(enabled, { ...this.captureProcessing });
+        let applied = enabled;
+        try { await this.media.localParticipant.setMicrophoneEnabled(enabled, { ...this.captureProcessing }); }
+        catch (error) {
+          if (!enabled) throw error;
+          this.reportMicrophoneBlock(error);
+          applied = false;
+        }
         this.inputGain.setEnabled(this.microphoneEnabled());
         const current = this.media.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack;
         if (current) current.mediaStreamTrack.enabled = this.microphoneEnabled();
-        this.appliedMicrophone = enabled;
+        this.appliedMicrophone = applied;
       }
     }).finally(() => { this.microphoneTask = null; });
     return this.microphoneTask;
@@ -327,7 +336,7 @@ export class LiveKitTransport implements MediaTransport {
     if (track && this.lease) this.options.emit('localScreen', {
       userId: this.options.userId, leaseId: this.lease.id, stream: new MediaStream([track.mediaStreamTrack]),
       sourceName: this.screenCaptureDetails?.sourceName,
-      audioScope: this.media.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio) ? this.screenCaptureDetails?.audioScope : 'none',
+      audioScope: this.screenCaptureDetails?.audioTracks.length ? this.screenCaptureDetails.audioScope : 'none',
       includesDorhamAudio: this.screenCaptureDetails?.includesDorhamAudio,
     });
   }
@@ -341,18 +350,21 @@ export class LiveKitTransport implements MediaTransport {
     video.contentHint = source.contentHint;
     const audio = includeAudio ? stream.getAudioTracks()[0]?.clone() : undefined;
     try {
-      await participant.publishTrack(video, {
+      this.resetOutgoingScreen();
+      const initial = screenEncodingTarget(initialScreenRatio, settings.bitrate, settings.fps);
+      const publication = await participant.publishTrack(video, {
         source: Track.Source.ScreenShare,
         videoCodec: typeof RTCRtpSender !== 'undefined' && supportsVP9() ? 'vp9' : 'vp8',
         simulcast: false,
         backupCodec: false,
         degradationPreference: 'maintain-resolution',
-        screenShareEncoding: { maxBitrate: settings.bitrate, maxFramerate: settings.fps, priority: 'low' },
+        screenShareEncoding: { maxBitrate: initial.bitrate, maxFramerate: initial.fps, priority: 'low' },
       });
       check();
+      if (publication.options) publication.options.screenShareEncoding = { maxBitrate: settings.bitrate, maxFramerate: settings.fps, priority: 'low' };
       if (audio) {
         const bitrate = settings.audioBitrate || 48000;
-        const publication = await participant.publishTrack(audio, { source: Track.Source.ScreenShareAudio, audioPreset: { maxBitrate: bitrate }, forceStereo: true, dtx: false });
+        const publication = await participant.publishTrack(audio, { source: Track.Source.ScreenShareAudio, audioPreset: { maxBitrate: bitrate, priority: 'low' }, forceStereo: true, dtx: false });
         check();
         const sender = publication.audioTrack?.sender;
         if (sender) {
@@ -422,6 +434,7 @@ export class LiveKitTransport implements MediaTransport {
       await applyShareCaptureLimit(stream, requested, settings);
       current();
       this.screenCapture = stream;
+      this.screenQuality = quality;
       this.screenCaptureDetails = captureDetails(stream);
       await this.publishScreenCapture(stream, settings, includeAudio, current);
       this.emitLocalScreen();
@@ -440,36 +453,96 @@ export class LiveKitTransport implements MediaTransport {
       if (this.sharePermissionWait === wait) this.sharePermissionWait = null;
     }
   }
+  async switchShareSource() {
+    const lease = this.lease, previous = this.screenCapture;
+    const participant = this.media.localParticipant;
+    const video = participant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
+    const audio = participant.getTrackPublication(Track.Source.ScreenShareAudio)?.audioTrack;
+    if (!lease || !previous || !video?.sender || this.sharePermissionWait) throw new Error('Screen sharing is not active.');
+    const wait = new AbortController();
+    this.sharePermissionWait = wait;
+    const active = () => this.screenCapture === previous && this.lease?.id === lease.id
+      && participant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack === video;
+    const current = () => !wait.signal.aborted && active();
+    const oldVideo = video.mediaStreamTrack, oldAudio = audio?.mediaStreamTrack, audioWasMuted = audio?.isMuted;
+    let stream: MediaStream | undefined, nextVideo: MediaStreamTrack | undefined, nextAudio: MediaStreamTrack | undefined;
+    try {
+      const settings = screenSettings(this.screenQuality, this.options.screenPolicy, lease, this.screenBandwidth);
+      stream = await captureScreen(settings, Boolean(lease.includeAudio && audio), true);
+      const source = stream.getVideoTracks()[0];
+      if (!current() || source?.readyState !== 'live') throw new Error('Screen sharing was cancelled.');
+      source.addEventListener('ended', () => {
+        if (this.screenCapture === stream) void this.stopShare();
+        else wait.abort();
+      }, { once: true });
+      nextVideo = source.clone();
+      nextVideo.contentHint = source.contentHint;
+      nextAudio = audio && stream.getAudioTracks()[0]?.clone();
+      if (audio) await audio.mute();
+      if (!current()) throw new Error('Screen sharing was cancelled.');
+      await video.replaceTrack(nextVideo);
+      if (audio && nextAudio && current()) {
+        await audio.replaceTrack(nextAudio);
+        await audio.unmute();
+      }
+      if (!current()) throw new Error('Screen sharing was cancelled.');
+      this.screenCapture = stream;
+      this.screenCaptureDetails = captureDetails(stream);
+      oldVideo.stop();
+      if (oldAudio && nextAudio) oldAudio.stop();
+      stopScreenCapture(previous);
+      this.appliedScreenTarget = undefined;
+      this.emitLocalScreen();
+      this.updateVoicePriority(false);
+    } catch (error) {
+      if (active()) {
+        if (video.mediaStreamTrack !== oldVideo) await video.replaceTrack(oldVideo).catch(() => {});
+        if (audio && oldAudio) {
+          if (audio.mediaStreamTrack !== oldAudio) await audio.replaceTrack(oldAudio).catch(() => {});
+          if (!audioWasMuted) await audio.unmute().catch(() => {});
+        }
+      }
+      nextVideo?.stop();
+      nextAudio?.stop();
+      stopScreenCapture(stream);
+      throw error;
+    } finally {
+      if (this.sharePermissionWait === wait) this.sharePermissionWait = null;
+    }
+  }
   async setShareQuality(quality: ScreenQuality, bandwidth?:number) {
     if (!this.lease) return;
     const frameRate = quality.endsWith('30') ? 30 : 15;
     this.updatingScreenQuality = true;
     try {
-    const result = await ack(this.options.socket, 'share:update', { requestId: crypto.randomUUID(), leaseId: this.lease.id, expectedRevision: this.lease.policyRevision, frameRate, ...shareHeight(quality, this.lease.maxHeight) }); this.lease = result.lease;
-    await this.applyScreenQuality(quality, bandwidth);
+      const leaseId = this.lease.id;
+      const result = await ack(this.options.socket, 'share:update', { leaseId, expectedRevision: this.lease.policyRevision, frameRate, ...shareHeight(quality, this.lease.maxHeight) });
+      if (this.lease?.id !== leaseId) return;
+      this.lease = result.lease;
+      await this.applyScreenQuality(quality, bandwidth);
     } finally { this.updatingScreenQuality = false; }
   }
   private async applyScreenQuality(quality: ScreenQuality, bandwidth?: number) {
-    try {
     const settings = screenSettings(quality, this.options.screenPolicy, this.lease!, bandwidth??this.screenBandwidth), track = this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
     if (!track) return;
     await updateCaptureQuality(this.screenCapture, settings);
+    const target = screenEncodingTarget(Math.min(this.outgoingRatio, outgoingScreenShare(settings.bitrate, this.availableScreenBits, false)), settings.bitrate, settings.fps);
     if (track.sender) {
       const params = track.sender.getParameters(), encodings = params.encodings || [];
       for (const encoding of encodings) {
-        encoding.maxBitrate = settings.bitrate;
-        encoding.maxFramerate = settings.fps;
+        encoding.maxBitrate = target.bitrate;
+        encoding.maxFramerate = target.fps;
         encoding.scaleResolutionDownBy = 1;
       }
       await track.sender.setParameters(params);
     }
     this.screenBandwidth=bandwidth??this.screenBandwidth;
+    this.screenQuality = quality;
     const publication=this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare);
     if (publication?.options) {
       publication.options.screenShareEncoding = { maxBitrate: settings.bitrate, maxFramerate: settings.fps, priority: 'low' };
     }
     this.appliedScreenTarget = undefined;
-    }catch(e){await this.stopShare();throw e;}
   }
   async stopShare() { this.sharePermissionWait?.abort(); stopScreenCapture(this.screenCapture); this.screenCapture = null; const lease = this.lease; this.lease = null; this.options.emit('localScreen', null); await this.media.localParticipant.setScreenShareEnabled(false); if (lease) await ack(this.options.socket, 'share:stop', { requestId: crypto.randomUUID() }).catch(() => {}); }
   async stopShareAudio() {
@@ -559,7 +632,7 @@ export class LiveKitTransport implements MediaTransport {
     if (!sender || !full) return;
     const target = outgoingScreenShare(full.maxBitrate, this.availableScreenBits, poor);
     if (target < this.outgoingRatio) this.outgoingRatio = target;
-    else if (sampled) this.outgoingRatio = Math.min(target, this.outgoingRatio + .1);
+    else if (sampled) this.outgoingRatio = Math.min(target, this.outgoingRatio + screenRatioStep);
     const encodingTarget = screenEncodingTarget(this.outgoingRatio, full.maxBitrate, full.maxFramerate ?? 30);
     const signature = JSON.stringify(encodingTarget);
     if (this.appliedScreenTarget === signature) return;
@@ -649,7 +722,7 @@ export class LiveKitTransport implements MediaTransport {
     this.voiceCounters.clear();
   }
   private resetOutgoingScreen() {
-    this.outgoingRatio = 1;
+    this.outgoingRatio = initialScreenRatio;
     this.appliedScreenTarget = undefined;
     this.availableScreenBits = undefined;
   }

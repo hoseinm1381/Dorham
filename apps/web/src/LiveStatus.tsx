@@ -11,7 +11,10 @@ export function acceptLatencies(value: unknown) {
 export function useConnectionLatency(userId: string) {
   return useSyncExternalStore(useCallback(notify => latencyStore.subscribe(userId, notify), [userId]), useCallback(() => latencyStore.get(userId), [userId]));
 }
+export function useSpeaking(userId: string) {
+  return useSyncExternalStore(useCallback(notify => speakingStore.subscribe(userId, notify), [userId]), useCallback(() => speakingStore.get(userId) === true, [userId]));
+}
 export function SpeakingButton({ userId, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { userId: string }) {
-  const active = useSyncExternalStore(useCallback(notify => speakingStore.subscribe(userId, notify), [userId]), useCallback(() => speakingStore.get(userId) === true, [userId]));
+  const active = useSpeaking(userId);
   return <button {...props} className={`${className}${active ? ' speaking' : ''}`.trim()}/>;
 }

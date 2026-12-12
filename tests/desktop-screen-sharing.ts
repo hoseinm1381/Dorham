@@ -124,7 +124,7 @@ try {
   }
   if (goBackend) {
     await expect(page.locator('.voice-panel')).toContainText('Listening only');
-    await expect(page.getByRole('button', { name: 'Microphone unavailable. Rejoin to try again.', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Microphone permission was denied.', exact: true })).toBeDisabled();
     async function voiceLevel() {
       return page.evaluate(async () => {
         let sum = 0;

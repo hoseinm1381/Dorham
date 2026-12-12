@@ -3,16 +3,17 @@ import type { VoiceRoom, Signal, Share } from '@dorham/contracts';
 import type { AudioProcessing, AudioProcessingState } from './audio-processing';
 import type { ScreenQuality } from './screen-quality';
 import type { NoiseRemoval, NoiseRemovalState } from './strong-denoiser';
+import type { MicrophoneBlock } from './microphone-access';
 export type { NoiseRemoval, NoiseRemovalState };
 export { screenQualities, screenSettings } from './screen-quality';
 export type { ScreenQuality };
 export { defaultAudioProcessing, browserAudioProcessing } from './audio-processing';
 export type { AudioProcessing, AudioProcessingState };
 export type RemoteScreen = { userId: string; leaseId: string; stream: MediaStream; native?: { local: boolean }; sourceName?: string; audioScope?: 'none' | 'application' | 'system'; includesDorhamAudio?: boolean; attach?: (element: HTMLVideoElement) => () => void };
-export type MediaEvents = { room: VoiceRoom | null; listenOnly: boolean; localScreen: RemoteScreen | null; screen: RemoteScreen; screenRemoved: string; speaking: { userId: string; speaking: boolean }; error: string; notice: string; browserShareWithoutAudio: undefined; status: string; stats: Record<string, any>; nativeVideo: { userId: string } };
+export type MediaEvents = { room: VoiceRoom | null; listenOnly: boolean | MicrophoneBlock; localScreen: RemoteScreen | null; screen: RemoteScreen; screenRemoved: string; speaking: { userId: string; speaking: boolean }; error: string; notice: string; browserShareWithoutAudio: undefined; status: string; stats: Record<string, any>; nativeVideo: { userId: string } };
 export type ScreenPolicy = { maxBitrate: number; maxFrameRate: number };
 export type MediaOptions = { socket: Socket; userId: string; initialMusicVolume?: () => number; dataSaver?: () => boolean; serverOrigin?: string; audioProcessing?: AudioProcessing; noiseRemoval?: NoiseRemoval; microphoneGain?: number; voiceClarity?: boolean; boostNoise?: { enabled: boolean; threshold: number }; screenPolicy?: ScreenPolicy; channelName?: (id: string) => string; emit: <K extends keyof MediaEvents>(kind: K, payload: MediaEvents[K]) => void };
-export type MediaCapabilities = { audio: boolean; screenCapture: boolean; nativeVideo: boolean; amplification: boolean; microphoneGain?: boolean; sharedAudio?: boolean; outputSelection?: boolean };
+export type MediaCapabilities = { audio: boolean; screenCapture: boolean; nativeVideo: boolean; amplification: boolean; microphoneGain?: boolean; sharedAudio?: boolean; outputSelection?: boolean; switchShareSource?: boolean };
 export interface MediaTransport {
   room: VoiceRoom | null;
   getCapabilities(): MediaCapabilities; reconnect(): Promise<void>;
@@ -26,6 +27,7 @@ export interface MediaTransport {
   getAudioProcessing?(): AudioProcessingState; setAudioProcessing?(settings: AudioProcessing): Promise<void>;
   startShare(quality?: ScreenQuality, options?: { includeAudio?: boolean; bandwidth?: number }): Promise<void>; setShareQuality(quality: ScreenQuality, bandwidth?:number): Promise<void>; stopShare(): Promise<void>;
   stopShareAudio?(): Promise<void>;
+  switchShareSource?(): Promise<void>;
   getConnectionQuality?(): Promise<{ concealment: number; streamFreezes: number } | undefined>;
   setOutputDevice?(deviceId: string): Promise<void>; setStreamVolume?(leaseId: string, value: number): void;
   getLocalAudioStream?(): MediaStream | null;

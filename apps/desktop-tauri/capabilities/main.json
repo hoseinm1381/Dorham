@@ -6,6 +6,7 @@
   "remote": { "urls": ["https://localhost/index.html"] },
   "permissions": [
     "allow-desktop-command", "allow-capture-video", "allow-capture-quality", "allow-capture-stop",
+    "allow-open-microphone-settings", "allow-reset-microphone-permission",
     "allow-capture-audio-start", "allow-capture-audio-stop",
     "allow-update-check", "allow-update-prepare", "allow-update-install",
     "core:event:allow-listen", "core:event:allow-unlisten"

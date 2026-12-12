@@ -26,6 +26,8 @@ type peer struct {
 	screenWatchingUntil                               int64
 	pointerLease, pointerEpoch                        string
 	pointerAt                                         int64
+	preview                                           sharePreview
+	previewAt                                         int64
 	windowStart                                       int64
 	eventCount                                        int
 	latency                                           M
@@ -359,6 +361,7 @@ func (h *Hub) refreshVoice() {
 	h.voiceRefresh.run(h.refreshVoicePass)
 }
 func (h *Hub) refreshVoicePass() {
+	started := Now()
 	updates := h.a.Service.VoiceSnapshot(h.Viewers())
 	for _, update := range updates {
 		id := Str(update, "socketId")
@@ -391,6 +394,7 @@ func (h *Hub) refreshVoicePass() {
 			p.voiceEpoch = ""
 			p.voiceRecoverable = false
 			p.roomKey = ""
+			p.preview = sharePreview{}
 			p.mu.Unlock()
 			_ = p.socket.Emit("voice:removed", M{"epoch": epoch})
 			continue
@@ -407,6 +411,18 @@ func (h *Hub) refreshVoicePass() {
 		p.mu.Lock()
 		changed := p.roomKey != key
 		p.roomKey = key
+		if p.preview.lease != "" && p.preview.storedAt < started && Str(r, "channelId") == p.voiceChannel && p.preview.epoch == p.voiceEpoch {
+			active := false
+			for _, share := range shares {
+				if Str(Obj(share), "id") == p.preview.lease {
+					active = true
+					break
+				}
+			}
+			if !active {
+				p.preview = sharePreview{}
+			}
+		}
 		p.mu.Unlock()
 		if changed {
 			h.EmitSocket(id, "voice:room", room)
@@ -568,6 +584,7 @@ func (h *Hub) handlers(p *peer) {
 			p.voiceEpoch = ""
 			p.voiceRecoverable = false
 			p.voiceNativeKeepalive = false
+			p.preview = sharePreview{}
 		}
 		p.mu.Unlock()
 		return result
@@ -599,7 +616,15 @@ func (h *Hub) handlers(p *peer) {
 		height := VInt(b, "height", 1080, 1080, true)
 		return s.Share(p.uid, p.id, rid, false, audio, height)
 	})
-	h.handle(p, "share:stop", func(b M) any { return s.Share(p.uid, p.id, RID(b), true, false) })
+	h.handle(p, "share:stop", func(b M) any {
+		result := s.Share(p.uid, p.id, RID(b), true, false)
+		p.mu.Lock()
+		p.preview = sharePreview{}
+		p.mu.Unlock()
+		return result
+	})
+	h.handle(p, "share:preview", func(b M) any { return h.setSharePreview(p, b) })
+	h.handle(p, "share:preview:get", func(b M) any { return h.getSharePreview(p, b) })
 	h.handle(p, "share:audience", func(b M) any { return h.shareAudience(p, b) })
 	h.handle(p, "share:pointer-policy", func(b M) any { return h.pointerPolicy(p, b) })
 	h.handle(p, "share:pointer", func(b M) any { return h.sendPointer(p, b) })

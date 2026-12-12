@@ -2,7 +2,7 @@
 
 Dorham is a self-hosted chat, voice, and screen-sharing app for communities and small teams. It includes private messages, invite links, public channel IDs, English and Persian, and two interface layouts. The browser app runs on the same origin as the Go backend. Windows and Android clients can connect to your HTTPS server.
 
-**Source version:** 2.1.0.
+**Source version:** 2.1.4.
 
 | What you want to do | Start here |
 | --- | --- |

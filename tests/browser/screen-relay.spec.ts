@@ -3,7 +3,7 @@ import { createSocket } from 'node:dgram';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { test, expect, type Page } from '@playwright/test';
-import { chooseScreen, completeRecovery } from './recovery-helper';
+import { chooseScreen, completeRecovery, watchStreamControl } from './recovery-helper';
 
 const signalPort = 37900, mediaPort = 37902, proxyPort = 37903;
 const bitrate = 190000;
@@ -183,7 +183,7 @@ test('one screen upload gives a weak viewer a smaller stream while preserving mi
     await chooseScreen(streamer);
     console.log('Synthetic screen capture selected');
     for (const viewer of [strong, weak]) {
-      const watch = viewer.getByRole('button', { name: 'Watch stream', exact: true });
+      const watch = watchStreamControl(viewer);
       if (await watch.count()) await watch.first().click();
       await expect.poll(async () => (await stats(viewer)).displayed, { timeout: 25000 }).toBeGreaterThanOrEqual(600);
     }

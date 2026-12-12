@@ -107,6 +107,9 @@ func transientVoiceDisconnect(reason string) bool {
 
 func (h *Hub) bindVoice(p *peer, channel, epoch string, recoverable, native bool) {
 	p.mu.Lock()
+	if p.voiceEpoch != epoch {
+		p.preview = sharePreview{}
+	}
 	p.voiceChannel = channel
 	p.voiceEpoch = epoch
 	p.voiceRecoverable = recoverable

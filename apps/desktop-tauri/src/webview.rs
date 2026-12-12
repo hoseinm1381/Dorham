@@ -6,6 +6,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     ContainsFullScreenElementChangedEventHandler, NavigationStartingEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
+    SetPermissionStateCompletedHandler,
 };
 use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 use windows_core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
@@ -48,6 +49,63 @@ pub fn open_link(url: &Url) {
             )
         };
     }
+}
+
+#[tauri::command]
+pub fn open_microphone_settings(
+    window: WebviewWindow,
+    sound_input: bool,
+) -> std::result::Result<(), String> {
+    crate::require_main(&window)?;
+    let target = if sound_input {
+        w!("ms-settings:sound")
+    } else {
+        w!("ms-settings:privacy-microphone")
+    };
+    let result = unsafe {
+        ShellExecuteW(None, w!("open"), target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+    };
+    if result.0 as isize <= 32 {
+        return Err("Windows settings could not open.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_microphone_permission(window: WebviewWindow) -> std::result::Result<(), String> {
+    crate::require_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (send, receive) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |view| {
+                let reply = send.clone();
+                let result = unsafe {
+                    (|| -> Result<()> {
+                        let core: ICoreWebView2_13 = view.controller().CoreWebView2()?.cast()?;
+                        let profile: ICoreWebView2Profile4 = core.Profile()?.cast()?;
+                        let callback = SetPermissionStateCompletedHandler::create(Box::new(move |result| {
+                            let _ = reply.send(result.map_err(|error| error.to_string()));
+                            Ok(())
+                        }));
+                        profile.SetPermissionState(
+                            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                            w!("https://localhost"),
+                            COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                            &callback,
+                        )
+                    })()
+                };
+                if let Err(error) = result {
+                    let _ = send.send(Err(error.to_string()));
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        receive
+            .recv_timeout(std::time::Duration::from_secs(8))
+            .map_err(|_| "Windows did not finish resetting microphone permission.".to_owned())?
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub fn install(core: &ICoreWebView2, main: WebviewWindow) -> Result<()> {

@@ -7,12 +7,14 @@ import { readAudioChoices } from './AudioDevices';
 import { readVoiceInput } from './VoiceInput';
 import { playCue } from './notifications';
 import { t } from './i18n';
+import { microphoneBlock, type MicrophoneBlock } from '../../../packages/media/src/microphone-access';
+import { MicrophoneHelpButton, microphoneReason } from './MicrophoneHelp';
 
 type Call = { id: string; conversationId: string; phase: 'incoming' | 'outgoing' | 'active' | 'ended'; peerName: string };
 
 export function useDirectCall(error: (value: unknown) => void) {
   const [call, setCall] = useState<Call | null>(null);
-  const [ready, setReady] = useState(false), [listenOnly, setListenOnly] = useState(false), [audioBlocked, setAudioBlocked] = useState(false);
+  const [ready, setReady] = useState(false), [micBlock, setMicBlock] = useState<MicrophoneBlock>(), [audioBlocked, setAudioBlocked] = useState(false);
   const current = useRef<Call | null>(null), room = useRef<Room | null>(null), microphone = useRef<LocalAudioTrack | null>(null);
   const muted = useRef(false), audioElements = useRef(new Set<HTMLMediaElement>());
   const onError = useRef(error);
@@ -23,7 +25,7 @@ export function useDirectCall(error: (value: unknown) => void) {
     current.current = null;
     setCall(null);
     setReady(false);
-    setListenOnly(false);
+    setMicBlock(undefined);
     setAudioBlocked(false);
     microphone.current?.stop();
     microphone.current = null;
@@ -77,8 +79,9 @@ export function useDirectCall(error: (value: unknown) => void) {
       track?.stop();
       if (room.current === connection) {
         microphone.current = null;
-        setListenOnly(true);
-        onError.current(e);
+        const reason = microphoneBlock(e);
+        setMicBlock(reason || 'unknown');
+        if (!reason) onError.current(e);
       }
     }
   }
@@ -112,12 +115,18 @@ export function useDirectCall(error: (value: unknown) => void) {
   }
 
   return {
-    call, ready, listenOnly, audioBlocked, attach,
+    call, ready, micBlock, audioBlocked, attach,
     isActive: () => current.current?.phase === 'active',
     setMuted: async (value: boolean) => {
       muted.current = value;
       const track = microphone.current;
-      if (track) await (value ? track.mute() : track.unmute());
+      if (!track) return;
+      try { await (value ? track.mute() : track.unmute()); }
+      catch (error) {
+        const reason = microphoneBlock(error);
+        if (value || !reason) throw error;
+        if (track === microphone.current) setMicBlock(reason);
+      }
     },
     start: (socket: Socket, conversationId: string) => ack(socket, 'dm:call', { action: 'start', conversationId }),
     accept: (socket: Socket, id: string) => ack(socket, 'dm:call', { action: 'accept', id }),
@@ -126,17 +135,19 @@ export function useDirectCall(error: (value: unknown) => void) {
   };
 }
 
-export function DirectCallBanner({ direct, socket, muted, toggle, run }: {
+export function DirectCallBanner({ direct, socket, muted, toggle, run, microphoneHelp }: {
   direct: ReturnType<typeof useDirectCall>; socket: Socket | null; muted: boolean; toggle: () => void;
   run: (action: () => Promise<unknown>) => Promise<void>;
+  microphoneHelp: () => void;
 }) {
-  const { call, ready, listenOnly, audioBlocked } = direct;
+  const { call, ready, micBlock, audioBlocked } = direct;
   if (!call || !socket) return null;
   const text = call.phase === 'incoming' ? 'Incoming call from {name}' : call.phase === 'outgoing' ? 'Calling {name}…' : ready ? 'In a call with {name}' : 'Connecting to {name}…';
   return <div className="invite-voice-landing" role="status">
     <span>{t(text, { name: call.peerName })}</span>
     {call.phase === 'incoming' && <button type="button" className="primary" onClick={() => void run(() => direct.accept(socket, call.id))}>{t('Answer')}</button>}
-    {call.phase === 'active' && <button type="button" className="secondary" disabled={listenOnly} onClick={toggle}>{t(muted ? 'Unmute microphone' : 'Mute microphone')}</button>}
+    {call.phase === 'active' && <><button type="button" className="secondary" disabled={Boolean(micBlock)} onClick={toggle}>{micBlock ? microphoneReason(micBlock) : t(muted ? 'Unmute microphone' : 'Mute microphone')}</button>
+      {micBlock && <MicrophoneHelpButton open={microphoneHelp}/>}</>}
     {audioBlocked && <button type="button" className="secondary" onClick={direct.enableAudio}>{t('Enable call audio')}</button>}
     <button type="button" className="danger-button" onClick={() => void run(() => direct.finish(socket, call.id))}>{t(call.phase === 'incoming' ? 'Decline' : call.phase === 'outgoing' ? 'Cancel call' : 'End call')}</button>
   </div>;

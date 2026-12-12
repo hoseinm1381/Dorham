@@ -49,7 +49,7 @@ export async function proveAudioScopes(page: Page, fixture: string) {
               }
               if (frames === 45 && audio) resolve(audio.audioScope);
             });
-            void bridge.startCaptureAudio!().then(value => { audio = value; }, reject);
+            void bridge.startCaptureAudio!(share.captureId).then(value => { audio = value; }, reject);
           });
           return { scope, levels: powers.map(power => power / 40), playback: context.state };
         } finally {

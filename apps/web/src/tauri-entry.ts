@@ -48,6 +48,8 @@ async function start() {
 
   const bridge: NonNullable<Window['desktop']> = {
     getAppInfo: () => desktop('getAppInfo'),
+    openMicrophoneSettings: soundInput => invoke('open_microphone_settings', { soundInput }),
+    resetMicrophonePermission: () => invoke('reset_microphone_permission'),
     checkUpdate: () => invoke('update_check'),
     prepareUpdate: () => invoke('update_prepare'),
     cancelUpdate: () => desktop('cancelUpdate'),

@@ -9,7 +9,7 @@ vi.mock('livekit-client', async importOriginal => {
     microphone: any;
     localParticipant = {
       createTracks: vi.fn(async () => [{ mute: async () => {}, setProcessor: async () => {}, stop: () => {}, mediaStreamTrack: { enabled: false } }]),
-      publishTrack: vi.fn(async (track: any) => { this.microphone = track; }),
+      publishTrack: vi.fn(async (track: any) => { this.microphone = track; return {}; }),
       unpublishTrack: vi.fn(async () => {}),
       setMicrophoneEnabled: vi.fn(async () => {}), getTrackPublication: () => this.microphone ? { audioTrack: this.microphone } : undefined, setScreenShareEnabled: vi.fn(async () => {})
     };
@@ -133,6 +133,9 @@ it('simulates independent uplink and downlink congestion through the screen tran
       await transport.sampleVoicePriority();
     };
     await sample();
+    expect(encoding).toMatchObject({ maxBitrate: 210000, maxFramerate: 14, scaleResolutionDownBy: 1 });
+    await sample();
+    await sample();
     expect(encoding).toEqual(baseline);
     expect(video.setVideoFPS).toHaveBeenLastCalledWith(0);
     uplink = 262000;
@@ -203,9 +206,9 @@ it('passes selected-window audio to native Chrome and publishes screen audio ind
     expect(capture).toHaveBeenCalledWith(expect.objectContaining({ windowAudio: 'window', systemAudio: 'include', audio: expect.objectContaining({ restrictOwnAudio: true }), selfBrowserSurface: 'exclude' }));
     expect(participant.publishTrack).toHaveBeenCalledWith(videoClone, expect.objectContaining({
       source: 'screen_share', videoCodec: 'vp8', simulcast: false, backupCodec: false,
-      screenShareEncoding: { maxBitrate: 402000, maxFramerate: 15, priority: 'low' },
+      screenShareEncoding: { maxBitrate: 70000, maxFramerate: 2, priority: 'low' },
     }));
-    expect(participant.publishTrack).toHaveBeenCalledWith(audioClone, expect.objectContaining({ source: 'screen_share_audio', forceStereo: true, audioPreset: { maxBitrate: 48000 } }));
+    expect(participant.publishTrack).toHaveBeenCalledWith(audioClone, expect.objectContaining({ source: 'screen_share_audio', forceStereo: true, audioPreset: { maxBitrate: 48000, priority: 'low' } }));
     await f.transport.stopShare(); expect(video.stop).toHaveBeenCalled(); expect(audio.stop).toHaveBeenCalled();
     published.clear(); await f.transport.startShare('720p15', { includeAudio: false });
     expect(capture).toHaveBeenLastCalledWith(expect.objectContaining({ windowAudio: 'exclude', systemAudio: 'exclude', audio: false }));
@@ -379,17 +382,18 @@ it('applies live screen limits and keeps the new bandwidth for later quality and
     const sender={getParameters:()=>structuredClone(parameters),setParameters:vi.fn(async(value:any)=>{parameters=value;})};
     const track={sender,mediaStreamTrack:{applyConstraints:vi.fn(async()=>{})}},publication={videoTrack:track,options:{screenShareEncoding:{maxBitrate:402000,maxFramerate:15}}};media.localParticipant.getTrackPublication=()=>publication;
     transport.screenCapture = { getVideoTracks: () => [track.mediaStreamTrack], getTracks: () => [] };
+    transport.outgoingRatio = 1;
     await f.transport.setShareQuality('480p30',1500000);
     expect(parameters.encodings).toEqual([{active:true,maxBitrate:1452000,maxFramerate:30,scaleResolutionDownBy:1}]);
     expect(publication.options.screenShareEncoding).toEqual({maxBitrate:1452000,maxFramerate:30,priority:'low'});
     await f.transport.setShareQuality('720p15');expect(parameters.encodings[0]).toMatchObject({maxBitrate:1452000,maxFramerate:15});expect(track.mediaStreamTrack.applyConstraints).toHaveBeenLastCalledWith(expect.objectContaining({height:{ideal:720,max:720}}));
   }finally{await f.transport.destroy();}
 });
-it('stops a partly applied screen when encoder changes fail instead of displaying a false applied limit',async()=>{
+it('keeps the active share and its saved bandwidth when an encoder rejects a quality change',async()=>{
   const f=fixture();try{
     const transport=f.transport as any,media=transport.media,lease={id:'screen',policyRevision:1,maxFrameRate:30};transport.lease=lease;
     (f.socket as any).timeout=()=>({emit:(name:string,_body:any,reply:any)=>reply(null,{ok:true,data:{lease:{...lease,policyRevision:2}}})});
     const sender={getParameters:()=>({encodings:[{}]}),setParameters:vi.fn(async()=>{throw Error('Encoder rejected the limit');})};media.localParticipant.getTrackPublication=()=>({videoTrack:{sender,mediaStreamTrack:{applyConstraints:async()=>{}}}});
-    await expect(f.transport.setShareQuality('720p30',300000)).rejects.toThrow('Encoder rejected');expect(media.localParticipant.setScreenShareEnabled).toHaveBeenCalledWith(false);expect(transport.lease).toBeNull();
+    await expect(f.transport.setShareQuality('720p30',300000)).rejects.toThrow('Encoder rejected');expect(media.localParticipant.setScreenShareEnabled).not.toHaveBeenCalled();expect(transport.lease.id).toBe('screen');expect(transport.screenBandwidth).toBeUndefined();
   }finally{await f.transport.destroy();}
 });

@@ -2,6 +2,8 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "desktop_command",
+            "open_microphone_settings",
+            "reset_microphone_permission",
             "capture_video",
             "capture_quality",
             "capture_stop",

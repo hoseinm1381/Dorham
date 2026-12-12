@@ -1,4 +1,4 @@
-import { completeRecovery, chooseScreen } from './recovery-helper';
+import { completeRecovery, chooseScreen, watchStreamControl } from './recovery-helper';
 import { test, expect, type Page } from '@playwright/test';
 import { RoomServiceClient } from 'livekit-server-sdk';
 import { mkdir } from 'node:fs/promises';
@@ -177,11 +177,11 @@ test('actual WebRTC decodes audio/video, applies volume and mute, unsubscribes a
   await other.getByRole('button', { name: 'Deafen', exact: true }).click(); expect(await other.evaluate(() => (window as any).__voiceGains.every((g: GainNode) => g.gain.value === 0))).toBe(true); await other.getByRole('button', { name: 'Undeafen', exact: true }).click();
   await page.getByRole('button', { name: 'Mute microphone', exact: true }).click(); await expect(other.locator('.voice-mini-members button').filter({ hasText: `VoiceA${suffix}` }).locator('svg')).toHaveCount(1); await page.getByRole('button', { name: 'Unmute microphone', exact: true }).click();
   await page.getByRole('button', { name: 'Share screen', exact: true }).click(); await chooseScreen(page);
-  await other.getByRole('button', { name: 'Watch stream', exact: true }).click();
+  await watchStreamControl(other).click();
   await expect.poll(async () => (await stats(other)).some(r => r.type === 'inbound-rtp' && r.kind === 'video' && r.framesDecoded > 0), { timeout: 30000 }).toBe(true); await expect(other.locator('.screen video')).toBeVisible();
   await other.getByRole('button', { name: 'Stop watching stream', exact: true }).click(); await expect(other.locator('.screen')).toHaveCount(0);
   await other.getByRole('button', { name: /Watch stream/ }).click(); await expect(other.locator('.screen video')).toBeVisible();
-  await other.getByRole('button', { name: 'Share screen', exact: true }).click(); await chooseScreen(other); await expect(page.locator('.share-list>div')).toHaveCount(2); await page.getByRole('button', { name: 'Watch stream', exact: true }).click(); await expect(page.locator('.screen video')).toBeVisible();
+  await other.getByRole('button', { name: 'Share screen', exact: true }).click(); await chooseScreen(other); await expect(page.locator('.share-list>div')).toHaveCount(2); await watchStreamControl(page).click(); await expect(page.locator('.screen video')).toBeVisible();
   const decodedMedia = { sender: await stats(page), receiver: await stats(other) };
   await page.getByRole('button', { name: 'Connection diagnostics', exact: true }).click(); const before = await page.locator('.diagnostics').innerText(); await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
   await page.getByRole('button', { name: 'Disconnect voice', exact: true }).click(); await expect(other.locator('.voice-mini-members button')).toHaveCount(1); await other.getByRole('button', { name: 'Connection diagnostics', exact: true }).click(); await expect(other.locator('.diagnostics')).toContainText(`VoiceB${suffix}`);
@@ -223,13 +223,13 @@ test('quiet decoded audio lights the avatar independently of volume and shared s
     await page.getByRole('button', { name: 'Mute microphone', exact: true }).click(); await expect(speaker).not.toHaveClass(/speaking/);
     await page.getByRole('button', { name: 'Unmute microphone', exact: true }).click(); await expect(speaker).toHaveClass(/speaking/);
     await page.getByRole('button', { name: 'Share screen', exact: true }).click(); await chooseScreen(page);
-    await other.getByRole('button', { name: 'Watch stream', exact: true }).click(); await expect(other.locator('main')).toHaveClass(/stream-viewer-active/); await expect(other.locator('.screen video')).toBeVisible();
+    await watchStreamControl(other).click(); await expect(other.locator('main')).toHaveClass(/stream-viewer-active/); await expect(other.locator('.screen video')).toBeVisible();
     await expect.poll(async () => (await stats(other)).some(r => r.type === 'inbound-rtp' && r.kind === 'video' && r.framesDecoded > 5)).toBe(true);
     await other.getByRole('button', { name: 'Show chat', exact: true }).click(); const video = await other.locator('.screen video').boundingBox(), chat = await other.locator('.message-scroll').boundingBox(); expect(video!.height).toBeGreaterThan(chat!.height);
     await mkdir('artifacts/evidence', { recursive: true }); await other.screenshot({ path: 'artifacts/evidence/speaking-screen-focus.png' });
     await other.getByRole('button', { name: 'Close stream viewer', exact: true }).click(); await expect(other.locator('main')).not.toHaveClass(/stream-viewer-active/);
     await other.reload(); await other.getByRole('button', { name: 'Open Speaking and screens', exact: true }).click(); await other.getByRole('button', { name: 'Lounge', exact: true }).click(); await expect(other.locator('.screen video')).toHaveCount(0);
-    await other.getByRole('button', { name: 'Watch stream', exact: true }).click(); await expect(other.locator('.screen video')).toBeVisible(); await other.setViewportSize({ width: 390, height: 844 }); expect((await other.locator('.screen video').boundingBox())!.height).toBeGreaterThan(150); await other.screenshot({ path: 'artifacts/evidence/screen-focus-mobile.png' });
+    await watchStreamControl(other).click(); await expect(other.locator('.screen video')).toBeVisible(); await other.setViewportSize({ width: 390, height: 844 }); expect((await other.locator('.screen video').boundingBox())!.height).toBeGreaterThan(150); await other.screenshot({ path: 'artifacts/evidence/screen-focus-mobile.png' });
     await page.getByRole('button', { name: 'Stop sharing', exact: true }).click(); await expect(other.locator('main')).not.toHaveClass(/stream-viewer-active/);
   } finally { await a.close(); await b.close(); }
 });
@@ -244,7 +244,7 @@ test('blocked ICE reports missing media and waiting video instead of a successfu
   await expect(other.locator('.voice-mini-members button')).toHaveCount(2); await expect(other.locator('.voice-card')).toHaveCount(0);
   await expect(other.locator('.voice-signal')).not.toContainText('Voice connected');
   await page.getByRole('button', { name: 'Share screen', exact: true }).click(); await chooseScreen(page);
-  await other.getByRole('button', { name: 'Watch stream', exact: true }).click(); await expect(other.locator('.screen-status')).toContainText('Connecting to screen');
+  await watchStreamControl(other).click(); await expect(other.locator('.screen-status')).toContainText('Connecting to screen');
   await expect(other.locator('.screen-status')).toContainText('No video received yet', { timeout: 22000 });
   await expect(other.getByRole('alert')).toContainText('enable a media relay', { timeout: 16000 });
   await expect(other.locator('.voice-signal')).toContainText('taking too long');
