@@ -191,7 +191,7 @@ impl Desktop {
                     .rounded_full()
                     .bg(rgb(if self.route == "Offline" {
                         0xf47477
-                    } else if self.route == "Botkeep" {
+                    } else if self.route == crate::connection::BACKUP {
                         0xffc257
                     } else {
                         0x53cb97

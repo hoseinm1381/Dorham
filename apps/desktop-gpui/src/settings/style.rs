@@ -138,12 +138,15 @@ pub(super) fn persian(key: &str) -> &str {
         "You don’t have access to that conversation." => "به این گفت‌وگو دسترسی ندارید.",
         "You’re all caught up." => "همهٔ پیام‌ها را خوانده‌اید.",
         "No matching messages." => "پیام مطابقی پیدا نشد.",
-        "Botkeep didn’t respond on this network. Dorham reconnected to TehranGaming." => {
-            "در این شبکه پاسخی از Botkeep نرسید. دورهم دوباره به TehranGaming متصل شد."
+        "The backup route was unavailable. Dorham reconnected directly." => {
+            "مسیر پشتیبان در دسترس نبود. دورهم دوباره به‌صورت مستقیم متصل شد."
         }
-        "TehranGaming didn’t respond directly. Dorham reconnected through Botkeep." => {
-            "اتصال مستقیم به TehranGaming برقرار نشد. دورهم از طریق Botkeep دوباره متصل شد."
+        "The direct connection failed. Dorham switched to the backup route." => {
+            "اتصال مستقیم برقرار نشد. دورهم از مسیر پشتیبان متصل شد."
         }
+        "Backup" => "پشتیبان",
+        "Switch to backup" => "اتصال از مسیر پشتیبان",
+        "Custom server" => "سرور سفارشی",
         "Reconnect" => "اتصال دوباره",
         "Show members" => "نمایش اعضا",
         "Hide members" => "پنهان کردن اعضا",

@@ -360,7 +360,7 @@ impl Desktop {
                         .flex()
                         .justify_between()
                         .items_center()
-                        .child(label(format!("{}    ·    2.5", self.route)))
+                        .child(label(format!("{}    ·    2.5", self.tr(self.route))))
                         .child(self.switch_auth(Server, "to-host", "Change server", cx)),
                 );
             }
@@ -386,9 +386,9 @@ impl Desktop {
         }
         let secs = self.access.phase_started.elapsed().as_secs_f32();
         let name = if self.access.relay {
-            "Botkeep"
+            crate::connection::BACKUP
         } else if self.origin == api::ORIGIN {
-            "TehranGaming"
+            crate::connection::DIRECT
         } else {
             "Dorham"
         };
@@ -440,8 +440,13 @@ impl Desktop {
             );
         }
         chip = chip.child(wheel).when(!self.access.collapsed, |d| {
-            d.child(div().w(px(150.)).child(label("CONNECTING")).child(name))
-                .child(icon("minus", 16., 0xa8adc4))
+            d.child(
+                div()
+                    .w(px(150.))
+                    .child(label(self.tr("Connecting…")))
+                    .child(self.tr(name)),
+            )
+            .child(icon("minus", 16., 0xa8adc4))
         });
         d = d.child(chip.on_click(cx.listener(|v, _, _, cx| {
             v.access.collapsed = !v.access.collapsed;

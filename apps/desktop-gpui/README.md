@@ -25,9 +25,9 @@ Use Windows x64, PowerShell 7, Rust with the x64 MSVC target (tested with 1.100.
 
 ```powershell
 # Native portable preview. The destination must be a new folder.
-./apps/desktop-gpui/windows-build.ps1 -Mode Preview -Optimized -Folder v2.5-preview-2
+./apps/desktop-gpui/windows-build.ps1 -Mode Preview -Optimized -Folder v2.5-preview-3
 # Check the hashes and launch a fresh blank profile at several sizes.
-./apps/desktop-gpui/window-test.ps1 -PreviewFolder v2.5-preview-2
+./apps/desktop-gpui/window-test.ps1 -PreviewFolder v2.5-preview-3
 ```
 
 The build script checks the WebRTC archive digest and prepares a local copy of the exact webrtc-sys crate. The C++ adapter change permits loopback for the approved backup route or a local test. Normal direct connections keep the upstream network selection. Native helpers are compiled through the helpers-only mode of the Windows build script. Reuse helpers only when they were built from the same source. `-Offline` needs the archives in `artifacts/v250` and cached Rust dependencies. Prepare the native crate before invoking Cargo directly.

@@ -91,7 +91,12 @@ fn status(job: &Job) -> String {
 impl Desktop {
     pub fn connect_files(&mut self, cx: &mut Context<Self>) {
         let Some(h) = &self.rt.live else { return };
-        match Endpoint::from_live(&self.origin, h, self.route == "Botkeep", self.tx.clone()) {
+        match Endpoint::from_live(
+            &self.origin,
+            h,
+            self.route == crate::connection::BACKUP,
+            self.tx.clone(),
+        ) {
             Ok(net) => {
                 self.files.images.retain(|_, v| v.is_some());
                 self.files.endpoint = Some(net);

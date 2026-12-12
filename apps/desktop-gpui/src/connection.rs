@@ -8,6 +8,9 @@ use std::time::Instant;
 use visual::{icon, label};
 use widgets::{column, row};
 
+pub(crate) const DIRECT: &str = "Direct";
+pub(crate) const BACKUP: &str = "Backup";
+
 fn loss_ratio(stats: impl IntoIterator<Item = RtcStats>) -> Option<f64> {
     let mut received = 0u64;
     let mut lost = 0u64;
@@ -69,12 +72,12 @@ impl Desktop {
         let (glyph, color) = match self.route {
             "Offline" => ("signal-zero", 0xff9199),
             _ if !self.rt.socket => ("rotate-cw", 0xf4c172),
-            "Botkeep" => ("radio-tower", 0xf4c172),
+            BACKUP => ("radio-tower", 0xf4c172),
             _ => ("signal", 0x76dfbb),
         };
         let details = self.tr("Connection details");
         let s = if self.rt.socket || self.route == "Offline" {
-            self.route
+            self.tr(self.route)
         } else {
             self.tr("Reconnecting")
         };
@@ -117,7 +120,7 @@ impl Desktop {
             return;
         }
         let alt = self.origin == api::ORIGIN
-            && self.route != "Botkeep"
+            && self.route != BACKUP
             && self.route != "Offline"
             && self.rt.socket;
         self.save_local(cx);
@@ -153,23 +156,21 @@ impl Desktop {
         }
     }
     pub fn connection_view(&self, mut d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        let relay = self.route == "Botkeep";
+        let relay = self.route == BACKUP;
         let live = self.rt.socket && self.route != "Offline";
         let (color, state) = if self.route == "Offline" {
             (0xff9199, "Offline")
         } else if !live {
             (0xffc36c, "Reconnecting")
         } else if relay {
-            (0xffc36c, "Relay")
+            (0xffc36c, BACKUP)
         } else {
-            (0x75dfb8, "Direct")
+            (0x75dfb8, DIRECT)
         };
         let name = if self.origin != api::ORIGIN {
             self.origin.clone()
-        } else if relay {
-            "Botkeep → TehranGaming".into()
         } else {
-            "TehranGaming".into()
+            "Dorham".into()
         };
         let mut card = column()
             .text_color(rgb(0xf1f1fc))
@@ -224,9 +225,9 @@ impl Desktop {
         if live && let Some(requested) = self.access.fallback {
             d = d.child(
                 muted(self.tr(if requested {
-                    "Botkeep didn’t respond on this network. Dorham reconnected to TehranGaming."
+                    "The backup route was unavailable. Dorham reconnected directly."
                 } else {
-                    "TehranGaming didn’t respond directly. Dorham reconnected through Botkeep."
+                    "The direct connection failed. Dorham switched to the backup route."
                 }))
                 .text_color(rgb(0xffcd86)),
             )
@@ -239,7 +240,7 @@ impl Desktop {
             } else if relay {
                 "Retry direct connection"
             } else {
-                "Switch to relay"
+                "Switch to backup"
             };
             if self.origin == api::ORIGIN {
                 d=d.child(muted(self.tr("If the selected route is unavailable, Dorham tries the other route automatically.")))

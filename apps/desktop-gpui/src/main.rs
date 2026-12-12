@@ -341,7 +341,8 @@ impl Desktop {
             }
             Event::Connected(name, origin, art, restoring) => {
                 if let Some(requested) = self.access.route_requested.take() {
-                    self.access.fallback = (requested != (name == "Botkeep")).then_some(requested);
+                    self.access.fallback =
+                        (requested != (name == crate::connection::BACKUP)).then_some(requested);
                 } else {
                     self.access.fallback = None;
                 }

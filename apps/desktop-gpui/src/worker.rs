@@ -170,11 +170,11 @@ impl Worker {
             }
             self.relay = relay;
             let name = if relay {
-                "Botkeep"
+                crate::connection::BACKUP
             } else if cfg!(feature = "loopback-test") {
                 "Local test"
             } else if server == ORIGIN {
-                "TehranGaming"
+                crate::connection::DIRECT
             } else {
                 "Custom server"
             };
