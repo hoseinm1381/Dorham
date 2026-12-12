@@ -1,7 +1,6 @@
 //! Same-origin profile artwork. Decode off the render and call-control threads.
 use super::*;
 use crate::vault::Vault;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::blocking::Client;
 use std::{
     cell::RefCell,
@@ -88,22 +87,11 @@ impl Art {
             std::thread::spawn(move || {
                 while let Ok(path) = rx.recv_blocking() {
                     let stored = vault
-                        .load_scoped::<String>(&origin, &path, "art")
-                        .ok()
-                        .flatten()
-                        .and_then(|b| STANDARD.decode(b).ok())
-                        .filter(|b| b.len() < 524288)
+                        .thumbnail(&origin, "", &path)
                         .and_then(|b| decode(&b, 192));
                     let image = stored.or_else(|| {
                         let image = fetch(client.as_ref()?, &origin, &path)?;
-                        if image.bytes().len() < 524288 {
-                            let _ = vault.save_scoped(
-                                &origin,
-                                &path,
-                                "art",
-                                &STANDARD.encode(image.bytes()),
-                            );
-                        }
+                        vault.store_thumbnail(&origin, "", &path, image.bytes());
                         Some(image)
                     });
                     if out

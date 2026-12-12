@@ -1,8 +1,8 @@
 // Run from the repository root after cargo test --no-run. Never connects to a hosted database.
 import {spawn,spawnSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdtempSync,existsSync,readFileSync} from "node:fs";
-import {resolve,join} from "node:path";
+import {mkdtempSync,existsSync,readFileSync,writeFileSync,rmSync} from "node:fs";
+import {resolve,join,dirname,basename} from "node:path";
 import {tmpdir,freemem,totalmem} from "node:os";
 import {setTimeout as delay} from "node:timers/promises";
 import assert from "node:assert/strict";
@@ -21,8 +21,9 @@ const turn=useMedia ? spawn(resolve("artifacts/v250/fixture-turn.exe"),[],{cwd:d
 const media=useMedia ? spawn(resolve("artifacts/v250/livekit/livekit-server.exe"),[],{cwd:dir,windowsHide:true,stdio:["ignore","ignore","inherit"],env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,LIVEKIT_CONFIG:[
 "port: 38474","bind_addresses: [127.0.0.1]","rtc:","  node_ip: 127.0.0.1","  use_external_ip: false","  enable_loopback_candidate: true","  tcp_port: 38475","  udp_port: 38476","  ips:","    includes: [127.0.0.1/32]","keys:","  dorhamlocal: "+secret,"logging:",process.env.DORHAM_RTC_LOG==="1"?"  level: info":"  level: error"
 ].join("\n")}}):undefined;
-const server=spawn(resolve(existsSync("artifacts/v250/dorham.exe")?"artifacts/v250/dorham.exe":"apps/api-go/dist/dorham.exe"),[],{cwd:dir,windowsHide:true,stdio:"inherit",
+const startServer=()=>spawn(resolve(existsSync("artifacts/v250/dorham.exe")?"artifacts/v250/dorham.exe":"apps/api-go/dist/dorham.exe"),[],{cwd:dir,windowsHide:true,stdio:"inherit",
  env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,DATA_DIR:dir,HOST:"127.0.0.1",SERVER_PORT:"38473",PUBLIC_URL:host,TTS_KEEP_WARM:"false",...(useMedia?{MEDIA_TRANSPORT:"livekit",LIVEKIT_URL:"ws://127.0.0.1:38474",LIVEKIT_API_URL:"http://127.0.0.1:38474",LIVEKIT_API_KEY:"dorhamlocal",LIVEKIT_API_SECRET:secret}:{})}});
+let server=startServer();
 const guard=setInterval(()=>{
  peak=Math.max(peak,ram());
  if(peak>=15.5&&!aborted){
@@ -71,6 +72,8 @@ try{
  access=(await request("auth/register",{username:"preview_test",displayName:"Native QA",password})).accessToken;
  const studio=await request("servers",{name:"Studio"});
  const icon=readFileSync(resolve("apps/web/public/icon-192.png"));
+ const files=process.argv.includes("--files");
+ if(files){process.env.DORHAM_FIXTURE_FILE=join(dir,"tester.png");writeFileSync(process.env.DORHAM_FIXTURE_FILE,icon)}
  for(const path of ["profile/avatar","servers/"+studio.id+"/icon"]){
  const form=new FormData();form.append("file",new Blob([icon],{type:"image/png"}),"studio.png");
  const res=await fetch(host+"/api/v1/"+path,{method:"POST",headers:{"X-Request-Id":crypto.randomUUID(),"X-Dorham-Native":"1",Authorization:"Bearer "+access},body:form});
@@ -83,7 +86,9 @@ try{
  if(process.env.DORHAM_FIXTURE_CALL==="1"){assert.equal(readFileSync(join(dir,"gpui","voice-ok"),"utf8"),"connected");console.log("GPUI window joined the local voice room");}
  if(windows){assert.equal(readFileSync(join(dir,"gpui","capture-ok"),"utf8"),"switched");console.log("Windows source previews, screen capture, live window swap and frame validation passed");}
  const rows=(await request("conversations/"+room.conversationId+"/messages")).messages;
- assert.deepEqual(rows.map(m=>m.content),["سلام از دورهم"]);
+ const expected=files?["سلام از دورهم","Image fixture"]:["سلام از دورهم"];
+ assert.deepEqual(rows.map(m=>m.content),expected);
+ if(files){assert.equal(rows[1].attachments.length,1);const file=rows[1].attachments[0];assert.equal(file.name,"tester.png");assert.equal(file.size,icon.length);console.log("GPUI file staging, upload and message attachment passed")}
  console.log("Window login, draft isolation, send and server receipt passed");
  if(process.env.DORHAM_TEST_RESTART==="1"){
  const gone=once(server,"exit");server.kill();await gone;
@@ -91,6 +96,19 @@ try{
  assert.equal((await once(test,"exit"))[0],0);
  assert.equal(readFileSync(join(dir,"gpui","offline-ok"),"utf8"),"restored");
  console.log("Full process restart without a password or server restored account, last room, history and draft");
+ server=startServer();
+ for(let i=0;i<60;i++){
+ assert.equal(server.exitCode,null,"Local server stopped");
+ if(await fetch(host+"/ready").then(r=>r.ok).catch(()=>false))break;
+ await delay(100);
+ }
+ const pid=spawnSync("netstat.exe",["-ano","-p","tcp"],{encoding:"utf8",windowsHide:true});
+ assert.ok(pid.stdout.split("\n").some(l=>l.includes("127.0.0.1:38473 ") && l.trim().split(/\s+/).at(-1)===String(server.pid) && l.includes("LISTENING")),"Local server did not own the port");
+ test=spawn("pwsh",["-NoProfile","-File",exe],{stdio:"inherit",windowsHide:true,env:{...process.env,DORHAM_FIXTURE_PASSWORD:"",DORHAM_FIXTURE_REPLAY:"1",DORHAM_FIXTURE_PROFILE:join(dir,"gpui")}});
+ assert.equal((await once(test,"exit"))[0],0);
+ const replay=await request("conversations/"+room.conversationId+"/messages");
+ assert.deepEqual(replay.messages.map(r=>r.content),[...expected,"Queued while offline","Second\nline"]);
+ console.log("Reconnected on disk session alone. Both offline messages received exactly once in order");
  }
  }else{
  test=spawn(exe,["--include-ignored","--test-threads=1",...(process.env.DORHAM_TEST_FILTER?[process.env.DORHAM_TEST_FILTER]:[])],{stdio:"inherit",windowsHide:true,cwd:dir,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret}});
@@ -99,10 +117,13 @@ try{
  }
 }finally{
  clearInterval(guard);
- if(windows?.exitCode===null)windows.kill();
- if(server.exitCode===null)server.kill();
- if(media?.exitCode===null)media.kill();
- if(turn?.exitCode===null)turn.stdin.end();
+ await Promise.all([windows,server,media,turn].map(async p=>{
+ if(!p||p.exitCode!==null||p.signalCode)return;
+ const closed=once(p,"exit");if(p===turn)p.stdin.end();else p.kill();
+ await Promise.race([closed,delay(2000,undefined,{ref:false})]);
+ if(p.exitCode===null&&!p.signalCode)p.kill();
+ }));
+ if(dirname(resolve(dir))===resolve(tmpdir())&&/^dorham-gpui-[a-zA-Z0-9]{6}$/.test(basename(dir)))rmSync(dir,{recursive:true,maxRetries:4,retryDelay:100});
  console.log("Peak system RAM",peak.toFixed(2),"GiB");
  if(aborted)throw new Error("Stopped at RAM limit");
 }

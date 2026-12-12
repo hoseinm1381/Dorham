@@ -11,6 +11,8 @@ mod art;
 mod broadcast;
 mod call_ui;
 mod capture;
+mod chat;
+mod files_ui;
 #[cfg(test)]
 mod live_test;
 mod media;
@@ -21,6 +23,7 @@ mod relay;
 mod route;
 mod sound;
 mod stream_ui;
+mod transfer;
 mod vault;
 mod visual;
 mod voice;
@@ -30,7 +33,7 @@ mod worker;
 use gpui::{div, prelude::*, px, rgb, *};
 use gpui_component::{
     Root, Theme, ThemeMode,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use model::*;
 use std::collections::HashMap;
@@ -41,6 +44,7 @@ struct Desktop {
     local: account::Local,
     rt: account::Realtime,
     screens: stream_ui::Screens,
+    files: files_ui::Files,
     art: art::Art,
     origin: String,
     snapshot: Snapshot,
@@ -55,7 +59,7 @@ struct Desktop {
     tx: std::sync::mpsc::Sender<Command>,
     user: Entity<InputState>,
     password: Entity<InputState>,
-    composer: Entity<InputState>,
+    composer: Entity<TextareaState>,
     route: &'static str,
     error: String,
     busy: bool,
@@ -65,8 +69,7 @@ struct Desktop {
     rows: Vec<Message>,
     more: bool,
     drafts: HashMap<String, String>,
-    pending: Option<Pending>,
-    sending: bool,
+    chat: chat::Chat,
     viewport: Size<Pixels>,
     scroll: ScrollHandle,
     loading: bool,
@@ -91,6 +94,14 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
 fn muted(s: impl Into<SharedString>) -> Div {
     div().text_sm().text_color(rgb(0xa6aec3)).child(s.into())
 }
+fn compose_text(
+    input: &Entity<TextareaState>,
+    text: String,
+    w: &mut Window,
+    cx: &mut Context<Desktop>,
+) {
+    input.update(cx, |v, cx| v.set_value(text, w, cx));
+}
 fn field(input: &Entity<InputState>, text: String, w: &mut Window, cx: &mut Context<Desktop>) {
     input.update(cx, |v, cx| v.set_value(text, w, cx));
 }
@@ -102,7 +113,12 @@ impl Desktop {
                 .placeholder("At least 8 characters")
                 .masked(true)
         });
-        let composer = cx.new(|cx| InputState::new(w, cx).placeholder("Write a message"));
+        let composer = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .placeholder("Write a message")
+                .submit_on_enter(true)
+                .auto_grow(1, 6)
+        });
         cx.subscribe_in(&password, w, |this, _, e, w, cx| {
             if matches!(e, InputEvent::PressEnter { .. }) {
                 this.login(w, cx)
@@ -137,6 +153,7 @@ impl Desktop {
             local: Default::default(),
             rt: Default::default(),
             screens: Default::default(),
+            files: Default::default(),
             art: Default::default(),
             origin: String::new(),
             snapshot: Default::default(),
@@ -164,8 +181,7 @@ impl Desktop {
             rows: vec![],
             more: false,
             drafts: HashMap::new(),
-            pending: None,
-            sending: false,
+            chat: Default::default(),
             viewport: Default::default(),
             scroll: ScrollHandle::new(),
             loading: false,
@@ -178,7 +194,7 @@ impl Desktop {
                 self.composer.read(cx).value().to_string(),
             );
         }
-        field(
+        compose_text(
             &self.composer,
             self.drafts.remove(&id).unwrap_or_default(),
             w,
@@ -209,35 +225,38 @@ impl Desktop {
         self.loading = !id.is_empty();
         self.scroll = ScrollHandle::new();
         self.restore_rows(&id);
+        self.fetch_thumbs();
         self.save_local(cx);
         let _ = self.tx.send(Command::Open(id));
         cx.notify()
     }
-    fn send(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy
-            || self.pending.is_some()
-            || !self
-                .rooms
-                .iter()
-                .any(|r| r.id == self.current && r.writable)
-        {
-            return;
-        }
-        let text = self.composer.read(cx).value();
-        if text.trim().is_empty() {
-            return;
-        }
-        let Some(me) = &self.me else { return };
-        let item = Pending::new(&me.id, &self.current, &text);
-        self.pending = Some(item.clone());
-        self.sending = true;
-        field(&self.composer, String::new(), w, cx);
-        self.save_local(cx);
-        let _ = self.tx.send(Command::Send(item));
-        cx.notify()
-    }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
         match e {
+            Event::Pasted(user, room, r) if user == self.snapshot.me.id => {
+                self.pasted(&room, r, cx)
+            }
+            Event::Transfer(job) => {
+                self.file_event(job, cx);
+                #[cfg(feature = "loopback-test")]
+                self.fixture_file(w, cx);
+            }
+            Event::Picture(user, id, large, img) if user == self.snapshot.me.id => {
+                if large {
+                    if let Some((wanted, _, showing)) = &mut self.files.viewer
+                        && wanted == &id
+                    {
+                        if img.is_some() {
+                            *showing = img
+                        } else if showing.is_none() {
+                            self.error =
+                                "Image preview unavailable. Save the file to view it.".into();
+                            self.files.viewer = None
+                        }
+                    }
+                } else if let Some(entry) = self.files.images.get_mut(&id) {
+                    *entry = img
+                }
+            }
             Event::Members(id, members) if self.server == id => self.members = members,
             Event::Artwork(origin, path, image) if self.origin == origin => {
                 self.art.accept(&path, image)
@@ -257,7 +276,9 @@ impl Desktop {
             Event::Trying(relay) => {
                 self.access.relay = relay;
                 if !self.access.offline {
-                    self.access.started = Some(std::time::Instant::now())
+                    self.access
+                        .started
+                        .get_or_insert_with(std::time::Instant::now);
                 }
             }
             Event::PasswordRequired => {
@@ -288,6 +309,7 @@ impl Desktop {
             }
             Event::Offline => {
                 self.busy = false;
+                self.chat.synced = false;
                 self.route = "Offline";
                 self.access.started = None;
                 self.access.offline = true;
@@ -301,10 +323,7 @@ impl Desktop {
                     && self.composer.read(cx).value().as_ref() == "saved offline draft"
                 {
                     if let Some(p) = std::env::var_os("DORHAM_FIXTURE_PROFILE") {
-                        let _ = std::fs::write(
-                            std::path::PathBuf::from(p).join("offline-ok"),
-                            b"restored",
-                        );
+                        self.test_restart(p, w, cx);
                     }
                 }
                 self.error = if self.me.is_some() {
@@ -312,6 +331,12 @@ impl Desktop {
                 } else {
                     "Unable to reach Dorham. Retrying automatically…".into()
                 }
+            }
+            Event::ProfileLocked(e) => {
+                self.busy = true;
+                self.local.restoring = true;
+                self.access.started = None;
+                self.error = format!("{e} Retrying access to your saved sign-in…")
             }
             Event::Error(e) => {
                 self.access.started = None;
@@ -325,7 +350,14 @@ impl Desktop {
                     self.rows.clear()
                 }
             }
-            Event::SignedIn(s) => self.accept_snapshot(s, w, cx),
+            Event::SignedIn(s, online) => {
+                self.accept_snapshot(s, w, cx);
+                self.chat.synced = online;
+                if online {
+                    self.drive_outbox(cx);
+                    self.resume_files(cx);
+                }
+            }
             Event::LoggedOut => {
                 self.access.codes.clear();
                 self.access.page = auth::Page::Login;
@@ -337,6 +369,7 @@ impl Desktop {
                 self.screen_sync(w, cx);
                 self.screens = Default::default();
                 self.local.reset();
+                self.files = Default::default();
                 self.server.clear();
                 self.members.clear();
                 self.busy = false;
@@ -347,9 +380,8 @@ impl Desktop {
                 self.error.clear();
                 self.current.clear();
                 self.drafts.clear();
-                self.pending = None;
-                self.sending = false;
-                field(&self.composer, String::new(), w, cx);
+                self.chat = Default::default();
+                compose_text(&self.composer, String::new(), w, cx);
                 field(&self.password, String::new(), w, cx);
                 field(&self.user, String::new(), w, cx);
             }
@@ -365,17 +397,18 @@ impl Desktop {
                 self.loading = false;
                 self.error.clear();
                 merge(&mut self.rows, &id, h.messages);
+                self.fetch_thumbs();
                 #[cfg(feature = "loopback-test")]
                 if replace
                     && !self.exercised
                     && self.rows.is_empty()
-                    && self.pending.is_none()
+                    && self.chat.queue.is_empty()
                     && self.route == "Local test"
                     && self.rooms.len() > 1
                 {
                     self.exercised = true;
                     let other = self.rooms[1].id.clone();
-                    field(&self.composer, "سلام از دورهم".into(), w, cx);
+                    compose_text(&self.composer, "سلام از دورهم".into(), w, cx);
                     self.open(other, w, cx);
                     assert!(self.composer.read(cx).value().is_empty());
                     self.open(id, w, cx);
@@ -386,33 +419,12 @@ impl Desktop {
                     self.scroll.scroll_to_bottom()
                 }
             }
-            Event::Sent(p, response)
-                if self.me.as_ref().is_some_and(|u| u.id == p.sender)
-                    && self.pending.as_ref().is_some_and(|old| old.id == p.id) =>
-            {
-                self.sending = false;
-                match response {
-                    Ok(m) => {
-                        self.pending = None;
-                        #[cfg(feature = "loopback-test")]
-                        if self.exercised && self.current == p.room {
-                            field(&self.composer, "saved offline draft".to_string(), w, cx);
-                        }
-                        if self.current == p.room {
-                            merge(&mut self.rows, &p.room, vec![m]);
-                            self.scroll.scroll_to_bottom();
-                        }
-                    }
-                    Err(e) => {
-                        self.error = e;
-                    }
-                }
-                self.save_local(cx);
-            }
+            Event::Sent(p, response, status) => self.receipt(p, response, status, w, cx),
             Event::Result(tag, r) => self.result(&tag, r, w, cx),
             Event::Live(id, h) => {
                 self.rt.id = id;
                 self.rt.live = Some(h);
+                self.connect_files(cx);
                 self.configure_audio();
             }
             Event::Realtime(id, s) if id == self.rt.id && self.me.is_some() => {
@@ -423,7 +435,7 @@ impl Desktop {
         #[cfg(feature = "loopback-test")]
         if self.exercised
             && self.rt.socket
-            && self.pending.is_none()
+            && self.chat.queue.is_empty()
             && std::env::var_os("DORHAM_FIXTURE_CALL").is_some()
         {
             if self.rt.last_voice.is_none()
@@ -545,10 +557,11 @@ impl Render for Desktop {
                         .child(row.content.clone()),
                 );
                 for file in &row.attachments {
-                    msg = msg.child(muted(format!(
-                        "Attachment  ·  {}",
-                        file["name"].as_str().unwrap_or("File")
-                    )))
+                    msg = msg.child(
+                        div()
+                            .id(format!("attachment-{}", file["id"]))
+                            .child(self.attachment(file, cx)),
+                    );
                 }
                 for reaction in &row.reactions {
                     msg = msg.child(muted(format!(
@@ -582,53 +595,8 @@ impl Render for Desktop {
             .when(!self.error.is_empty(), |d| {
                 d.child(div().px_4().child(error))
             });
-        if let Some(p) = &self.pending {
-            let target = self
-                .rooms
-                .iter()
-                .find(|r| r.id == p.room)
-                .map_or("Conversation", |r| r.title.as_str());
-            main = main.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .p_3()
-                    .child(div().flex_1().min_w_0().truncate().child(muted(format!(
-                        "{}  ·  {target}  ·  {}",
-                        if self.sending {
-                            "Sending"
-                        } else {
-                            "Unconfirmed"
-                        },
-                        p.text
-                    ))))
-                    .when(!self.sending, |d| {
-                        d.child(button("retry", "Retry", true).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if !this.sending
-                                    && !this.busy
-                                    && let Some(p) = &this.pending
-                                {
-                                    this.sending = true;
-                                    let _ = this.tx.send(Command::Send(p.clone()));
-                                    cx.notify()
-                                }
-                            },
-                        )))
-                        .child(
-                            button("discard", "Dismiss", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if !this.sending {
-                                        this.pending = None;
-                                        this.save_local(cx);
-                                        cx.notify()
-                                    }
-                                },
-                            )),
-                        )
-                    }),
-            );
+        if !self.rt.stage || self.rt.chat {
+            main = main.child(self.outbox(cx))
         }
         if self.rt.stage && !self.rt.chat {
         } else if room.is_some_and(|r| r.writable) {
@@ -637,6 +605,20 @@ impl Render for Desktop {
             main = main.child(div().p_4().child(muted("Read only")))
         }
         root.relative()
+            .when(
+                !self.picker_open()
+                    && !self.files.open
+                    && self.rt.prompt.is_none()
+                    && self.files.viewer.is_none(),
+                |d| {
+                    d.drag_over::<ExternalPaths>(|d, _, _, _| {
+                        d.border_2().border_color(rgb(0x929aff)).bg(rgb(0x323751))
+                    })
+                    .on_drop(cx.listener(
+                        |v, paths: &ExternalPaths, _, cx| v.stage_files(paths.paths(), cx),
+                    ))
+                },
+            )
             .child(self.rail(cx))
             .child(side)
             .child(main)
@@ -650,6 +632,10 @@ impl Render for Desktop {
             .child(self.access_overlay(cx))
             .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)))
             .when(self.picker_open(), |d| d.child(self.picker(cx)))
+            .when(self.files.open, |d| d.child(self.transfers_panel(cx)))
+            .when(self.files.viewer.is_some(), |d| {
+                d.child(self.picture_view(cx))
+            })
             .when(!self.access.codes.is_empty(), |d| {
                 d.child(self.codes_view(cx))
             })

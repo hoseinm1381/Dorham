@@ -90,6 +90,7 @@ impl Desktop {
                     .await;
                 if this
                     .update_in(cx, |v, _, cx| {
+                        v.drive_outbox(cx);
                         let typing = v.rt.typing.len();
                         v.rt.typing
                             .retain(|_, t| t.elapsed() < Duration::from_secs(5));

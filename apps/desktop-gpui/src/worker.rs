@@ -24,6 +24,9 @@ pub enum Command {
     Request(String, String, String, Option<Value>),
 }
 pub enum Event {
+    Transfer(crate::transfer::Job),
+    Pasted(String, String, Result<crate::transfer::Job, String>),
+    Picture(String, String, bool, Option<std::sync::Arc<gpui::Image>>),
     Connected(&'static str, String, crate::art::Art, bool),
     Artwork(String, String, Option<std::sync::Arc<gpui::Image>>),
     Trying(bool),
@@ -31,11 +34,12 @@ pub enum Event {
     PasswordRequired,
     Codes(Vec<String>),
     Profile(Vault, String, String, bool),
-    SignedIn(Snapshot),
+    SignedIn(Snapshot, bool),
     LoggedOut,
     Error(String),
+    ProfileLocked(String),
     Rows(String, History, bool, bool),
-    Sent(Pending, Result<Message, String>),
+    Sent(Pending, Result<Message, String>, u16),
     ReadError(String, String, bool),
     Members(String, Vec<Member>),
     Live(u64, voice::Live),
@@ -78,7 +82,7 @@ impl Worker {
             self.active.clear();
             self.history = None
         }
-        self.emit(Event::SignedIn(s));
+        self.emit(Event::SignedIn(s, self.api.is_some() && self.ready));
     }
     fn cached(&mut self) {
         let s = &self.session;
@@ -290,7 +294,11 @@ impl Worker {
                 self.later(if self.live.is_some() { 25 } else { 4 });
             }
             Err(msg) => {
-                let denied = matches!(a.status.get(), 403 | 404);
+                let denied = matches!(a.status.get(), 403 | 404)
+                    && matches!(
+                        a.last_code.borrow().as_str(),
+                        "FORBIDDEN" | "NOT_FOUND" | "CONVERSATION_NOT_FOUND" | "NOT_MEMBER"
+                    );
                 if denied {
                     self.history = None;
                     let _ = self.vault.save_history(
@@ -398,7 +406,7 @@ impl Worker {
         let Some(a) = self.api.as_mut() else {
             let msg = "Offline. Reconnecting automatically…".to_string();
             match c {
-                Command::Send(p) => self.emit(Event::Sent(p, Err(msg))),
+                Command::Send(p) => self.emit(Event::Sent(p, Err(msg), 0)),
                 Command::Request(tag, ..) => self.emit(Event::Result(tag, Err(msg))),
                 Command::Reload | Command::Authenticate(..) => self.establish(),
                 _ => {}
@@ -485,6 +493,14 @@ impl Worker {
                 return;
             }
             Command::Send(p) => {
+                if !self.ready || !self.allowed.contains(&p.room) {
+                    self.emit(Event::Sent(
+                        p,
+                        Err("Waiting for a fresh conversation list.".into()),
+                        0,
+                    ));
+                    return;
+                }
                 let response = a.send(&p);
                 if let Ok(message) = &response
                     && p.room == self.active
@@ -493,7 +509,8 @@ impl Worker {
                     merge(&mut h.messages, &p.room, vec![message.clone()]);
                     let _ = self.vault.save_history(&a.session, &p.room, h);
                 }
-                self.emit(Event::Sent(p, response));
+                let status = a.status.get();
+                self.emit(Event::Sent(p, response, status));
             }
             Command::Renew => {
                 if !a.session.refresh.is_empty()
@@ -540,15 +557,20 @@ pub fn start() -> (
     let (pipe, events) = async_channel::unbounded();
     let sender = pipe.clone();
     std::thread::spawn(move || {
+        if rx.recv().is_err() {
+            return;
+        }
         loop {
-            if rx.recv().is_err() {
-                return;
-            }
             let result = Vault::open().and_then(|v| v.read().map(|s| (v, s)));
             let (vault, session) = match result {
                 Ok(v) => v,
                 Err(e) => {
-                    let _ = pipe.send_blocking(Event::Error(e));
+                    let _ = pipe.send_blocking(Event::ProfileLocked(e));
+                    if let Err(RecvTimeoutError::Disconnected) =
+                        rx.recv_timeout(Duration::from_secs(3))
+                    {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -568,6 +590,8 @@ pub fn start() -> (
                 refresh_after: Instant::now(),
                 allowed: Default::default(),
             };
+            let cleanup = worker.vault.clone();
+            std::thread::spawn(move || cleanup.prune_images());
             worker.cached();
             worker.establish();
             loop {

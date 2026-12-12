@@ -253,10 +253,18 @@ impl Api {
         if self.session.account.is_empty() || p.sender != self.session.account {
             return Err("Account changed".into());
         }
-        let v = self.request(
-            &format!("/messages?sender={}", self.session.account),
-            Some(&p.body()),
-        )?;
+        let v = if let Some(id) = &p.edit {
+            self.request_method(
+                "PATCH",
+                &format!("/messages/{id}"),
+                Some(&serde_json::json!({"requestId":p.id,"content":p.text})),
+            )?
+        } else {
+            self.request(
+                &format!("/messages?sender={}", self.session.account),
+                Some(&p.body()),
+            )?
+        };
         p.confirm(v)
     }
     pub fn logout(&mut self) {

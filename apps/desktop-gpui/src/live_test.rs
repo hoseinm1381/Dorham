@@ -429,3 +429,113 @@ fn loopback_native_screen() {
     a.logout();
     b.logout()
 }
+
+#[test]
+#[ignore = "uses the isolated Go upload service"]
+fn loopback_attachment_pause_cancel_and_verify() {
+    use crate::transfer::{Endpoint, Intent, Job, Stage};
+    use std::{fs, io::Write};
+    use tokio::sync::watch;
+    let mut a = new_account();
+    a.request(
+        "/servers",
+        Some(&post(json!({"name":"Private transfer QA"}))),
+    )
+    .unwrap();
+    let snap = a.snapshot().unwrap();
+    let room = &snap.rooms()[0].id;
+    let (auth, token) = watch::channel(a.session.access.clone());
+    let (renew, _) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let net = Endpoint::new(ORIGIN, token, false, renew).unwrap();
+    let root = std::env::current_dir()
+        .unwrap()
+        .join(format!("upload-test-{}", Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let source = root.join("26MB.txt");
+    {
+        let mut f = fs::File::create(&source).unwrap();
+        for i in 0..26 {
+            f.write_all(&vec![b'a' + i; 1024 * 1024]).unwrap()
+        }
+    }
+    let work = |job: Job, at: u64, mode: Intent| {
+        let (stop, rx) = watch::channel(Intent::Run);
+        runtime.block_on(job.execute(&net, rx, false, |j| {
+            if j.done >= at {
+                stop.send_replace(mode);
+            }
+        }))
+    };
+    let cancel = |job: Job| {
+        let (_hold, rx) = watch::channel(Intent::Cancel);
+        runtime.block_on(job.execute(&net, rx, false, |_| {}))
+    };
+    let mut unknown = Job::attach(room, source.clone()).unwrap();
+    unknown.started = true;
+    let bytes = a.request("/uploads/usage", None).unwrap()["usedBytes"].clone();
+    assert_eq!(cancel(unknown).state, Stage::Cancelled);
+    assert_eq!(
+        a.request("/uploads/usage", None).unwrap()["usedBytes"],
+        bytes,
+        "Cancel must never create a new reservation"
+    );
+    let mut unknown = Job::attach(room, source.clone()).unwrap();
+    unknown.started = true;
+    let v=a.request("/attachments",Some(&json!({"requestId":unknown.key,"conversationId":room,"name":unknown.name,"size":unknown.size,"resumable":true}))).unwrap();
+    let mut other = new_account();
+    assert_eq!(
+        other
+            .request(&format!("/uploads/reservation/{}", unknown.key), None)
+            .unwrap()["id"],
+        ""
+    );
+    other.logout();
+    let unknown = cancel(unknown);
+    assert_eq!(v["id"], unknown.remote);
+    assert_eq!(unknown.state, Stage::Cancelled);
+    let discarded = work(
+        Job::attach(room, source.clone()).unwrap(),
+        128 * 1024,
+        Intent::Cancel,
+    );
+    assert_eq!(discarded.state, Stage::Cancelled, "{}", discarded.error);
+    assert!(
+        a.request(&format!("/attachments/{}/transfer", discarded.remote), None)
+            .is_err()
+    );
+    let partial = work(
+        Job::attach(room, source.clone()).unwrap(),
+        512 * 1024,
+        Intent::Pause,
+    );
+    assert_eq!(partial.state, Stage::Paused, "{}", partial.error);
+    assert!(partial.done > 0 && partial.done < partial.size);
+    let id = partial.remote.clone();
+    let restored = serde_json::from_slice::<Job>(&serde_json::to_vec(&partial).unwrap()).unwrap();
+    let ready = work(restored, u64::MAX, Intent::Run);
+    assert_eq!(ready.state, Stage::Ready, "{}", ready.error);
+    assert_eq!(id, ready.remote);
+    let mut p = Pending::new(&snap.me.id, room, "");
+    p.files.push(ready.remote.clone());
+    let msg = a.send(&p).unwrap();
+    assert_eq!(msg.attachments.len(), 1);
+    let dest = root.join("received.txt");
+    let down = Job::download(room, dest.clone(), &ready.name, &id, ready.size).unwrap();
+    let partial = work(down, 128 * 1024, Intent::Pause);
+    assert_eq!(partial.state, Stage::Paused, "{}", partial.error);
+    assert!(!dest.exists());
+    let saved = work(partial, u64::MAX, Intent::Run);
+    assert_eq!(saved.state, Stage::Saved, "{}", saved.error);
+    assert_eq!(ready.hash, saved.hash);
+    assert_eq!(fs::metadata(&dest).unwrap().len(), 26 * 1024 * 1024);
+    assert!(Job::download(room, dest.clone(), &ready.name, &id, ready.size).is_err());
+    fs::remove_file(dest).unwrap();
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(root).unwrap();
+    drop(auth);
+    a.logout();
+}

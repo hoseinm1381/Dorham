@@ -60,7 +60,7 @@ try{
  $dc=$g.GetHdc()
  $printed=[PreviewCheck]::PrintWindow($h,$dc,2)
  $g.ReleaseHdc($dc)
- $scenario=if($env:DORHAM_FIXTURE_OFFLINE){"offline-"}elseif($env:DORHAM_CAPTURE_PID){"capture-"}elseif($env:DORHAM_FIXTURE_CALL){"call-"}else{""}
+ $scenario=if($env:DORHAM_FIXTURE_OFFLINE){"offline-"}elseif($env:DORHAM_FIXTURE_REPLAY){"replay-"}elseif($env:DORHAM_CAPTURE_PID){"capture-"}elseif($env:DORHAM_FIXTURE_CALL){"call-"}else{""}
  $bmp.Save("$pwd/artifacts/gpui-$scenario$width.png",[System.Drawing.Imaging.ImageFormat]::Png)
  $bmp.Save("$pwd/artifacts/gpui-smoke.png",[System.Drawing.Imaging.ImageFormat]::Png)
  $g.Dispose();$bmp.Dispose()

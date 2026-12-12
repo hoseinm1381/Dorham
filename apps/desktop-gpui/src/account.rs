@@ -11,9 +11,14 @@ use voice::{Action, Signal};
 struct Saved {
     drafts: HashMap<String, String>,
     pending: Option<Pending>,
+    queue: Vec<Pending>,
+    replies: HashMap<String, String>,
+    edits: HashMap<String, chat::Edit>,
     room: String,
     audio: sound::Settings,
     hidden_members: bool,
+    transfers: Vec<transfer::Job>,
+    folder: Option<std::path::PathBuf>,
     hide_still: bool,
     quality: Option<(u32, u32)>,
 }
@@ -62,8 +67,11 @@ pub struct Realtime {
 }
 impl Desktop {
     pub fn save_local(&mut self, cx: &App) {
+        self.persist_local(cx);
+    }
+    pub fn persist_local(&mut self, cx: &App) -> bool {
         let (Some(me), Some(v)) = (&self.me, &self.local.vault) else {
-            return;
+            return false;
         };
         let mut drafts = self.drafts.clone();
         let text = self.composer.read(cx).value().to_string();
@@ -76,15 +84,23 @@ impl Desktop {
         }
         let saved = Saved {
             drafts,
-            pending: self.pending.clone(),
+            pending: None,
+            queue: self.chat.queue.clone(),
+            replies: self.chat.replies.clone(),
+            edits: self.chat.edits.clone(),
             room: self.current.clone(),
             audio: self.rt.settings.clone(),
             hidden_members: !self.show_members,
+            transfers: self.files.queue.clone(),
+            folder: self.files.folder.clone(),
             hide_still: self.screens.hide_still,
             quality: self.screens.quality.map(|q| (q.height, q.fps)),
         };
         if let Err(e) = v.save_scoped(&self.origin, &me.id, "account", &saved) {
-            self.error = e
+            self.error = e;
+            false
+        } else {
+            true
         }
     }
     pub fn restore_rows(&mut self, id: &str) {
@@ -152,17 +168,23 @@ impl Desktop {
             self.current.clear();
             self.rows.clear();
             self.drafts.clear();
-            self.pending = None;
-            self.sending = false;
+            self.chat = Default::default();
             if let Some(v) = &self.local.vault
                 && let Ok(Some(state)) = v.load_scoped::<Saved>(&self.origin, &s.me.id, "account")
             {
                 self.drafts = state.drafts;
                 self.show_members = !state.hidden_members;
-                self.pending = state.pending.filter(|p| {
-                    p.sender == s.me.id && self.rooms.iter().any(|r| r.id == p.room && r.writable)
-                });
+                self.chat.queue = state
+                    .pending
+                    .into_iter()
+                    .chain(state.queue)
+                    .filter(|p| p.sender == s.me.id)
+                    .collect();
+                self.chat.replies = state.replies;
+                self.chat.edits = state.edits;
                 self.rt.settings = state.audio;
+                self.files.folder = state.folder;
+                self.files.restore(state.transfers);
                 self.screens.hide_still = state.hide_still;
                 self.screens.quality = state.quality.map(|(h, f)| capture::Settings::quality(h, f));
                 if self.rooms.iter().any(|r| r.id == state.room) {
@@ -245,6 +267,7 @@ impl Desktop {
             }
         };
         match tag {
+            "allowance" => self.files.usage = v,
             "presence" => {
                 self.rt.online = v["online"]
                     .as_array()
@@ -276,6 +299,8 @@ impl Desktop {
                 self.rt.socket = online;
                 if reconnect {
                     self.request("presence", "GET", "/presence", None);
+                    self.drive_files(cx);
+                    self.fetch_thumbs();
                     let _ = self.tx.send(Command::Poll);
                 }
             }
@@ -349,6 +374,7 @@ impl Desktop {
                                 self.scroll.max_offset().y + self.scroll.offset().y < px(32.);
                             self.rt.typing.remove(&m.author.id);
                             merge(&mut self.rows, &self.current, vec![m]);
+                            self.fetch_thumbs();
                             if tail {
                                 self.scroll.scroll_to_bottom()
                             }

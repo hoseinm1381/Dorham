@@ -1511,9 +1511,12 @@ mod tests {
             Some((5000, 5000))
         );
         // The mathematical result is 2187.5. Either nearest integer is valid after f32 layout rounding.
-        let left=normalized(fill, point(px(10.), px(210.))).unwrap().0;
+        let left = normalized(fill, point(px(10.), px(210.))).unwrap().0;
         assert!((2187..=2188).contains(&left));
-        assert_eq!(left+normalized(fill, point(px(410.), px(210.))).unwrap().0,10000);
+        assert_eq!(
+            left + normalized(fill, point(px(410.), px(210.))).unwrap().0,
+            10000
+        );
     }
 }
 

@@ -196,22 +196,51 @@ impl Delta {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Pending {
+    #[serde(default)]
+    pub created: i64,
+    #[serde(default)]
+    pub failure: String,
+    #[serde(default)]
+    pub edit: Option<String>,
     pub id: String,
     pub room: String,
     pub text: String,
     pub sender: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub reply: Option<String>,
+    #[serde(default)]
+    pub speech: Option<Value>,
 }
 impl Pending {
     pub fn new(sender: &str, room: &str, text: &str) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
+            created: crate::vault::now(),
+            failure: String::new(),
+            edit: None,
             room: room.into(),
             text: text.trim().into(),
             sender: sender.into(),
+            files: vec![],
+            reply: None,
+            speech: None,
         }
     }
     pub fn body(&self) -> Value {
-        json!({"requestId":self.id,"conversationId":self.room,"content":self.text})
+        let mut v = json!({"requestId":self.id,"conversationId":self.room,"content":self.text});
+        if !self.files.is_empty() {
+            v["attachmentIds"] = json!(self.files)
+        }
+        if let Some(id) = &self.reply {
+            v["replyTo"] = json!(id)
+        }
+        if let Some(t) = &self.speech {
+            v["tts"] = json!(true);
+            v["speech"] = t.clone()
+        }
+        v
     }
     pub fn confirm(&self, event: Value) -> Result<Message, String> {
         let invalid = || "Delivery unconfirmed. Retry safely.".to_string();
@@ -219,7 +248,14 @@ impl Pending {
         if event["kind"] != "message"
             || event["conversationId"] != self.room
             || event.get("requestId").is_some_and(|id| id != &self.id)
-            || event["sequence"] != m.sequence
+            || self.edit.as_ref().map_or_else(
+                || event["sequence"] != m.sequence,
+                |id| {
+                    id != &m.id
+                        || m.edited_at.is_none()
+                        || event["sequence"].as_u64().unwrap_or_default() < m.sequence
+                },
+            )
             || m.sequence == 0
             || m.conversation_id != self.room
             || m.author.id != self.sender

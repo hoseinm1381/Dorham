@@ -665,35 +665,44 @@ impl Desktop {
     pub(super) fn compose(&self, cx: &Context<Self>) -> Div {
         let input = div()
             .flex()
-            .p_3()
+            .px_3()
+            .py_2()
             .gap_2()
             .items_center()
             .rounded_lg()
             .border_1()
             .border_color(rgb(0x393a45))
             .bg(rgb(if self.legacy { 0x161924 } else { 0x25262e }))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(Input::new(&self.composer).appearance(false)),
-            )
+            .when(!self.snapshot.me.guest, |d| {
+                d.child(
+                    tool("attach", "plus")
+                        .rounded_full()
+                        .bg(rgb(0x434658))
+                        .on_click(cx.listener(|v, _, _, cx| v.choose_files(cx))),
+                )
+            })
+            .child(div().min_w_0().flex_1().child(self.chat_input(cx)))
             .child(
                 tool("send", "send")
-                    .bg(rgb(if self.pending.is_some() {
+                    .bg(rgb(if self.files.pending(&self.current) {
                         0x454451
                     } else {
                         0x57579d
                     }))
                     .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
             );
-        div().p_4().child(input).child(
-            div()
-                .mt_1()
-                .flex()
-                .justify_between()
-                .child(label("Enter to send · Shift + Enter for a new line"))
-                .child(label("Your conversation, your space")),
-        )
+        div()
+            .px_4()
+            .pb_3()
+            .when(!self.snapshot.me.guest, |d| d.child(self.transfers_bar(cx)))
+            .child(input)
+            .child(
+                div()
+                    .mt_1()
+                    .flex()
+                    .justify_between()
+                    .child(label("Enter to send · Shift + Enter for a new line"))
+                    .child(label("Your conversation, your space")),
+            )
     }
 }

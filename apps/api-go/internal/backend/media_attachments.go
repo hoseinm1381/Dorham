@@ -198,6 +198,12 @@ func (m *Media) registerAttachments() {
 		a.Service.Conversation(a.DB, r.UID(), Str(row, "conversation_id"), true)
 		return M{"id": row["id"], "name": row["name"], "size": Num(row, "size"), "expiresAt": Num(row, "expires_at"), "available": true}
 	})
+	// Looking up a lost reservation must not reserve another slot or charge the daily limit.
+	a.Route("GET", "/api/v1/uploads/reservation/{requestId}", true, func(r *Request) any {
+		request := mediaRequest(r.Param("requestId"))
+		row := a.DB.One("SELECT id FROM attachments WHERE user_id=? AND request_id=? AND message_id IS NULL AND state IN ('reserved','ready')", r.UID(), request)
+		return M{"id": Str(row, "id")}
+	})
 	a.Route("GET", "/api/v1/uploads/usage", true, func(r *Request) any {
 		limit := uploadAllowance(a.DB, r.UID())
 		if Bool(r.User, "guest") {

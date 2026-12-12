@@ -450,3 +450,149 @@ mod installed {
         let _ = fs::remove_dir_all(folder);
     }
 }
+
+// Disposable artwork and file thumbnails live outside the credential, outbox
+// and message namespace. The budget can only evict a recognized cache file.
+impl Vault {
+    pub fn prune_images(&self) {
+        let Ok(items) = fs::read_dir(&self.root) else {
+            return;
+        };
+        let mut files = vec![];
+        for item in items.flatten() {
+            let p = item.path();
+            let kind = p.extension().and_then(|s| s.to_str()).unwrap_or_default();
+            if !matches!(kind, "image" | "clip")
+                || !p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            {
+                continue;
+            }
+            let Ok(m) = item.metadata() else { continue };
+            if !m.file_type().is_file() {
+                continue;
+            }
+            let Ok(date) = m.modified() else { continue };
+            let age = date.elapsed().unwrap_or_default().as_secs();
+            if kind == "clip" {
+                if age > 8 * 86400 {
+                    let _ = fs::remove_file(p);
+                }
+            } else {
+                files.push((date, m.len(), p))
+            }
+        }
+        files.sort_unstable_by_key(|(stamp, _, _)| std::cmp::Reverse(*stamp));
+        let mut used = 0;
+        for (stamp, size, p) in files {
+            used += size;
+            if used > 96 * 1024 * 1024 || stamp.elapsed().unwrap_or_default().as_secs() > 30 * 86400
+            {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    pub fn thumbnail(&self, origin: &str, account: &str, source: &str) -> Option<Vec<u8>> {
+        let p = self
+            .key(&["picture", origin, account, source])
+            .with_extension("image");
+        if fs::metadata(&p).ok()?.len() > 2_100_000 {
+            return None;
+        }
+        dpapi(&fs::read(p).ok()?, false).ok()
+    }
+    pub fn store_thumbnail(&self, origin: &str, account: &str, source: &str, bytes: &[u8]) {
+        if bytes.len() <= 2_097_152
+            && let Ok(cipher) = dpapi(bytes, true)
+        {
+            let path = self
+                .key(&["picture", origin, account, source])
+                .with_extension("image");
+            let _ = Self::atomic(&path, &cipher);
+        }
+    }
+    pub fn paste(&self, key: &str, bytes: &[u8]) -> Result<PathBuf> {
+        let p = self.key(&["paste", key]).with_extension("clip");
+        if bytes.len() > MAX {
+            return Err("This clipboard image is large. Attach the original file instead.".into());
+        }
+        Self::atomic(&p, &dpapi(bytes, true)?)?;
+        Ok(p)
+    }
+    pub fn clear_paste(&self, key: &str) {
+        let p = self.key(&["paste", key]).with_extension("clip");
+        let _ = fs::remove_file(p);
+    }
+    pub fn read_paste(p: &Path) -> Result<Zeroizing<Vec<u8>>> {
+        if p.extension().and_then(|n| n.to_str()) != Some("clip")
+            || !fs::metadata(p).is_ok_and(|m| m.len() <= (MAX + 4096) as u64)
+        {
+            return Err("The clipboard attachment expired. Paste it again.".into());
+        }
+        Ok(Zeroizing::new(dpapi(
+            &fs::read(p).map_err(|_| "Cannot read the pasted image.")?,
+            false,
+        )?))
+    }
+}
+#[test]
+fn profile_cache_budget_cannot_remove_session_or_offline_queue() {
+    let root = std::env::temp_dir().join(format!("DorhamTest-{}", Uuid::new_v4()));
+    let v = Vault::at(root.clone()).unwrap();
+    let s = Session {
+        access: "test".into(),
+        account: "one".into(),
+        ..Default::default()
+    };
+    v.commit(&s).unwrap();
+    v.save_scoped("https://example.test", "one", "account", &"retained")
+        .unwrap();
+    v.store_thumbnail(
+        "https://example.test",
+        "one",
+        "picture",
+        b"offline thumbnail",
+    );
+    assert_eq!(
+        v.thumbnail("https://example.test", "one", "picture")
+            .unwrap(),
+        b"offline thumbnail"
+    );
+    assert!(
+        v.thumbnail("https://example.test", "two", "picture")
+            .is_none()
+    );
+    let p = v.paste("item", b"a private image").unwrap();
+    assert!(
+        !fs::read(&p)
+            .unwrap()
+            .windows(15)
+            .any(|s| s == b"a private image")
+    );
+    assert_eq!(&**Vault::read_paste(&p).unwrap(), b"a private image");
+    assert!(Vault::read_paste(&root.join("session.dpapi")).is_err());
+    let thumb = v
+        .key(&["picture", "https://example.test", "one", "picture"])
+        .with_extension("image");
+    fs::File::options()
+        .write(true)
+        .open(&thumb)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    v.prune_images();
+    assert!(!thumb.exists());
+    assert!(p.exists());
+    v.clear_paste("item");
+    assert!(!p.exists());
+    assert_eq!(v.read().unwrap().account, "one");
+    assert_eq!(
+        v.load_scoped::<String>("https://example.test", "one", "account")
+            .unwrap()
+            .unwrap(),
+        "retained"
+    );
+    fs::remove_dir_all(root).unwrap()
+}
