@@ -28,7 +28,7 @@ The static tests use synthetic PE fixtures and ephemeral P-256 keys. The Rust up
 
 ## Stage a candidate
 
-For this step only, set `DORHAM_WINDOWS_MANIFEST_KEY` to the path of the matching private signing key in PEM format. Keep the key and its path out of shell history and build logs. For Authenticode signing also set `DORHAM_WINDOWS_SIGNER_THUMBPRINT`, `DORHAM_WINDOWS_SIGNTOOL` and `DORHAM_WINDOWS_TIMESTAMP_URL`. Authenticode is separate from the mandatory feed signature. SignTool operates on staged copies.
+For this step only, set `DORHAM_WINDOWS_MANIFEST_KEY` to the path of the matching private signing key in PEM format. Alternatively, set the value to `-` and pass PKCS#8 DER bytes on standard input from a protected signing process. Avoid printing the key or putting its contents in a command line. Keep the key and its path out of shell history and build logs. For Authenticode signing also set `DORHAM_WINDOWS_SIGNER_THUMBPRINT`, `DORHAM_WINDOWS_SIGNTOOL` and `DORHAM_WINDOWS_TIMESTAMP_URL`. Authenticode is separate from the mandatory feed signature. SignTool operates on staged copies.
 
 ```powershell
 node apps/desktop-gpui/installer/package.mjs @inputs --build-candidate

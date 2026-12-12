@@ -1,12 +1,13 @@
 # Dorham for Windows 2.5
 
-The Windows port uses Rust, GPUI and Win32 with LiveKit for calls. It is an **alpha**. The Windows update channel continues to use the Tauri client. [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the previous source. For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
+The Windows port uses Rust, GPUI and Win32 with LiveKit for calls. The [2.5.0 Windows installer](https://dorhamapp.ir/downloads/2.5.0/Dorham-2.5.0-Windows-x64.exe) replaces the Tauri client. Exit Dorham from the system tray before manually installing. The installer stores the previous 2.3.1 installer in `%LOCALAPPDATA%\com.dorham.chat\recovery`. [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the previous source. For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
 
-## Try the portable build
+## Using the installed app and portable previews
 
 Keep the extracted folder together and run `Dorham-2.5-Preview.exe`. Read [START-HERE](PREVIEW.md) before signing in. The portable client reaches the real Dorham server by default and has a separate profile under `%LOCALAPPDATA%\DorhamGPUI-Preview`. To use another deployment, select **Change server** on the sign-in screen and enter its HTTPS origin.
 
 - Choose a voice channel to join. Its chat bubble opens the conversation without joining. Use the microphone and headphones in the lower left. The connection indicator opens route, latency and audio diagnostics.
+- The right member list shows each online user's round trip to the chat server. Green is under 150 ms, amber is 150 through 299 ms and red starts at 300 ms. A dash means no sample is available. Offline users have no ping. The **Direct** and **Backup** labels describe the current connection. Open connection details for voice packet loss.
 - The gear opens account, appearance, voice, privacy, notifications, storage and Windows controls. Choose between the modern and legacy layouts.
 - Press Ctrl+K to find a conversation, Ctrl+I for unread messages, Ctrl+F to search and Ctrl+U to attach files. Drop files onto chat or paste a screenshot. In a call, choose **Share screen** to select a source and quality.
 - The preview leaves the existing installer and update channel alone. Account actions, messages and permission changes still go to the server you selected.
@@ -24,11 +25,13 @@ The official server gets up to 11 seconds per route. A slow start shows a collap
 Use Windows x64, PowerShell 7, Rust with the x64 MSVC target (tested with 1.100.0), Visual Studio C++ Build Tools, Windows SDK with C++/WinRT and the resource compiler, Node 24, and Go matching [go.mod](../api-go/go.mod) for local tests. Install the repository's Node dependencies as described in the hosting guide. Keep Cargo, Go, Node, tar and the SDK tools available to the build shell. Allow space for both Cargo dependencies and the native media archive.
 
 ```powershell
-# Native portable preview. The destination must be a new folder.
-./apps/desktop-gpui/windows-build.ps1 -Mode Preview -Optimized -Folder v2.5-preview-3
+# Only on a prerelease Cargo version. The destination must be a new folder.
+./apps/desktop-gpui/windows-build.ps1 -Mode Preview -Optimized -Folder v2.5-preview-4
 # Check the hashes and launch a fresh blank profile at several sizes.
-./apps/desktop-gpui/window-test.ps1 -PreviewFolder v2.5-preview-3
+./apps/desktop-gpui/window-test.ps1 -PreviewFolder v2.5-preview-4
 ```
+
+For a stable release, prepare the dependencies and native helpers using `./apps/desktop-gpui/windows-build.ps1 -Mode Fixture`. Follow the [packaging guide](installer/README.md) with the installed Cargo feature and the release public key. Portable builds require a prerelease version.
 
 The build script checks the WebRTC archive digest and prepares a local copy of the exact webrtc-sys crate. The C++ adapter change permits loopback for the approved backup route or a local test. Normal direct connections keep the upstream network selection. Native helpers are compiled through the helpers-only mode of the Windows build script. Reuse helpers only when they were built from the same source. `-Offline` needs the archives in `artifacts/v250` and cached Rust dependencies. Prepare the native crate before invoking Cargo directly.
 
@@ -43,6 +46,9 @@ node --test apps/desktop-gpui/installer/contract.test.mjs
 $verify = 'apps/desktop-gpui/verify.mjs'
 $window = 'apps/desktop-gpui/window-test.ps1'
 node $verify $window --window --chat
+node $verify $window --window --roster
+node $verify $window --window --roster --legacy
+node $verify $window --window --roster --light --persian
 node $verify $window --window --offline --files --legacy
 node $verify $window --window --settings-test
 node $verify $window --window --media --voice --capture
@@ -50,6 +56,22 @@ node $verify $window --window --inbox --persian --light --panels=inbox,switch,se
 ```
 
 The fixture executable uses only the loopback account. It sends a synthetic Persian message and uses generated audio. The capture test owns its two source windows. The offline test stops only its temporary server, relaunches without a password, restores the server and checks ordered, duplicate-free delivery. The optional music test uses a local FFmpeg build with libopus and the repository's offline Go worker cache. Set `DORHAM_FIXTURE_FFMPEG` to that executable, run `node apps/desktop-gpui/music-fixture.mjs --prepare`, then pass the Rust test executable to `verify.mjs` with `--media --music --updater-fixture --overlay-fixture`.
+
+The roster test creates five peers on the local server. Three report different timed responses to the real server probes. One connects without replying and one stays offline. The test validates the presence data and saves the Windows views under `artifacts/gpui-roster*.png`.
+
+To compare with the previous server, first prepare a fresh local copy of its Go source and binary. The following commands need a checkout with the v2.3.1 tag and an empty destination. All accounts and messages in this exercise stay on loopback.
+
+```powershell
+$old = Join-Path $PWD 'artifacts/v250/baseline-231'
+New-Item -ItemType Directory -Path $old -ErrorAction Stop
+git archive --format=zip --output="$old/archived-backend.zip" v2.3.1 -- apps/api-go
+Expand-Archive -LiteralPath "$old/archived-backend.zip" -DestinationPath $old
+go -C "$old/apps/api-go" build -buildvcs=false -o "$old/dorham-231.exe" ./cmd/dorham
+node $verify $window --window --baseline --roster
+node $verify $window --window --baseline --chat
+node $verify $window --window --baseline --offline --files --legacy
+node $verify $window --window --baseline --media --voice --capture
+```
 
 For the profile migration test build a separate debug executable with the `installed` feature and the same x64 target, static CRT and local WebRTC path set by the build script. Copy only that executable to `artifacts/v250/migration-candidate/Dorham-Upgrade-Check.exe`. Do not launch it against a real profile. Run `node apps/desktop-gpui/verify.mjs apps/desktop-gpui/upgrade-test.ps1 --window --upgrade`. It creates a synthetic Tauri-format session, isolates every launch and checks compatibility after a simulated rollback and interrupted renewal. Rebuild the fixture after changing Cargo features.
 

@@ -66,10 +66,23 @@ if (!values['build-candidate']) {
 }
 
 if (!process.env.DORHAM_WINDOWS_MANIFEST_KEY) throw Error('Candidate signing requires the Windows feed signing key.');
-const signingKeyBytes = await regular(process.env.DORHAM_WINDOWS_MANIFEST_KEY, 64 * 1024);
+async function protectedKeyInput() {
+  const parts = [];
+  let size = 0;
+  try {
+    for await (const part of process.stdin) {
+      parts.push(part);
+      size += part.length;
+      if (size > 65536) throw Error('Invalid signing key length.');
+    }
+    return Buffer.concat(parts);
+  } finally { for (const part of parts) part.fill(0); }
+}
+const fromPipe = process.env.DORHAM_WINDOWS_MANIFEST_KEY === '-';
+const signingKeyBytes = fromPipe ? await protectedKeyInput() : await regular(process.env.DORHAM_WINDOWS_MANIFEST_KEY, 64 * 1024);
 let privateKey;
 try {
-  privateKey = createPrivateKey(signingKeyBytes);
+  privateKey = createPrivateKey(fromPipe ? {key: signingKeyBytes, format:'der', type:'pkcs8'} : signingKeyBytes);
 } finally {
   signingKeyBytes.fill(0);
 }

@@ -144,6 +144,7 @@ pub(super) fn persian(key: &str) -> &str {
         "The direct connection failed. Dorham switched to the backup route." => {
             "اتصال مستقیم برقرار نشد. دورهم از مسیر پشتیبان متصل شد."
         }
+        "Chat server round trip on the fastest recent connection. Voice latency can differ." => "زمان رفت‌وبرگشت تا سرور گفت‌وگو در سریع‌ترین اتصال اخیر است. تأخیر صدا ممکن است متفاوت باشد.",
         "Backup" => "پشتیبان",
         "Switch to backup" => "اتصال از مسیر پشتیبان",
         "Custom server" => "سرور سفارشی",

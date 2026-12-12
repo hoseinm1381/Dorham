@@ -389,19 +389,32 @@ impl Desktop {
                                 .min_w_0()
                                 .child(div().truncate().child(m.user.display_name.clone()))
                                 .child(
-                                    label(
-                                        match m.role.as_str() {
-                                            "owner" => self.tr("owner"),
-                                            "administrator" => self.tr("administrator"),
-                                            "moderator" => self.tr("moderator"),
-                                            "member" => self.tr("member"),
-                                            "guest" => self.tr("guest"),
-                                            custom => custom,
-                                        }
-                                        .to_owned(),
-                                    )
-                                    .text_color(rgb(secondary))
-                                    .truncate(),
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .min_w_0()
+                                        .child(
+                                            label(
+                                                match m.role.as_str() {
+                                                    "owner" => self.tr("owner"),
+                                                    "administrator" => self.tr("administrator"),
+                                                    "moderator" => self.tr("moderator"),
+                                                    "member" => self.tr("member"),
+                                                    "guest" => self.tr("guest"),
+                                                    custom => custom,
+                                                }
+                                                .to_owned(),
+                                            )
+                                            .text_color(rgb(secondary))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate(),
+                                        )
+                                        .when(
+                                            online && self.rt.socket && self.route != "Offline",
+                                            |row| row.child(self.member_latency(&m.user.id)),
+                                        ),
                                 ),
                         ),
                 );

@@ -9,6 +9,11 @@ import assert from "node:assert/strict";
 const exe=resolve(process.argv[2]||"");
 for(const [flag,key] of Object.entries({"--chat":"DORHAM_FIXTURE_CHAT","--offline":"DORHAM_TEST_RESTART","--legacy":"DORHAM_TEST_LEGACY","--voice":"DORHAM_FIXTURE_CALL","--media":"DORHAM_MEDIA_TEST"}))if(process.argv.includes(flag))process.env[key]="1";
 assert.ok(process.argv[2] && existsSync(exe),"Supply the compiled Rust test binary");
+const backend=process.argv.includes("--baseline")
+  ?"artifacts/v250/baseline-231/dorham-231.exe"
+  :existsSync("artifacts/v250/dorham.exe")?"artifacts/v250/dorham.exe":"apps/api-go/dist/dorham.exe";
+assert.ok(existsSync(backend),"Build the selected Dorham test backend before verifying");
+console.log("Testing local server", backend);
 const dir=mkdtempSync(join(tmpdir(),"dorham-gpui-"));
 const host="http://127.0.0.1:38473";
 const ram=()=>(totalmem()-freemem())/2**30;
@@ -34,9 +39,10 @@ const turn=useMedia ? spawn(resolve("artifacts/v250/fixture-turn.exe"),[],{cwd:d
 const media=useMedia ? spawn(resolve("artifacts/v250/livekit/livekit-server.exe"),[],{cwd:dir,windowsHide:true,stdio:["ignore","ignore","inherit"],env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,LIVEKIT_CONFIG:[
 "port: 38474","bind_addresses: [127.0.0.1]","rtc:","  node_ip: 127.0.0.1","  use_external_ip: false","  enable_loopback_candidate: true",...(process.argv.includes("--music")?["  stun_servers: [127.0.0.1:38476]", "  turn_servers:", "    - host: 127.0.0.1", "      port: 38477", "      protocol: tcp", "      username: dorham-fixture", "      credential: " + turnSecret]:[]),"  tcp_port: 38475","  udp_port: 38476","  ips:","    includes: [127.0.0.1/32]","keys:","  dorhamlocal: "+secret,"logging:",process.env.DORHAM_RTC_LOG==="1"?"  level: info":"  level: error"
 ].join("\n")}}):undefined;
-const startServer=()=>spawn(resolve(existsSync("artifacts/v250/dorham.exe")?"artifacts/v250/dorham.exe":"apps/api-go/dist/dorham.exe"),[],{cwd:dir,windowsHide:true,stdio:"inherit",
+const startServer=()=>spawn(resolve(backend),[],{cwd:dir,windowsHide:true,stdio:"inherit",
  env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,DATA_DIR:dir,HOST:"127.0.0.1",SERVER_PORT:"38473",PUBLIC_URL:host,TTS_KEEP_WARM:"false",...music,...(useMedia?{MEDIA_TRANSPORT:"livekit",LIVEKIT_URL:"ws://127.0.0.1:38474",LIVEKIT_API_URL:"http://127.0.0.1:38474",LIVEKIT_API_KEY:"dorhamlocal",LIVEKIT_API_SECRET:secret}:{})}});
 let server=startServer();
+const rosterPeers=[];
 const guard=setInterval(()=>{
  peak=Math.max(peak,ram());
  if(peak>=15.5&&!aborted){
@@ -100,6 +106,47 @@ try{
  }
 
  const room=(await request("bootstrap")).channels.find(c=>c.kind==="text");
+ if(process.argv.includes("--roster")){
+   assert.ok(!process.env.DORHAM_TEST_RESTART, "Use a fresh server for presence tests");
+   const {io}=await import("socket.io-client");
+   const code=(await request("servers/"+studio.id+"/invites",{uses:5,hours:1})).code;
+   const samples=[];
+   for(const [name,displayName,lag] of [
+     ["juniper","Juniper Fields",45],
+     ["mila","میلا",180],
+     ["rowan","Rowan with a long display name",355],
+     ["waiting","Waiting for a sample",null],
+     ["away","Offline teammate",-1]
+   ]){
+     access="";
+     const peer=await request("auth/register",{username:"preview_"+name,displayName,password:crypto.randomUUID()});
+     access=peer.accessToken;
+     await request("invites/join",{code});
+     samples.push({id:peer.user.id,lag});
+     if(lag===-1)continue;
+     const socket=io(host,{transports:["websocket"],auth:{token:access},reconnection:false,autoConnect:false,timeout:4000});
+     rosterPeers.push(socket);
+     socket.on("connection:probe",(body,reply)=>{
+       if(lag!==null&&body.version===1)setTimeout(()=>{if(socket.connected)reply({version:1})},lag);
+     });
+     await new Promise((ok,fail)=>{socket.once("connect",ok);socket.once("connect_error",fail);socket.connect()});
+   }
+   access=initial.accessToken;
+   let matched=false;
+   for(let i=0;i<50&&!matched;i++){
+     await delay(100);
+     const presence=await request("presence");
+     matched=samples.every(({id,lag})=>{
+       const sample=presence.latencies.find(v=>v.userId===id);
+       if(lag===-1)return !sample&&!presence.online.includes(id);
+       if(!sample||!presence.online.includes(id))return false;
+       return lag===null?sample.milliseconds===null:Number.isFinite(sample.milliseconds)&&sample.milliseconds>=lag-2;
+     });
+   }
+   assert.ok(matched,"Local roster did not return three measured delays, one unavailable and one offline");
+   console.log("Verified five roster peers with fast, medium, slow, unknown and offline states");
+   process.env.DORHAM_FIXTURE_ROSTER="1";
+ }
  if(process.env.DORHAM_FIXTURE_INBOX){
    const code=(await request("servers/"+studio.id+"/invites",{uses:1,hours:1})).code;
    access="";
@@ -158,6 +205,7 @@ try{
  }
 }finally{
  clearInterval(guard);
+ for(const peer of rosterPeers)peer.disconnect();
  await Promise.all([windows,server,media,turn].map(async p=>{
  if(!p||p.exitCode!==null||p.signalCode)return;
  const closed=once(p,"exit");if(p===turn)p.stdin.end();else p.kill();

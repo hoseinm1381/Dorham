@@ -109,6 +109,7 @@ try{
  $g.ReleaseHdc($dc)
  $scenario=if($env:DORHAM_FIXTURE_OFFLINE){"offline-"}elseif($env:DORHAM_FIXTURE_CHAT){"chat-"}elseif($env:DORHAM_FIXTURE_REPLAY){"replay-"}elseif($env:DORHAM_CAPTURE_PID){"capture-"}elseif($env:DORHAM_FIXTURE_CALL){"call-"}else{""}
  if(-not $printed){throw "Surface capture failed"}
+ if($env:DORHAM_FIXTURE_ROSTER){$scenario=if($env:DORHAM_TEST_LEGACY){'roster-legacy-'}elseif($env:DORHAM_FIXTURE_LIGHT){'roster-light-'}else{'roster-'}}
  if($PreviewFolder){$scenario='portable-'}
  if($case -ne 'ordinary'){$scenario="panel-$case-"}
  $bmp.Save("$pwd/artifacts/gpui-$scenario$width.png",[System.Drawing.Imaging.ImageFormat]::Png)

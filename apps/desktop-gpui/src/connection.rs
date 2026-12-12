@@ -42,6 +42,17 @@ fn ping_ms(samples: &Value, uid: &str) -> Option<u64> {
         .as_u64()
         .filter(|n| *n <= 5000)
 }
+// Keep the same thresholds as ConnectionPing in the web and Tauri clients.
+fn ping_color(n: u64, light: bool) -> u32 {
+    match (n, light) {
+        (0..=149, false) => 0x70deb7,
+        (150..=299, false) => 0xf2bd66,
+        (_, false) => 0xff898d,
+        (0..=149, true) => 0x11684f,
+        (150..=299, true) => 0x895001,
+        (_, true) => 0xad2034,
+    }
+}
 impl Desktop {
     pub fn ping(&self, uid: &str) -> Option<u64> {
         if !self.rt.socket || self.route == "Offline" {
@@ -53,11 +64,31 @@ impl Desktop {
         let Some(n) = self.ping(uid) else {
             return div();
         };
-        let color = match n {
-            0..=120 => 0x70deb7,
-            121..=250 => 0xf2bd66,
-            _ => 0xff898d,
+        self.ping_value(n)
+    }
+    pub fn member_latency(&self, uid: &str) -> Stateful<Div> {
+        let sample = self.ping(uid);
+        let tip = if sample.is_some() {
+            self.tr("Chat server round trip on the fastest recent connection. Voice latency can differ.")
+        } else {
+            self.tr("Ping unavailable")
         };
+        let badge = if let Some(n) = sample {
+            self.ping_value(n)
+        } else {
+            let muted = self.palette().muted;
+            row()
+                .gap_1()
+                .child(icon("activity", 11., muted))
+                .child(label("—").text_color(rgb(muted)))
+        };
+        badge
+            .id(format!("member-ping-{uid}"))
+            .flex_none()
+            .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+    }
+    fn ping_value(&self, n: u64) -> Div {
+        let color = ping_color(n, self.palette().light);
         row()
             .gap_1()
             .flex_none()
@@ -255,6 +286,29 @@ mod tests {
     use super::{elapsed, loss_ratio, ping_ms};
     use livekit::webrtc::stats::RtcStats;
     use serde_json::json;
+    #[test]
+    fn roster_ping_tracks_the_correct_member_and_rejects_bad_samples() {
+        let samples = json!([
+            {"userId":"a","milliseconds":65},
+            {"userId":"b","milliseconds":308},
+            {"userId":"c","milliseconds":null},
+            {"userId":"d","milliseconds":5001},
+            {"userId":"e","milliseconds":-2}
+        ]);
+        assert_eq!(ping_ms(&samples, "b"), Some(308));
+        assert_eq!(ping_ms(&samples, "a"), Some(65));
+        for id in ["c", "d", "e", "offline"] {
+            assert_eq!(ping_ms(&samples, id), None)
+        }
+        for light in [true, false] {
+            let color = |n| super::ping_color(n, light);
+            assert_eq!(color(0), color(149));
+            assert_ne!(color(149), color(150));
+            assert_eq!(color(150), color(299));
+            assert_ne!(color(299), color(300));
+            assert_eq!(color(300), color(5000));
+        }
+    }
     #[test]
     fn loss_and_probe_use_real_audio_only() {
         let sample = |kind: &str, lost: i64, received: u64| {

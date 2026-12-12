@@ -5,7 +5,7 @@ param(
     [switch]$Optimized,
     [switch]$Offline,
     [switch]$ReuseHelpers,
-    [ValidatePattern('^[a-zA-Z0-9._-]{1,60}$')][string]$Folder = 'v2.5-preview-3'
+    [ValidatePattern('^[a-zA-Z0-9._-]{1,60}$')][string]$Folder = 'v2.5-preview-4'
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
