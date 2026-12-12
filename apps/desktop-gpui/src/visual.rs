@@ -1,11 +1,13 @@
 use super::*;
-fn icon(name: &'static str, sz: f32, color: u32) -> Svg {
+use crate::call_ui::control;
+use gpui_component::tooltip::Tooltip;
+pub(super) fn icon(name: &'static str, sz: f32, color: u32) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))
         .size(px(sz))
         .text_color(rgb(color))
 }
-fn tool(id: &'static str, name: &'static str) -> Stateful<Div> {
+pub(super) fn tool(id: &'static str, name: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(30.))
@@ -17,7 +19,7 @@ fn tool(id: &'static str, name: &'static str) -> Stateful<Div> {
         .hover(|d| d.bg(rgb(0x393b49)))
         .child(icon(name, 17., 0xa8adc4))
 }
-fn label(text: impl Into<SharedString>) -> Div {
+pub(super) fn label(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -36,45 +38,33 @@ fn initials(s: &str) -> String {
         s.chars().take(2).collect::<String>().to_uppercase()
     }
 }
-fn avatar(name: &str, sz: f32, legacy: bool) -> Div {
-    let color = [0x435375, 0x3c7069, 0x785943, 0x574975][name.len() % 4];
-    div()
-        .size(px(sz))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(if legacy { 10. } else { sz / 2. }))
-        .bg(rgb(color))
-        .text_size(px(12.))
-        .font_weight(FontWeight::BOLD)
-        .child(initials(name))
-}
 fn line() -> Div {
     div().flex_1().h(px(1.)).bg(rgb(0x30313b))
 }
 impl Desktop {
     pub(super) fn welcome(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let wide = w.viewport_size().width >= px(850.);
+        let wide = w.viewport_size().width >= px(660.);
         let tall = w.viewport_size().height >= px(630.);
-        let brand = || div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(img(self.logo.clone()).size(px(36.)))
-            .child(
-                div()
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("dorham"),
-            )
-            .child(
-                label("BETA")
-                    .border_1()
-                    .border_color(rgb(0x343448))
-                    .rounded_md()
-                    .px_1(),
-            );
+        let brand = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(img(self.logo.clone()).size(px(36.)))
+                .child(
+                    div()
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::BOLD)
+                        .child("dorham"),
+                )
+                .child(
+                    label("BETA")
+                        .border_1()
+                        .border_color(rgb(0x343448))
+                        .rounded_md()
+                        .px_1(),
+                )
+        };
         let mut left = div()
             .flex_1()
             .min_w_0()
@@ -82,7 +72,11 @@ impl Desktop {
             .flex()
             .flex_col()
             .justify_between()
-            .px(px(44.))
+            .px(px(if w.viewport_size().width < px(860.) {
+                26.
+            } else {
+                44.
+            }))
             .py_7()
             .bg(rgb(0x191927))
             .overflow_hidden()
@@ -92,7 +86,11 @@ impl Desktop {
             .flex_col()
             .gap_3()
             .child(label("GOOD COMPANY. GREAT CONVERSATIONS.").text_color(rgb(0xaca6ff)));
-        let sz = if tall { 76. } else { 56. };
+        let sz = if tall && w.viewport_size().width >= px(860.) {
+            76.
+        } else {
+            52.
+        };
         for (s, c) in [("A little", 0xf4f5fd), ("closer.", 0xa29bff)] {
             copy = copy.child(
                 div()
@@ -107,7 +105,7 @@ impl Desktop {
             muted("Your people, your own space.\nDrop in, catch up, and share what’s happening.")
                 .line_height(px(24.)),
         );
-        if tall {
+        if tall && w.viewport_size().width >= px(810.) {
             let mut art = div()
                 .relative()
                 .h(px(202.))
@@ -169,57 +167,7 @@ impl Desktop {
         if tall {
             form = form.child(label("●   A SPACE FOR YOUR PEOPLE").text_color(rgb(0xaba5fb)));
         }
-        form = form
-            .child(
-                div()
-                    .text_size(px(29.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Welcome back."),
-            )
-            .child(muted("Good to see you. Pick up where you left off."));
-        for (name, field) in [("Username", &self.user), ("Password", &self.password)] {
-            form = form
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .bg(rgb(0x191b24))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(0x2b2d38))
-                        .p_2()
-                        .child(Input::new(field).appearance(false)),
-                );
-        }
-        form = form.child(
-            button(
-                "login",
-                if self.route == "Offline" {
-                    "Try again"
-                } else if self.busy {
-                    "Connecting…"
-                } else {
-                    "Let’s get you in"
-                },
-                true,
-            )
-            .justify_between()
-            .bg(rgb(0x5865f2))
-            .h(px(46.))
-            .child(icon("arrow-right", 18., 0xffffff))
-            .on_click(cx.listener(|this, _, w, cx| this.login(w, cx))),
-        );
-        if !self.error.is_empty() {
-            form = form.child(muted(self.error.clone()).text_color(rgb(0xffa49b)))
-        }
-        form = form.child(label(format!(
-            "{}    ·    2.5 Windows preview    ·    Text chat only",
-            self.route
-        )));
+        form = self.auth_form(form, cx);
         if tall {
             form = form.child(
                 div()
@@ -291,10 +239,24 @@ impl Desktop {
                     .justify_center()
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
-                    .child(if r.server.is_empty() {
-                        "DM".into()
-                    } else {
-                        initials(&r.group)
+                    .map(|d| {
+                        if let Some(picture) = self
+                            .art
+                            .get(r.icon.as_deref().filter(|_| !r.server.is_empty()))
+                        {
+                            d.child(
+                                img(picture)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .rounded(px(if active || self.legacy { 15. } else { 23. })),
+                            )
+                        } else {
+                            d.child(if r.server.is_empty() {
+                                "DM".into()
+                            } else {
+                                initials(&r.group)
+                            })
+                        }
                     })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if !this.busy && !active {
@@ -368,6 +330,8 @@ impl Desktop {
                     first = false;
                 }
                 let id = r.id.clone();
+                let channel = r.clone();
+                let room = r.clone();
                 list = list.child(
                     div()
                         .id(("channel", idx))
@@ -395,51 +359,85 @@ impl Desktop {
                         ))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .truncate()
                                 .child(r.title.trim_start_matches(['#', '◖', ' ']).to_string()),
                         )
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if !this.busy && this.current != id {
-                                this.open(id.clone(), w, cx)
+                        .when(voice, |d| {
+                            d.child(self.room_timer(&r.channel)).child(
+                                div()
+                                    .id(("channel-chat", idx))
+                                    .flex()
+                                    .items_center()
+                                    .p_1()
+                                    .rounded_sm()
+                                    .hover(|d| d.bg(rgb(0x505369)))
+                                    .child(icon("message-square", 14., 0x9ca1b3))
+                                    .tooltip(|w, cx| Tooltip::new("Open chat").build(w, cx))
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        cx.stop_propagation();
+                                        v.open(room.id.clone(), w, cx)
+                                    })),
+                            )
+                        })
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if !v.busy {
+                                if voice {
+                                    v.enter_voice(&channel, w, cx)
+                                } else {
+                                    v.open(id.clone(), w, cx)
+                                }
                             }
                         })),
                 );
+                if voice {
+                    list = list.child(self.channel_guests(r, cx));
+                }
             }
         }
         let profile = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .p_2()
             .rounded_lg()
             .bg(rgb(if legacy { 0x151720 } else { 0x141417 }))
-            .child(avatar(&me.display_name, 32., legacy))
+            .child(self.portrait(me, if compact { 26. } else { 32. }, self.rt.socket))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
+                    .pl_1()
                     .child(
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.))
                             .child(me.display_name.clone()),
                     )
                     .child(
-                        label(self.route).text_color(rgb(if self.route == "Botkeep" {
-                            0xffbf65
-                        } else {
-                            0x76dfbb
-                        })),
+                        label(self.route)
+                            .truncate()
+                            .text_size(px(10.))
+                            .text_color(rgb(if self.route == "Botkeep" {
+                                0xffbf65
+                            } else if self.route == "Offline" {
+                                0xf7a2a3
+                            } else {
+                                0x76dfbb
+                            })),
                     ),
             )
+            .child(self.mic("mic", cx))
+            .child(self.headphones("deafen", cx))
             .child(
-                tool("logout", "log-out").on_click(cx.listener(|this, _, _, cx| {
-                    if !this.busy && !this.sending {
-                        this.busy = true;
-                        let _ = this.tx.send(Command::Logout);
+                control("settings", "settings", "Voice & audio", false).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.audio_preferences();
                         cx.notify()
-                    }
-                })),
+                    },
+                )),
             );
         div()
             .flex()
@@ -480,6 +478,7 @@ impl Desktop {
                     ),
             )
             .child(list)
+            .child(self.call_card(cx))
             .child(div().p_2().child(profile))
     }
 
@@ -504,7 +503,9 @@ impl Desktop {
             let rows = self
                 .members
                 .iter()
-                .filter(|m| (m.user.status != "offline" && !m.user.status.is_empty()) == online)
+                .filter(|m| {
+                    (m.user.status != "offline" && self.rt.online.contains(&m.user.id)) == online
+                })
                 .collect::<Vec<_>>();
             panel = panel.child(
                 label(format!(
@@ -522,7 +523,7 @@ impl Desktop {
                         .py_2()
                         .items_center()
                         .gap_3()
-                        .child(avatar(&m.user.display_name, 32., self.legacy))
+                        .child(self.portrait(&m.user, 32., online))
                         .child(
                             div()
                                 .flex_1()
@@ -547,7 +548,38 @@ impl Desktop {
             .border_b_1()
             .border_color(rgb(0x33343e))
             .bg(rgb(if self.legacy { 0x252a38 } else { 0x202126 }))
-            .child(div().truncate().font_weight(FontWeight::BOLD).child(r))
+            .child(icon(
+                if room.is_some_and(|r| r.voice) {
+                    "radio"
+                } else if room.is_some_and(|r| r.server.is_empty()) {
+                    "message-circle"
+                } else {
+                    "hash"
+                },
+                18.,
+                0x979bab,
+            ))
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::BOLD)
+                    .child(r.trim_start_matches(['#', '◖', ' ']).to_owned()),
+            )
+            .when(
+                self.snapshot.direct_calls
+                    && room.is_some_and(|r| r.server.is_empty() && r.writable),
+                |d| {
+                    d.child(control("direct", "phone", "Start a call", false).on_click(
+                        cx.listener(|v, _, _, _| {
+                            v.rpc(
+                                "direct",
+                                "dm:call",
+                                serde_json::json!({"action":"start","conversationId":v.current}),
+                            )
+                        }),
+                    ))
+                },
+            )
             .child(
                 div()
                     .flex_1()
@@ -656,11 +688,8 @@ impl Desktop {
                 .mt_1()
                 .flex()
                 .justify_between()
-                .child(label("Enter to send"))
-                .child(label("Text chat preview")),
+                .child(label("Enter to send · Shift + Enter for a new line"))
+                .child(label("Your conversation, your space")),
         )
     }
-}
-pub(super) fn message_avatar(name: &str, legacy: bool) -> Div {
-    avatar(name, 40., legacy)
 }

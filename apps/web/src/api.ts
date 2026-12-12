@@ -23,8 +23,19 @@ async function setSecret(value: string | null) { if (!value) nativeSessionGenera
 type NativeCredential = { token: string; rotation?: { id: string; proof: string } };
 function credential(raw: string): NativeCredential {
   if (!raw.startsWith('{')) return { token: raw };
-  try { const parsed = JSON.parse(raw); return typeof parsed.token === 'string' ? parsed : { token: '' }; }
-  catch { return { token: '' }; }
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed.token !== 'string' || !parsed.token || (parsed.rotation !== undefined &&
+      (typeof parsed.rotation?.id !== 'string' || !parsed.rotation.id ||
+       typeof parsed.rotation.proof !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(parsed.rotation.proof)))) {
+    throw new Error('The saved sign-in is temporarily unavailable. Please retry.');
+  }
+  return parsed;
+}
+function requireNativeTokens(data: any) {
+  if (typeof data?.accessToken !== 'string' || !data.accessToken.trim() ||
+      typeof data?.refreshToken !== 'string' || !data.refreshToken.trim()) {
+    throw new Error('The server returned an incomplete sign-in response. Please retry.');
+  }
 }
 function newRotation() {
   const proof = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -38,7 +49,9 @@ async function refreshSession(): Promise<boolean> {
     const stored = await getSecret(); if (!stored || generation !== nativeSessionGeneration || origin !== base) return false;
     const { token: refreshToken, rotation: saved } = credential(stored); if (!refreshToken) return false;
     const rotation = saved || newRotation();
-    if (!saved) await setSecret(JSON.stringify({ token: refreshToken, rotation }));
+    // Persist the exact request before sending, even after a previous failed disk commit.
+    await setSecret(JSON.stringify({ token: refreshToken, rotation }));
+    if (generation !== nativeSessionGeneration || origin !== base) return false;
     const send = (path: string, body: object) => fetch(`${origin}/api/v1/auth/${path}`, { method: 'POST', signal: AbortSignal.timeout(30000), headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     let response = await send('refresh-safe', { refreshToken, requestId: rotation.id, retryProof: rotation.proof });
     if (generation !== nativeSessionGeneration || origin !== base) return false;
@@ -55,7 +68,10 @@ async function refreshSession(): Promise<boolean> {
       throw new Error('The server is temporarily unavailable. Try again.');
     }
     const data = await response.json(); if (generation !== nativeSessionGeneration || origin !== base) return false;
-    await setSecret(data.refreshToken); access = data.accessToken; accessExpires = Date.now() + 15 * 60000; csrf = data.csrf; return true;
+    requireNativeTokens(data);
+    await setSecret(data.refreshToken);
+    if (generation !== nativeSessionGeneration || origin !== base) return false;
+    access = data.accessToken; accessExpires = Date.now() + 15 * 60000; csrf = data.csrf; return true;
   })();
   try { return await refreshPromise; } finally { refreshPromise = null; }
 }
@@ -82,7 +98,7 @@ export async function request<T = any>(route: string, body?: unknown, method = b
   if (native && !base) throw new Error('Enter your server address to connect.');
   if (!native && route !== '/auth/renew' && webRenewal) await webRenewal;
   const credentialGeneration = webCredentialGeneration;
-  const sentAccess = access;
+  const sentAccess = access, nativeGeneration = nativeSessionGeneration, requestOrigin = base;
   const headers: Record<string, string> = { ...(access ? { Authorization: `Bearer ${access}` } : {}), ...(csrf ? { 'X-CSRF-Token': csrf } : {}), ...(native ? { 'X-Dorham-Native': '1' } : {}) };
   const raw = body instanceof Blob;
   const payload = !raw && body && typeof body === 'object' && !(body instanceof FormData) ? { requestId: crypto.randomUUID(), ...body } : body;
@@ -119,7 +135,13 @@ export async function request<T = any>(route: string, body?: unknown, method = b
     window.dispatchEvent(new Event('dorham-session-revoked'));
   if (!response.ok) { const error = new Error(data.error?.message || 'Request failed.'); Object.assign(error, { status: response.status, code: data.error?.code }); throw error; }
   if (data.csrf) { csrf = data.csrf; if (!native && data.user?.id) webSessionUserId = data.user.id; }
-  if (data.accessToken) { access = data.accessToken; accessExpires = Date.now() + 15 * 60000; await setSecret(data.refreshToken); }
+  if (native && (data.accessToken || ['/auth/login', '/auth/register', '/auth/guest'].includes(route))) {
+    requireNativeTokens(data);
+    if (nativeGeneration !== nativeSessionGeneration || requestOrigin !== base) throw new Error('The active account changed.');
+    await setSecret(data.refreshToken);
+    if (nativeGeneration !== nativeSessionGeneration || requestOrigin !== base) throw new Error('The active account changed.');
+    access = data.accessToken; accessExpires = Date.now() + 15 * 60000;
+  }
   return data;
 }
 export async function signOut() { try { await request('/auth/logout', {}); } catch (e: any) { if (e.status !== 401) throw e; } finally { access = ''; csrf = ''; webSessionUserId = null; await setSecret(null); if ('caches' in window) { for (const key of await caches.keys()) await caches.delete(key); } } }

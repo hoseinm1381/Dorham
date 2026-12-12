@@ -1,0 +1,357 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
+use voice::{Action, Signal};
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Saved {
+    drafts: HashMap<String, String>,
+    pending: Option<Pending>,
+    room: String,
+    audio: sound::Settings,
+    hidden_members: bool,
+}
+#[derive(Default)]
+pub struct Local {
+    pub vault: Option<vault::Vault>,
+    pub restoring: bool,
+    draft_change: u64,
+    typing: Option<Instant>,
+}
+impl Local {
+    pub fn reset(&mut self) {
+        *self = Self {
+            vault: self.vault.take(),
+            ..Default::default()
+        };
+    }
+}
+pub enum Prompt {
+    Deaf,
+    Help,
+    Logout,
+    Audio,
+    Transfer(Value),
+    Switch(String),
+}
+#[derive(Default)]
+pub struct Realtime {
+    pub live: Option<voice::Live>,
+    pub id: u64,
+    pub socket: bool,
+    pub online: HashSet<String>,
+    pub latencies: Value,
+    pub directory: Vec<Value>,
+    pub call: voice::Call,
+    pub settings: sound::Settings,
+    pub transfer: Value,
+    pub stage: bool,
+    pub chat: bool,
+    pub focus: String,
+    pub prompt: Option<Prompt>,
+    pub typing: HashMap<String, Instant>,
+    pub devices: sound::Devices,
+    pub last_voice: Option<String>,
+}
+impl Desktop {
+    pub fn save_local(&mut self, cx: &App) {
+        let (Some(me), Some(v)) = (&self.me, &self.local.vault) else {
+            return;
+        };
+        let mut drafts = self.drafts.clone();
+        let text = self.composer.read(cx).value().to_string();
+        if !self.current.is_empty() {
+            if text.is_empty() {
+                drafts.remove(&self.current);
+            } else {
+                drafts.insert(self.current.clone(), text);
+            }
+        }
+        let saved = Saved {
+            drafts,
+            pending: self.pending.clone(),
+            room: self.current.clone(),
+            audio: self.rt.settings.clone(),
+            hidden_members: !self.show_members,
+        };
+        if let Err(e) = v.save_scoped(&self.origin, &me.id, "account", &saved) {
+            self.error = e
+        }
+    }
+    pub fn restore_rows(&mut self, id: &str) {
+        let (Some(me), Some(v)) = (&self.me, &self.local.vault) else {
+            return;
+        };
+        if !self.rooms.iter().any(|r| r.id == id) {
+            return;
+        }
+        if let Ok(session) = v.read()
+            && session.origin == self.origin
+            && session.account == me.id
+            && let Some(h) = v.get_history(&session, id)
+        {
+            self.rows = h.messages;
+            self.more = h.has_more;
+            self.loading = false;
+            self.scroll.scroll_to_bottom()
+        }
+    }
+    pub fn composing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.me.is_none() || self.current.is_empty() {
+            return;
+        }
+        let active = !self.composer.read(cx).value().is_empty();
+        if self.rt.socket
+            && ((!active && self.local.typing.is_some())
+                || active
+                    && self
+                        .local
+                        .typing
+                        .is_none_or(|t| t.elapsed() > Duration::from_secs(2)))
+        {
+            self.rpc(
+                "typing",
+                "typing",
+                json!({"conversationId":self.current,"active":active}),
+            );
+            self.local.typing = active.then(Instant::now)
+        }
+        self.local.draft_change += 1;
+        let id = self.local.draft_change;
+        cx.spawn_in(w, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(330))
+                .await;
+            let _ = this.update_in(cx, |v, _, cx| {
+                if v.local.draft_change == id {
+                    v.save_local(cx)
+                }
+            });
+        })
+        .detach();
+    }
+    pub fn accept_snapshot(&mut self, s: Snapshot, w: &mut Window, cx: &mut Context<Self>) {
+        let first = self.me.as_ref().is_none_or(|u| u.id != s.me.id);
+        self.busy = false;
+        self.local.restoring = false;
+        self.access.page = auth::Page::Login;
+        self.rooms = s.rooms();
+        self.rt.directory = s.voice_presence.clone();
+        if first {
+            self.server.clear();
+            self.members.clear();
+            self.current.clear();
+            self.rows.clear();
+            self.drafts.clear();
+            self.pending = None;
+            self.sending = false;
+            if let Some(v) = &self.local.vault
+                && let Ok(Some(state)) = v.load_scoped::<Saved>(&self.origin, &s.me.id, "account")
+            {
+                self.drafts = state.drafts;
+                self.show_members = !state.hidden_members;
+                self.pending = state.pending.filter(|p| {
+                    p.sender == s.me.id && self.rooms.iter().any(|r| r.id == p.room && r.writable)
+                });
+                self.rt.settings = state.audio;
+                if self.rooms.iter().any(|r| r.id == state.room) {
+                    self.current = state.room
+                }
+            }
+        }
+        self.me = Some(s.me.clone());
+        self.snapshot = s;
+        self.drafts
+            .retain(|id, _| self.rooms.iter().any(|r| &r.id == id));
+        let next = self
+            .rooms
+            .iter()
+            .find(|r| r.id == self.current)
+            .or(self.rooms.first())
+            .map(|r| r.id.clone())
+            .unwrap_or_default();
+        if first || next != self.current {
+            if first {
+                self.current.clear()
+            }
+            self.open(next, w, cx)
+        } else if !self.server.is_empty() {
+            let _ = self.tx.send(Command::Members(self.server.clone()));
+        }
+    }
+    pub fn request(
+        &self,
+        tag: &str,
+        method: &str,
+        path: impl Into<String>,
+        mut body: Option<Value>,
+    ) {
+        if let Some(Value::Object(b)) = &mut body {
+            b.entry("requestId")
+                .or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
+        }
+        let _ = self.tx.send(Command::Request(
+            tag.into(),
+            method.into(),
+            path.into(),
+            body,
+        ));
+    }
+    pub fn action(&self, c: Action) {
+        if let Some(h) = &self.rt.live {
+            h.send(c)
+        }
+    }
+    pub fn configure_audio(&self) {
+        self.action(Action::Configure(self.rt.settings.clone()))
+    }
+    pub fn rpc(&self, tag: &str, name: &str, body: Value) {
+        if let Some(h) = &self.rt.live {
+            h.rpc(tag, name, body);
+        }
+    }
+    pub fn result(&mut self, tag: &str, r: wire::Reply, _w: &mut Window, _cx: &mut Context<Self>) {
+        let v = match r {
+            Ok(v) => v,
+            Err(e) => {
+                if !matches!(tag, "typing" | "voice-state" | "transfer" | "presence")
+                    && !tag.starts_with("heartbeat/")
+                {
+                    self.error = e
+                }
+                return;
+            }
+        };
+        match tag {
+            "presence" => {
+                self.rt.online = v["online"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|u| u.as_str().map(str::to_string))
+                    .collect();
+                self.rt.latencies = v["latencies"].clone()
+            }
+            "recovered" => {
+                self.access.page = auth::Page::Login;
+                self.busy = false;
+                self.access.message = "Password reset. Sign in with your new password.".into();
+            }
+            "transfer" => self.rt.transfer = v["target"].clone(),
+            "refresh" => {
+                let _ = self.tx.send(Command::Reload);
+            }
+            _ => {}
+        }
+    }
+    pub fn realtime(&mut self, s: Signal, w: &mut Window, cx: &mut Context<Self>) {
+        match s {
+            Signal::Refresh => {
+                let _ = self.tx.send(Command::Renew);
+            }
+            Signal::Online(online) => {
+                let reconnect = online && !self.rt.socket;
+                self.rt.socket = online;
+                if reconnect {
+                    self.request("presence", "GET", "/presence", None);
+                    let _ = self.tx.send(Command::Poll);
+                }
+            }
+            Signal::Call(call) => {
+                if call.active() {
+                    self.rt.transfer = Value::Null;
+                }
+                if !call.active() && !call.connecting {
+                    self.rt.stage = false;
+                    self.rt.focus.clear();
+                }
+                self.rt.call = call;
+            }
+            Signal::Error(e) => self.error = e,
+            Signal::Reply(tag, r) => self.result(&tag, r, w, cx),
+            Signal::Push(name, data) => match name.as_str() {
+                "presence" => {
+                    if let Some(id) = data["userId"].as_str() {
+                        if data["online"] == true {
+                            self.rt.online.insert(id.into());
+                        } else {
+                            self.rt.online.remove(id);
+                        }
+                    }
+                }
+                "voice:directory" => {
+                    if let Value::Array(rooms) = data {
+                        self.rt.directory = rooms;
+                        let other = !self.rt.call.active()
+                            && self.rt.directory.iter().any(|r| {
+                                self.voice_members(r)
+                                    .iter()
+                                    .any(|(u, _)| u.id == self.snapshot.me.id)
+                            });
+                        if other {
+                            self.rpc("transfer", "voice:transfer-target", json!({}));
+                        } else if !self.rt.call.active() {
+                            self.rt.transfer = Value::Null
+                        }
+                    }
+                }
+                "connection:latencies" => self.rt.latencies = data,
+                "state:changed" => {
+                    let _ = self.tx.send(Command::Reload);
+                }
+                "conversation:event" => {
+                    if data["conversationId"] == self.current {
+                        if data["kind"] == "message"
+                            && let Ok(m) =
+                                serde_json::from_value::<Message>(data["payload"].clone())
+                        {
+                            let tail =
+                                self.scroll.max_offset().y + self.scroll.offset().y < px(32.);
+                            self.rt.typing.remove(&m.author.id);
+                            merge(&mut self.rows, &self.current, vec![m]);
+                            if tail {
+                                self.scroll.scroll_to_bottom()
+                            }
+                        }
+                        let _ = self.tx.send(Command::Poll);
+                    }
+                }
+                "typing" if data["conversationId"] == self.current => {
+                    if let Some(id) = data["userId"].as_str() {
+                        if data["active"] == true {
+                            self.rt.typing.insert(id.into(), Instant::now());
+                        } else {
+                            self.rt.typing.remove(id);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            #[cfg(any(test, feature = "loopback-test"))]
+            Signal::Audio(_) => {}
+        }
+    }
+    pub fn offline_bar(&self, cx: &Context<Self>) -> Div {
+        div()
+            .px_3()
+            .py_1()
+            .bg(rgb(0x383128))
+            .text_color(rgb(0xf0cd91))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child("Offline · Saved messages are available. Reconnecting…")
+            .child(
+                button("reconnect", "Retry now", false).on_click(cx.listener(|v, _, _, cx| {
+                    v.route = "Connecting…";
+                    let _ = v.tx.send(Command::Connect);
+                    cx.notify()
+                })),
+            )
+    }
+}

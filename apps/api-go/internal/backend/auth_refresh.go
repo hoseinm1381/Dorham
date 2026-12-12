@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"strconv"
 )
 
 // Recovering an interrupted rotation requires both the consumed token and
@@ -27,9 +28,27 @@ func (a *App) recoverableRefresh(r *Request) any {
 		now := Now()
 		if consumed := tx.One("SELECT session_id FROM used_refresh WHERE hash=?", fingerprint); consumed != nil {
 			previous := tx.One("SELECT proof,retry_until FROM refresh_recovery WHERE hash=?", fingerprint)
-			if previous != nil && Equal(Str(previous, "proof"), retry) && Num(previous, "retry_until") >= now {
-				session := tx.One("SELECT s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.refresh_hash=? AND s.access_hash=? AND s.access_expires>=? AND u.banned=0 AND u.deleted_at IS NULL", consumed["session_id"], Hash(refresh), Hash(access), now)
+			// A suspended or offline client can miss the response for longer than
+			// the access TTL. Only the exact stored proof can recover the *current*
+			// rotation. Never extend the session or resurrect a superseded token.
+			if previous != nil && Equal(Str(previous, "proof"), retry) {
+				if N(previous["retry_until"]) < now {
+					return nil
+				}
+				session := tx.One("SELECT s.csrf,s.access_hash,s.access_expires,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.refresh_hash=? AND s.expires_at>=? AND s.native=1 AND u.banned=0 AND u.deleted_at IS NULL", consumed["session_id"], Hash(refresh), now)
 				if session != nil {
+					expires := N(session["access_expires"])
+					if expires < now {
+						// A fresh access token prevents revival of an expired bearer.
+						expires = min(now+15*60000, N(session["expires_at"]))
+						access = derive("recovery-" + strconv.FormatInt(expires, 10))
+						tx.Run("UPDATE sessions SET access_hash=?,access_expires=?,last_seen=? WHERE id=?", Hash(access), expires, now, consumed["session_id"])
+					} else if !Equal(Str(session, "access_hash"), Hash(access)) {
+						access = derive("recovery-" + strconv.FormatInt(expires, 10))
+						if !Equal(Str(session, "access_hash"), Hash(access)) {
+							return nil
+						}
+					}
 					return M{"accessToken": access, "refreshToken": refresh, "csrf": session["csrf"]}
 				}
 				return nil
@@ -41,8 +60,8 @@ func (a *App) recoverableRefresh(r *Request) any {
 		if session == nil {
 			return nil
 		}
-		tx.Run("INSERT INTO used_refresh(hash,session_id,expires_at) VALUES(?,?,?)", fingerprint, session["id"], session["expires_at"])
-		tx.Run("INSERT INTO refresh_recovery(hash,proof,retry_until) VALUES(?,?,?)", fingerprint, retry, now+5*60000)
+		tx.Run("INSERT INTO used_refresh(hash,session_id,expires_at) VALUES(?,?,?)", fingerprint, session["id"], now+30*86400000)
+		tx.Run("INSERT INTO refresh_recovery(hash,proof,retry_until) VALUES(?,?,?)", fingerprint, retry, now+30*86400000)
 		tx.Run("UPDATE sessions SET access_hash=?,refresh_hash=?,access_expires=?,expires_at=?,last_seen=? WHERE id=?", Hash(access), Hash(refresh), now+15*60000, now+30*86400000, now, session["id"])
 		return M{"accessToken": access, "refreshToken": refresh, "csrf": session["csrf"]}
 	})

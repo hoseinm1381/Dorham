@@ -1,38 +1,79 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(default)]
 pub struct User {
+    pub username: String,
+    pub bio: String,
+    pub avatar: Option<String>,
+    pub profile_frame: Option<String>,
+    pub profile_badge: Option<String>,
+    pub profile_banner: Option<String>,
+    pub profile_accent: Option<String>,
+    pub rank_badge: Option<String>,
+    pub guest: bool,
+    pub instance_admin: bool,
+    pub must_change_password: bool,
+    pub language: Option<String>,
+    pub kind: Option<String>,
     #[serde(default)]
     pub status: String,
     pub id: String,
     pub display_name: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Server {
+    pub icon: Option<String>,
+    pub owner_id: String,
+    pub role: String,
+    pub permissions: Value,
+    pub banner: Option<String>,
+    pub allow_guests: bool,
+    pub allow_member_invites: bool,
     pub id: String,
     pub name: String,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Channel {
+    pub id: String,
+    pub category_id: Option<String>,
+    pub position: i64,
+    pub public_id: Option<String>,
+    pub user_limit: Option<u32>,
+    pub locked: bool,
     pub server_id: String,
     pub name: String,
     pub conversation_id: Option<String>,
     pub kind: String,
     pub permissions: Value,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Dm {
+    #[serde(default)]
+    pub blocked_by_me: bool,
+    pub last_message_at: Option<i64>,
     pub id: String,
     pub user: User,
     #[serde(default)]
     pub blocked: bool,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Snapshot {
+    pub users: Vec<User>,
+    pub categories: Vec<Value>,
+    pub voice_presence: Vec<Value>,
+    pub unread: Value,
+    pub blocked_users: Vec<User>,
+    pub media_transport: String,
+    pub direct_calls: bool,
+    pub screen_policy: Value,
     pub me: User,
     pub servers: Vec<Server>,
     pub channels: Vec<Channel>,
@@ -40,6 +81,8 @@ pub struct Snapshot {
 }
 #[derive(Clone)]
 pub struct Room {
+    pub channel: String,
+    pub icon: Option<String>,
     pub server: String,
     pub voice: bool,
     pub group: String,
@@ -58,6 +101,8 @@ impl Snapshot {
                 if let Some(id) = &ch.conversation_id {
                     let icon = if ch.kind == "voice" { "◖" } else { "#" };
                     out.push(Room {
+                        channel: ch.id.clone(),
+                        icon: server.icon.clone(),
                         server: server.id.clone(),
                         voice: ch.kind == "voice",
                         group: server.name.clone(),
@@ -70,6 +115,8 @@ impl Snapshot {
         }
         for dm in &self.dms {
             out.push(Room {
+                channel: String::new(),
+                icon: dm.user.avatar.clone(),
                 server: String::new(),
                 voice: false,
                 group: "Direct messages".into(),
@@ -81,14 +128,21 @@ impl Snapshot {
         out
     }
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Member {
+    pub authority: Option<String>,
+    #[serde(flatten)]
+    pub details: Value,
     pub user: User,
     pub role: String,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    pub reply_to: Option<String>,
+    pub edited_at: Option<i64>,
+    #[serde(default)]
+    pub mentions: Vec<Value>,
     pub id: String,
     pub conversation_id: String,
     pub sequence: u64,
@@ -100,14 +154,14 @@ pub struct Message {
     #[serde(default)]
     pub attachments: Vec<Value>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
     pub sequence: u64,
     pub messages: Vec<Message>,
     pub has_more: bool,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Delta {
     pub reset: bool,
     pub sequence: u64,
@@ -140,7 +194,7 @@ impl Delta {
         })
     }
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Pending {
     pub id: String,
     pub room: String,

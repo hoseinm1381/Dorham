@@ -1,0 +1,593 @@
+//! The signaling socket, media engine and UI have independent queues. Only
+//! a completed media connection counts as a connected voice session.
+use crate::{
+    media::{Media, uid},
+    sound::Settings,
+    wire::{self, Incoming, Reply, Wire},
+    worker::Event,
+};
+use livekit::prelude::RoomEvent;
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    sync::OnceLock,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::{interval, timeout},
+};
+
+#[derive(Clone, Default)]
+pub struct Call {
+    pub channel: String,
+    pub epoch: String,
+    pub room: Value,
+    pub connecting: bool,
+    pub connected: bool,
+    pub muted: bool,
+    pub deaf: bool,
+    pub restricted: bool,
+    pub silenced: bool,
+    pub dm: Value,
+    pub speakers: HashSet<String>,
+    pub mic_error: String,
+    pub watching: HashSet<String>,
+}
+impl Call {
+    pub fn active(&self) -> bool {
+        !self.channel.is_empty() || self.dm["phase"] == "active"
+    }
+    pub fn muted(&self) -> bool {
+        self.muted || self.restricted
+    }
+    pub fn deaf(&self) -> bool {
+        self.deaf || self.silenced
+    }
+    fn update(&mut self, room: Value, me: &str) {
+        if room["channelId"] != self.channel {
+            return;
+        }
+        if let Some(person) = room["members"]
+            .as_array()
+            .and_then(|v| v.iter().find(|m| m["user"]["id"] == me))
+        {
+            self.restricted = person["serverMuted"] == true;
+            self.silenced = person["serverDeafened"] == true;
+            if self.restricted {
+                self.muted = true
+            }
+            if self.silenced {
+                self.deaf = true;
+                self.muted = true
+            }
+        }
+        self.watching.retain(|id| {
+            room["shares"]
+                .as_array()
+                .is_some_and(|shares| shares.iter().any(|a| a["userId"] == *id))
+        });
+        self.room = room;
+    }
+}
+pub enum Action {
+    Join(String, Option<Value>),
+    Leave,
+    Controls {
+        muted: bool,
+        deaf: bool,
+        confirmed: bool,
+    },
+    Configure(Settings),
+    Rpc(String, String, Value),
+    Watch(String, bool),
+    Stop,
+}
+pub enum Signal {
+    Online(bool),
+    Refresh,
+    Call(Call),
+    Push(String, Value),
+    Reply(String, Reply),
+    Error(String),
+    #[cfg(any(test, feature = "loopback-test"))]
+    Audio(u32),
+}
+#[derive(Clone)]
+pub struct Live {
+    pub auth: watch::Sender<String>,
+    tx: mpsc::UnboundedSender<Action>,
+}
+impl Live {
+    pub fn send(&self, c: Action) {
+        let _ = self.tx.send(c);
+    }
+    pub fn stop(&self) {
+        self.send(Action::Stop);
+    }
+    pub fn rpc(&self, tag: &str, name: &str, body: Value) {
+        self.send(Action::Rpc(tag.into(), name.into(), body));
+    }
+}
+#[derive(Clone)]
+struct Out {
+    pipe: async_channel::Sender<Event>,
+    generation: u64,
+}
+impl Out {
+    fn send(&self, s: Signal) {
+        let _ = self.pipe.try_send(Event::Realtime(self.generation, s));
+    }
+}
+pub fn start(
+    server: String,
+    me: String,
+    access: String,
+    relay: bool,
+    pipe: async_channel::Sender<Event>,
+    generation: u64,
+    tone: Option<u32>,
+) -> Live {
+    let (auth, rx) = watch::channel(access);
+    let (tx, cmd) = mpsc::unbounded_channel();
+    let out = Out { pipe, generation };
+    std::thread::spawn(move || {
+        static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+        let rt = RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(3)
+                .thread_name("dorham-rtc")
+                .enable_all()
+                .build()
+                .expect("native voice runtime")
+        });
+        tokio::task::LocalSet::new().block_on(rt, async move {
+            let (wire, events) = wire::start(server, rx, relay);
+            let mut s = Actor {
+                wire,
+                me,
+                out,
+                tone,
+                settings: Settings::default(),
+                media: None,
+                connecting: None,
+                call: Call {
+                    muted: true,
+                    ..Default::default()
+                },
+                resume: Value::Null,
+                online: false,
+                heartbeat: None,
+            };
+            s.run(cmd, events).await;
+        });
+    });
+    Live { tx, auth }
+}
+struct Actor {
+    wire: Wire,
+    me: String,
+    out: Out,
+    tone: Option<u32>,
+    settings: Settings,
+    media: Option<Media>,
+    connecting: Option<JoinHandle<Result<Media, String>>>,
+    call: Call,
+    resume: Value,
+    online: bool,
+    heartbeat: Option<JoinHandle<()>>,
+}
+fn value(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or_default().into()
+}
+impl Actor {
+    fn render(&self) {
+        self.out.send(Signal::Call(self.call.clone()))
+    }
+    fn error(&self, e: impl Into<String>) {
+        self.out.send(Signal::Error(e.into()))
+    }
+    fn rpc(&self, tag: String, name: String, data: Value) {
+        let w = self.wire.clone();
+        let out = self.out.clone();
+        tokio::spawn(async move {
+            let r = w.call(&name, data).await;
+            if !tag.is_empty() {
+                out.send(Signal::Reply(tag, r))
+            } else if let Err(e) = r {
+                out.send(Signal::Error(e))
+            }
+        });
+    }
+    fn sync_state(&self) {
+        if !self.call.channel.is_empty() && !self.call.epoch.is_empty() && self.online {
+            self.rpc(
+                "voice-state".into(),
+                "voice:state".into(),
+                json!({"muted":self.call.muted(),"deafened":self.call.deaf()}),
+            );
+        }
+    }
+    fn pulse(&mut self) {
+        if let Some(h) = self.heartbeat.take() {
+            h.abort()
+        }
+        if self.call.epoch.is_empty() {
+            return;
+        }
+        let w = self.wire.clone();
+        let epoch = self.call.epoch.clone();
+        let out = self.out.clone();
+        self.heartbeat = Some(tokio::spawn(async move {
+            let mut tick = interval(Duration::from_secs(5));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if let Err(e) = w.call("voice:heartbeat", json!({"eligible":true})).await {
+                    out.send(Signal::Reply(format!("heartbeat/{epoch}"), Err(e)));
+                }
+            }
+        }));
+    }
+    fn forget(&mut self) {
+        if let Some(h) = self.heartbeat.take() {
+            h.abort()
+        }
+        if let Some(h) = self.connecting.take() {
+            h.abort()
+        }
+        if let Some(mut media) = self.media.take() {
+            media.disable();
+            media.mixer.deafen(true);
+            tokio::task::spawn_local(media.close());
+        }
+        self.resume = Value::Null;
+        self.call = Call {
+            muted: self.call.muted,
+            deaf: self.call.deaf,
+            ..Default::default()
+        };
+    }
+    async fn leave(&mut self, stop: bool) {
+        let epoch = self.call.epoch.clone();
+        let id = self.call.dm.get("id").cloned();
+        let data = if self.resume.is_object() {
+            self.resume.clone()
+        } else {
+            json!({})
+        };
+        self.forget();
+        self.render();
+        if self.online {
+            let leave = async {
+                if let Some(id) = id {
+                    let _ = self
+                        .wire
+                        .call("dm:call", json!({"action":"end","id":id}))
+                        .await;
+                } else if !epoch.is_empty() {
+                    let _ = self.wire.call("voice:leave", data).await;
+                }
+            };
+            let _ = timeout(Duration::from_millis(if stop { 1500 } else { 3000 }), leave).await;
+        }
+    }
+    fn connect_media(&mut self) {
+        let w = self.wire.clone();
+        let settings = self.settings.clone();
+        let channel = self.call.channel.clone();
+        let direct = value(&self.call.dm, "id");
+        let tone = self.tone;
+        self.call.connecting = true;
+        self.call.connected = false;
+        self.connecting = Some(tokio::task::spawn_local(async move {
+            let credentials = if !direct.is_empty() {
+                w.call("dm:call", json!({"action":"credentials","id":direct}))
+                    .await?
+            } else {
+                w.call("voice:sfu", json!({"channelId":channel})).await?
+            };
+            Media::connect(&credentials, settings, tone)
+                .await
+                .map_err(|e| e.to_string())
+        }));
+        self.render();
+    }
+    async fn join(&mut self, id: String, target: Option<Value>) {
+        if id.is_empty() || self.call.channel == id && self.call.active() {
+            return;
+        }
+        if self.call.dm.is_object() {
+            self.error("End your direct call before joining voice.");
+            return;
+        }
+        let mut data = json!({"channelId":id,"eligible":true,"recoverable":true});
+        if let Some(t) = &target {
+            data["transferEpoch"] = t["epoch"].clone();
+        }
+        self.call.connecting = true;
+        self.render();
+        let result = self.wire.call("voice:join", data).await;
+        match result {
+            Ok(data) => {
+                self.forget();
+                self.call.channel = id;
+                self.call.epoch = value(&data, "epoch");
+                if let Some(t) = target {
+                    self.call.deaf = t["deafened"] == true;
+                    self.call.muted = t["muted"] == true || self.call.deaf
+                }
+                self.call.update(data["room"].clone(), &self.me);
+                if let Some(token) = data.get("resumeToken") {
+                    self.resume = json!({"channelId":self.call.channel,"epoch":self.call.epoch,"resumeToken":token});
+                }
+                self.sync_state();
+                self.pulse();
+                self.connect_media();
+            }
+            Err(e) => {
+                self.call.connecting = false;
+                self.render();
+                self.error(e)
+            }
+        }
+    }
+    async fn apply(&mut self) {
+        if let Some(media) = self.media.as_mut() {
+            media.mixer.deafen(self.call.deaf());
+            if let Err(e) = media.set_muted(self.call.muted()).await {
+                self.call.muted = true;
+                self.call.mic_error = e.to_string();
+                media.discard_mic().await;
+            } else if !self.call.muted() {
+                self.call.mic_error.clear();
+            }
+        }
+        self.sync_state();
+        self.render();
+    }
+    async fn command(&mut self, c: Action) {
+        match c {
+            Action::Join(id, target) => self.join(id, target).await,
+            Action::Leave => self.leave(false).await,
+            Action::Controls {
+                muted,
+                deaf,
+                confirmed,
+            } => {
+                if !muted && self.call.restricted {
+                    self.error("A moderator has muted your microphone.");
+                    return;
+                }
+                if !muted && (deaf || self.call.silenced) && !confirmed {
+                    self.error("Confirm before speaking while deafened.");
+                    return;
+                }
+                self.call.deaf = deaf;
+                self.call.muted = muted;
+                self.apply().await;
+            }
+            Action::Configure(settings) => {
+                self.settings = settings.clone();
+                if let Some(media) = &mut self.media
+                    && let Err(e) = media.configure(settings).await
+                {
+                    self.error(e.to_string())
+                }
+                self.apply().await;
+            }
+            Action::Rpc(tag, name, body) => self.rpc(tag, name, body),
+            Action::Watch(id, on) => {
+                if on {
+                    self.call.watching.insert(id);
+                } else {
+                    self.call.watching.remove(&id);
+                }
+                if let Some(m) = &mut self.media {
+                    m.watching = self.call.watching.clone();
+                    m.update_subscriptions();
+                }
+                self.render();
+            }
+            Action::Stop => {}
+        }
+    }
+    async fn incoming(&mut self, c: Incoming) {
+        match c {
+            Incoming::Up => {
+                self.online = true;
+                self.out.send(Signal::Online(true));
+                if self.resume.is_object() {
+                    match self.wire.call("voice:resume", self.resume.clone()).await {
+                        Ok(data) => {
+                            self.call.update(data["room"].clone(), &self.me);
+                            self.pulse();
+                            self.apply().await;
+                        }
+                        Err(e) => {
+                            self.forget();
+                            self.render();
+                            self.error(e)
+                        }
+                    }
+                } else {
+                    self.rpc("transfer".into(), "voice:transfer-target".into(), json!({}));
+                }
+            }
+            Incoming::Down => {
+                self.online = false;
+                self.out.send(Signal::Online(false));
+                if let Some(h) = self.heartbeat.take() {
+                    h.abort()
+                }
+                if self.call.dm.is_object() {
+                    self.forget();
+                    self.render()
+                }
+            }
+            Incoming::Reauth => self.out.send(Signal::Refresh),
+            Incoming::Push(name, data) => match name.as_str() {
+                "voice:removed" if data["epoch"] == self.call.epoch => {
+                    self.forget();
+                    self.render();
+                    self.error("Your voice session ended or moved to another device.")
+                }
+                "voice:room" if data["channelId"] == self.call.channel => {
+                    let old = (self.call.muted(), self.call.deaf());
+                    self.call.update(data, &self.me);
+                    if let Some(m) = self.media.as_mut()
+                        && m.watching != self.call.watching
+                    {
+                        m.watching = self.call.watching.clone();
+                        m.update_subscriptions();
+                    }
+                    if old != (self.call.muted(), self.call.deaf()) {
+                        self.apply().await
+                    } else {
+                        self.render()
+                    }
+                }
+                "voice:move" => self.join(value(&data, "channelId"), None).await,
+                "dm:call-state" => match data["phase"].as_str() {
+                    Some("ended") if data["id"] == self.call.dm["id"] => {
+                        self.forget();
+                        self.render()
+                    }
+                    Some("active") => {
+                        self.forget();
+                        self.call.dm = data;
+                        self.connect_media();
+                    }
+                    Some("incoming" | "outgoing") => {
+                        self.call.dm = data;
+                        self.render()
+                    }
+                    _ => {}
+                },
+                _ => self.out.send(Signal::Push(name, data)),
+            },
+        }
+    }
+    async fn event(&mut self, event: RoomEvent) {
+        if let Some(m) = &mut self.media {
+            m.handle(&event);
+        }
+        match event {
+            RoomEvent::ActiveSpeakersChanged { speakers } => {
+                self.call.speakers = speakers
+                    .iter()
+                    .map(|p| uid(&p.identity().to_string()).to_owned())
+                    .collect();
+                self.render();
+            }
+            RoomEvent::Disconnected { .. } => {
+                self.leave(false).await;
+                self.error("Voice connection ended. Select the channel to rejoin.");
+            }
+            RoomEvent::Reconnecting => {
+                self.call.connecting = true;
+                self.call.connected = false;
+                self.render()
+            }
+            RoomEvent::Reconnected => {
+                self.call.connecting = false;
+                self.call.connected = true;
+                self.apply().await;
+            }
+            _ => {}
+        }
+    }
+    async fn run(
+        &mut self,
+        mut cmds: mpsc::UnboundedReceiver<Action>,
+        mut events: mpsc::UnboundedReceiver<Incoming>,
+    ) {
+        let mut tick = interval(Duration::from_millis(250));
+        let mut down = None;
+        let mut last_renew = Instant::now() - Duration::from_secs(60);
+        loop {
+            tokio::select! {
+                c=cmds.recv()=>match c{None|Some(Action::Stop)=>break,Some(c)=>self.command(c).await},
+                c=events.recv()=>if let Some(c)=c{
+                    if matches!(c,Incoming::Reauth){
+                        if last_renew.elapsed()<Duration::from_secs(30){continue}
+                        last_renew=Instant::now()
+                    }
+                    if matches!(c,Incoming::Down){down.get_or_insert_with(Instant::now);}
+                    if matches!(c,Incoming::Up){down=None;}
+                    self.incoming(c).await
+                }else{break},
+                data=async{self.connecting.as_mut().unwrap().await},if self.connecting.is_some()=>{
+                    self.connecting=None;
+                    match data{
+                        Ok(Ok(mut media))=>{
+                            media.watching=self.call.watching.clone();media.update_subscriptions();
+                            if media.settings!=self.settings && let Err(e)=media.configure(self.settings.clone()).await{self.error(e.to_string())}
+                            self.media=Some(media);self.call.connecting=false;self.call.connected=true;
+                            self.apply().await;
+                        }
+                        other=>{
+                            let msg=match other{Ok(Err(e))=>e,_=>"Voice engine closed unexpectedly".into()};
+                            self.leave(false).await;self.error(msg);
+                        }
+                    }
+                }
+                ev=async{
+                    let m=self.media.as_mut().unwrap();
+                    tokio::select!{
+                        ev=m.events.recv()=>Ok(ev),
+                        error=m.errors.recv()=>Err(error)
+                    }
+                }, if self.media.is_some()=>match ev{
+                    Ok(Some(e))=>self.event(e).await,
+                    Err(Some(e)) if e.starts_with("Speaker")=>self.error(e),
+                    Err(Some(e))=>{
+                        self.call.mic_error=e;self.call.muted=true;
+                        if let Some(m)=&mut self.media{m.discard_mic().await}
+                        self.sync_state();self.render();
+                    }
+                    _=>{self.leave(false).await;self.error("Voice engine disconnected.")}
+                },
+                _=tick.tick()=>{
+                    if self.out.pipe.is_closed(){break}
+                    if self.call.active() && down.is_some_and(|t:Instant|t.elapsed()>Duration::from_secs(27)){
+                        self.forget();self.render();self.error("The room timed out. Rejoin once you’re online.");
+                    }
+                    #[cfg(any(test,feature="loopback-test"))]
+                    if let Some(m)=&self.media && self.tone.is_some(){
+                        self.out.send(Signal::Audio(m.mixer.received.load(Ordering::Relaxed)));
+                    }
+                }
+            }
+        }
+        let media = self.media.take();
+        if let Some(mut m) = media {
+            m.disable();
+            m.mixer.deafen(true);
+            let _ = timeout(Duration::from_secs(2), m.close()).await;
+        }
+        self.leave(true).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn moderation_always_wins() {
+        let mut c = Call {
+            channel: "c".into(),
+            ..Default::default()
+        };
+        let room = json!({"channelId":"c","members":[{"user":{"id":"a"},"serverMuted":true,"serverDeafened":true}]});
+        c.update(room, "a");
+        assert!(c.deaf() && c.muted() && c.restricted && c.silenced);
+        c.update(
+            json!({"channelId":"c","members":[{"user":{"id":"a"}}]}),
+            "a",
+        );
+        assert!(c.deaf() && c.muted() && !c.restricted && !c.silenced);
+    }
+}

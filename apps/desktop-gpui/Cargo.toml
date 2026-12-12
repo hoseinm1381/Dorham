@@ -1,13 +1,29 @@
 [package]
 name = "dorham-native"
-version = "2.5.0-alpha.1"
+version = "2.5.0-alpha.2"
 edition = "2024"
 publish = false
 
 [features]
 loopback-test = []
+installed = []
 
 [dependencies]
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time", "io-util", "macros"] }
+async-trait = "0.1"
+livekit-net = "=0.2.0"
+livekit-protocol = "=0.11.0"
+prost = "0.14"
+tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
+futures-util = "0.3"
+url = "2"
+livekit = { version = "=0.13.0", features = ["native-tls"] }
+cpal = "0.16"
+image = { version = "0.25", default-features = false, features = ["png","jpeg","webp","gif"] }
+sha2 = "0.10"
+zeroize = "1"
+windows = { version = "0.62", features = ["Win32_Security_Cryptography","Win32_System_Com","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Media_Audio","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_System_Threading"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["runtime_shaders"] }
 base64 = "0.22"
 async-channel = "2"
@@ -23,3 +39,6 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 [profile.dev]
 debug = 0
 incremental = false
+
+[patch.crates-io]
+webrtc-sys = { path = "../../artifacts/gpui-native/webrtc-sys-0.4.0" }

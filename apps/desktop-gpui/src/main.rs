@@ -1,10 +1,27 @@
 #![windows_subsystem = "windows"]
 mod api;
+mod auth;
+const TITLE: &str = if cfg!(feature = "loopback-test") {
+    "Dorham 2.5 Fixture"
+} else {
+    "Dorham 2.5 Preview"
+};
+mod account;
+mod art;
+mod call_ui;
+#[cfg(test)]
+mod live_test;
+mod media;
 mod model;
 mod placement;
+mod relay;
 #[path = "../../desktop-tauri/src/route.rs"]
 mod route;
+mod sound;
+mod vault;
 mod visual;
+mod voice;
+mod wire;
 mod worker;
 
 use gpui::{div, prelude::*, px, rgb, *};
@@ -17,6 +34,12 @@ use std::collections::HashMap;
 use worker::{Command, Event};
 
 struct Desktop {
+    access: auth::Access,
+    local: account::Local,
+    rt: account::Realtime,
+    art: art::Art,
+    origin: String,
+    snapshot: Snapshot,
     legacy: bool,
     show_members: bool,
     server: String,
@@ -24,6 +47,7 @@ struct Desktop {
     logo: std::sync::Arc<Image>,
     #[cfg(feature = "loopback-test")]
     exercised: bool,
+    event_sender: async_channel::Sender<Event>,
     tx: std::sync::mpsc::Sender<Command>,
     user: Entity<InputState>,
     password: Entity<InputState>,
@@ -39,6 +63,7 @@ struct Desktop {
     drafts: HashMap<String, String>,
     pending: Option<Pending>,
     sending: bool,
+    viewport: Size<Pixels>,
     scroll: ScrollHandle,
     loading: bool,
 }
@@ -81,12 +106,15 @@ impl Desktop {
         })
         .detach();
         cx.subscribe_in(&composer, w, |this, _, e, w, cx| {
-            if matches!(e, InputEvent::PressEnter { .. }) {
+            if matches!(e, InputEvent::PressEnter { shift: false, .. }) {
                 this.send(w, cx)
+            } else if matches!(e, InputEvent::Change) {
+                this.composing(w, cx);
             }
         })
         .detach();
-        let (tx, events) = worker::start();
+        Self::timer(w, cx);
+        let (tx, event_sender, events) = worker::start();
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this
@@ -100,6 +128,12 @@ impl Desktop {
         .detach();
         let _ = tx.send(Command::Connect);
         Self {
+            access: auth::Access::new(w, cx),
+            local: Default::default(),
+            rt: Default::default(),
+            art: Default::default(),
+            origin: String::new(),
+            snapshot: Default::default(),
             legacy: placement::legacy(),
             show_members: true,
             server: String::new(),
@@ -111,6 +145,7 @@ impl Desktop {
             #[cfg(feature = "loopback-test")]
             exercised: false,
             tx,
+            event_sender,
             user,
             password,
             composer,
@@ -125,31 +160,10 @@ impl Desktop {
             drafts: HashMap::new(),
             pending: None,
             sending: false,
+            viewport: Default::default(),
             scroll: ScrollHandle::new(),
             loading: false,
         }
-    }
-    fn login(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.me.is_some() {
-            return;
-        }
-        self.error.clear();
-        self.busy = true;
-        if self.route == "Offline" {
-            let _ = self.tx.send(Command::Connect);
-            self.route = "Connecting…";
-        } else {
-            let u = self.user.read(cx).value().to_string();
-            let p = self.password.read(cx).value().to_string();
-            if u.trim().is_empty() || p.is_empty() {
-                self.error = "Enter your username and password.".into();
-                self.busy = false;
-            } else {
-                field(&self.password, String::new(), w, cx);
-                let _ = self.tx.send(Command::Login(u, p));
-            }
-        }
-        cx.notify()
     }
     fn open(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
         if !self.current.is_empty() {
@@ -165,6 +179,8 @@ impl Desktop {
             cx,
         );
         self.current = id.clone();
+        self.rt.stage = false;
+        self.rt.typing.clear();
         let server = self
             .rooms
             .iter()
@@ -183,6 +199,8 @@ impl Desktop {
         self.error.clear();
         self.loading = !id.is_empty();
         self.scroll = ScrollHandle::new();
+        self.restore_rows(&id);
+        self.save_local(cx);
         let _ = self.tx.send(Command::Open(id));
         cx.notify()
     }
@@ -205,17 +223,50 @@ impl Desktop {
         self.pending = Some(item.clone());
         self.sending = true;
         field(&self.composer, String::new(), w, cx);
+        self.save_local(cx);
         let _ = self.tx.send(Command::Send(item));
         cx.notify()
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
         match e {
             Event::Members(id, members) if self.server == id => self.members = members,
-            Event::Connected(name) => {
+            Event::Artwork(origin, path, image) if self.origin == origin => {
+                self.art.accept(&path, image)
+            }
+            Event::Profile(vault, origin, username, restoring) => {
+                if restoring && self.origin.is_empty() {
+                    self.art = art::Art::start(None, &origin, vault.clone(), &self.event_sender);
+                }
+                self.local.vault = Some(vault);
+                self.origin = origin;
+                self.local.restoring = restoring;
+                if !username.is_empty() {
+                    field(&self.user, username, w, cx);
+                }
+            }
+            Event::Codes(codes) => self.access.codes = codes,
+            Event::Trying(relay) => {
+                self.access.relay = relay;
+                if !self.access.offline {
+                    self.access.started = Some(std::time::Instant::now())
+                }
+            }
+            Event::PasswordRequired => {
+                self.receive(Event::LoggedOut, w, cx);
+                self.access.page = auth::Page::Password;
+                self.local.restoring = true;
+            }
+            Event::Connected(name, origin, art, restoring) => {
+                self.access.started = None;
+                self.access.offline = false;
+                self.origin = origin;
+                self.art = art;
                 self.busy = false;
                 self.route = name;
+                self.local.restoring = restoring;
+                self.error.clear();
                 #[cfg(feature = "loopback-test")]
-                if name == "Local test" {
+                if name == "Local test" && !restoring && self.me.is_none() {
                     field(&self.user, "preview_test".into(), w, cx);
                     field(
                         &self.password,
@@ -229,37 +280,57 @@ impl Desktop {
             Event::Offline => {
                 self.busy = false;
                 self.route = "Offline";
-                self.error = "Both routes failed. Check your connection.".into()
+                self.access.started = None;
+                self.access.offline = true;
+                #[cfg(feature = "loopback-test")]
+                if std::env::var_os("DORHAM_FIXTURE_OFFLINE").is_some()
+                    && self
+                        .me
+                        .as_ref()
+                        .is_some_and(|u| u.username == "preview_test")
+                    && self.rows.iter().any(|r| r.content == "سلام از دورهم")
+                    && self.composer.read(cx).value().as_ref() == "saved offline draft"
+                {
+                    if let Some(p) = std::env::var_os("DORHAM_FIXTURE_PROFILE") {
+                        let _ = std::fs::write(
+                            std::path::PathBuf::from(p).join("offline-ok"),
+                            b"restored",
+                        );
+                    }
+                }
+                self.error = if self.me.is_some() {
+                    String::new()
+                } else {
+                    "Unable to reach Dorham. Retrying automatically…".into()
+                }
             }
             Event::Error(e) => {
+                self.access.started = None;
                 self.busy = false;
                 self.error = e
             }
-            Event::ReadError(id, e) if id == self.current => {
+            Event::ReadError(id, e, denied) if id == self.current => {
                 self.loading = false;
                 self.error = e;
-                self.rows.clear()
+                if denied {
+                    self.rows.clear()
+                }
             }
-            Event::SignedIn(s) => {
-                self.server.clear();
-                self.members.clear();
-                self.busy = false;
-                self.rooms = s.rooms();
-                self.me = Some(s.me);
-                let id = self
-                    .rooms
-                    .iter()
-                    .find(|r| r.id == self.current)
-                    .or(self.rooms.first())
-                    .map(|r| r.id.clone())
-                    .unwrap_or_default();
-                self.open(id, w, cx);
-            }
+            Event::SignedIn(s) => self.accept_snapshot(s, w, cx),
             Event::LoggedOut => {
+                self.access.codes.clear();
+                self.access.page = auth::Page::Login;
+                self.access.message.clear();
+                if let Some(h) = self.rt.live.take() {
+                    h.stop()
+                };
+                self.rt = Default::default();
+                self.local.reset();
                 self.server.clear();
                 self.members.clear();
                 self.busy = false;
                 self.me = None;
+                self.snapshot = Default::default();
                 self.rooms.clear();
                 self.rows.clear();
                 self.error.clear();
@@ -268,6 +339,7 @@ impl Desktop {
                 self.pending = None;
                 self.sending = false;
                 field(&self.composer, String::new(), w, cx);
+                field(&self.password, String::new(), w, cx);
                 field(&self.user, String::new(), w, cx);
             }
             Event::Rows(id, h, older, replace) if self.current == id => {
@@ -303,11 +375,18 @@ impl Desktop {
                     self.scroll.scroll_to_bottom()
                 }
             }
-            Event::Sent(p, response) => {
+            Event::Sent(p, response)
+                if self.me.as_ref().is_some_and(|u| u.id == p.sender)
+                    && self.pending.as_ref().is_some_and(|old| old.id == p.id) =>
+            {
                 self.sending = false;
                 match response {
                     Ok(m) => {
                         self.pending = None;
+                        #[cfg(feature = "loopback-test")]
+                        if self.exercised && self.current == p.room {
+                            field(&self.composer, "saved offline draft".to_string(), w, cx);
+                        }
                         if self.current == p.room {
                             merge(&mut self.rows, &p.room, vec![m]);
                             self.scroll.scroll_to_bottom();
@@ -317,8 +396,39 @@ impl Desktop {
                         self.error = e;
                     }
                 }
+                self.save_local(cx);
+            }
+            Event::Result(tag, r) => self.result(&tag, r, w, cx),
+            Event::Live(id, h) => {
+                self.rt.id = id;
+                self.rt.live = Some(h);
+                self.configure_audio();
+            }
+            Event::Realtime(id, s) if id == self.rt.id && self.me.is_some() => {
+                self.realtime(s, w, cx)
             }
             _ => return,
+        }
+        #[cfg(feature = "loopback-test")]
+        if self.exercised
+            && self.rt.socket
+            && self.pending.is_none()
+            && std::env::var_os("DORHAM_FIXTURE_CALL").is_some()
+        {
+            if self.rt.last_voice.is_none()
+                && let Some(r) = self.rooms.iter().find(|r| r.voice).cloned()
+            {
+                self.enter_voice(&r, w, cx);
+            }
+            if self.rt.call.connected
+                && self.rt.stage
+                && let Some(p) = std::env::var_os("DORHAM_FIXTURE_PROFILE")
+            {
+                let root = std::path::PathBuf::from(p);
+                if !root.join("voice-ok").exists() {
+                    let _ = std::fs::write(root.join("voice-ok"), b"connected");
+                }
+            }
         }
         cx.notify()
     }
@@ -337,8 +447,18 @@ impl Render for Desktop {
             .text_color(rgb(0xffa49b))
             .child(self.error.clone());
         let width = window.viewport_size().width;
+        if self.viewport != window.viewport_size() {
+            if self.scroll.max_offset().y + self.scroll.offset().y < px(32.) {
+                self.scroll.scroll_to_bottom()
+            }
+            self.viewport = window.viewport_size();
+        }
         let Some(me) = &self.me else {
-            return root.child(self.welcome(window, cx));
+            return root
+                .relative()
+                .child(self.welcome(window, cx))
+                .child(self.access_overlay(cx))
+                .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)));
         };
         let room = self.rooms.iter().find(|r| r.id == self.current);
         let side = self.channels(me, room, cx, width < px(860.));
@@ -424,7 +544,7 @@ impl Render for Desktop {
                     .flex()
                     .gap_3()
                     .items_start()
-                    .child(visual::message_avatar(&row.author.display_name, self.legacy).mt_2())
+                    .child(self.portrait(&row.author, 40., false).mt_2())
                     .child(msg.flex_1().min_w_0()),
             );
         }
@@ -435,7 +555,11 @@ impl Render for Desktop {
             .flex()
             .flex_col()
             .child(self.top(room, cx, width))
-            .child(feed)
+            .when(self.route == "Offline", |d| d.child(self.offline_bar(cx)))
+            .when(self.rt.stage, |d| {
+                d.child(self.stage(room, width, window.viewport_size().height, cx))
+            })
+            .when(!self.rt.stage || self.rt.chat, |d| d.child(feed))
             .when(!self.error.is_empty(), |d| {
                 d.child(div().px_4().child(error))
             });
@@ -478,6 +602,7 @@ impl Render for Desktop {
                                 |this, _, _, cx| {
                                     if !this.sending {
                                         this.pending = None;
+                                        this.save_local(cx);
                                         cx.notify()
                                     }
                                 },
@@ -486,15 +611,28 @@ impl Render for Desktop {
                     }),
             );
         }
-        if room.is_some_and(|r| r.writable) {
+        if self.rt.stage && !self.rt.chat {
+        } else if room.is_some_and(|r| r.writable) {
             main = main.child(self.compose(cx));
         } else if room.is_some() {
             main = main.child(div().p_4().child(muted("Read only")))
         }
-        root.child(self.rail(cx)).child(side).child(main).when(
-            width >= px(1080.) && self.show_members && !self.server.is_empty(),
-            |d| d.child(self.roster()),
-        )
+        root.relative()
+            .child(self.rail(cx))
+            .child(side)
+            .child(main)
+            .when(
+                width >= px(1080.)
+                    && self.show_members
+                    && !self.server.is_empty()
+                    && !self.rt.stage,
+                |d| d.child(self.roster()),
+            )
+            .child(self.access_overlay(cx))
+            .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)))
+            .when(!self.access.codes.is_empty(), |d| {
+                d.child(self.codes_view(cx))
+            })
     }
 }
 fn time_label(ms: i64) -> String {
@@ -527,14 +665,31 @@ fn main() {
         },
         core::w,
     };
-    let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, w!("Local\\DorhamGPUI25Preview")) };
+    let mutex = unsafe {
+        CreateMutexW(
+            std::ptr::null(),
+            0,
+            if cfg!(feature = "loopback-test") {
+                w!("Local\\DorhamGPUI25Fixture")
+            } else {
+                w!("Local\\DorhamGPUI25Preview")
+            },
+        )
+    };
     if mutex.is_null() {
         return;
     }
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), w!("Dorham 2.5 Preview"));
+            let hwnd = FindWindowW(
+                std::ptr::null(),
+                if cfg!(feature = "loopback-test") {
+                    w!("Dorham 2.5 Fixture")
+                } else {
+                    w!("Dorham 2.5 Preview")
+                },
+            );
             if !hwnd.is_null() {
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
@@ -560,7 +715,7 @@ fn main() {
             let opened = cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Dorham 2.5 Preview".into()),
+                        title: Some(TITLE.into()),
                         ..Default::default()
                     }),
                     window_bounds: Some(bounds),
@@ -568,12 +723,14 @@ fn main() {
                     ..Default::default()
                 },
                 |w, cx| {
-                    w.set_window_title("Dorham 2.5 Preview");
-                    w.on_window_should_close(cx, |w, _| {
+                    w.set_window_title(TITLE);
+                    let view = cx.new(|cx| Desktop::new(w, cx));
+                    let closing = view.downgrade();
+                    w.on_window_should_close(cx, move |w, cx| {
+                        let _ = closing.update(cx, |v, cx| v.save_local(cx));
                         placement::save(w.window_bounds());
                         true
                     });
-                    let view = cx.new(|cx| Desktop::new(w, cx));
                     cx.new(|cx| Root::new(view, w, cx))
                 },
             );

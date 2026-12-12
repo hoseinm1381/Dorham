@@ -1,168 +1,585 @@
 use crate::{
     api::{Api, ORIGIN},
     model::*,
+    vault::{Session, Vault},
+    voice,
 };
-use std::{
-    sync::mpsc::{self, RecvTimeoutError},
-    time::Duration,
-};
+use serde_json::Value;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 pub enum Command {
     Connect,
-    Login(String, String),
+    Authenticate(&'static str, Value),
+    Server(String),
+    Route(bool),
+    Logout,
+    Reload,
     Open(String),
     Older(u64),
     Send(Pending),
-    Logout,
-    Reload,
     Members(String),
+    Renew,
+    Poll,
+    Request(String, String, String, Option<Value>),
 }
 pub enum Event {
-    Connected(&'static str),
+    Connected(&'static str, String, crate::art::Art, bool),
+    Artwork(String, String, Option<std::sync::Arc<gpui::Image>>),
+    Trying(bool),
     Offline,
+    PasswordRequired,
+    Codes(Vec<String>),
+    Profile(Vault, String, String, bool),
     SignedIn(Snapshot),
     LoggedOut,
     Error(String),
     Rows(String, History, bool, bool),
     Sent(Pending, Result<Message, String>),
-    ReadError(String, String),
+    ReadError(String, String, bool),
     Members(String, Vec<Member>),
+    Live(u64, voice::Live),
+    Realtime(u64, voice::Signal),
+    Result(String, Result<Value, String>),
 }
-
-pub fn start() -> (mpsc::Sender<Command>, async_channel::Receiver<Event>) {
-    let (tx, rx) = mpsc::channel();
-    let (result, events) = async_channel::unbounded();
-    std::thread::spawn(move || {
-        let mut api: Option<Api> = None;
-        let mut active = String::new();
-        let mut delay = 3;
-        let mut cursor = None;
-        let emit = |v| result.send_blocking(v).is_ok();
-        loop {
-            let command = match rx.recv_timeout(Duration::from_secs(delay)) {
-                Ok(c) => Some(c),
-                Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) if active.is_empty() => continue,
-                Err(RecvTimeoutError::Timeout) => None,
+type Pipe = async_channel::Sender<Event>;
+struct Worker {
+    pipe: Pipe,
+    vault: Vault,
+    api: Option<Api>,
+    session: Session,
+    active: String,
+    history: Option<History>,
+    backoff: u64,
+    next: Instant,
+    live: Option<voice::Live>,
+    generation: u64,
+    relay: bool,
+    ready: bool,
+    refresh_after: Instant,
+    allowed: std::collections::HashSet<String>,
+}
+fn origin(saved: &Session) -> String {
+    if cfg!(feature = "loopback-test") {
+        "http://127.0.0.1:38473".into()
+    } else if saved.origin.is_empty() {
+        ORIGIN.into()
+    } else {
+        saved.origin.clone()
+    }
+}
+impl Worker {
+    fn emit(&self, v: Event) {
+        let _ = self.pipe.send_blocking(v);
+    }
+    fn snapshot(&mut self, s: Snapshot) {
+        self.allowed = s.rooms().into_iter().map(|r| r.id).collect();
+        if !self.allowed.contains(&self.active) {
+            self.active.clear();
+            self.history = None
+        }
+        self.emit(Event::SignedIn(s));
+    }
+    fn cached(&mut self) {
+        let s = &self.session;
+        self.emit(Event::Profile(
+            self.vault.clone(),
+            origin(s),
+            s.username.clone(),
+            !s.refresh.is_empty() && !s.revoked,
+        ));
+        if let Some(snapshot) = self.vault.snapshot(s) {
+            self.snapshot(snapshot);
+        }
+    }
+    fn later(&mut self, seconds: u64) {
+        self.next = Instant::now() + Duration::from_secs(seconds)
+    }
+    fn offline(&mut self) {
+        if let Some(client) = self.api.take() {
+            self.session = client.session;
+        }
+        self.ready = false;
+        self.emit(Event::Offline);
+        self.later(self.backoff);
+        self.backoff = (self.backoff * 2).min(30);
+    }
+    fn finish_live(&mut self) {
+        if let Some(live) = self.live.take() {
+            live.stop();
+        }
+        self.generation += 1;
+    }
+    fn live(&mut self) {
+        if self.live.is_none() {
+            self.generation += 1;
+            let h = voice::start(
+                self.session.origin.clone(),
+                self.session.account.clone(),
+                self.session.access.clone(),
+                self.relay,
+                self.pipe.clone(),
+                self.generation,
+                cfg!(feature = "loopback-test").then_some(440),
+            );
+            self.emit(Event::Live(self.generation, h.clone()));
+            self.live = Some(h);
+        }
+        if let (Some(a), Some(h)) = (&mut self.api, &self.live) {
+            h.auth.send_replace(a.session.access.clone());
+            a.auth = Some(h.auth.clone());
+        }
+    }
+    fn establish(&mut self) {
+        if let Some(a) = self.api.take() {
+            self.session = a.session;
+        }
+        let server = origin(&self.session);
+        let auth = !self.session.refresh.is_empty() && !self.session.revoked;
+        for relay in [self.relay, !self.relay] {
+            if relay && server != ORIGIN {
+                continue;
+            }
+            self.emit(Event::Trying(relay));
+            let Ok(mut a) = Api::connect(&server, relay) else {
+                continue;
             };
-            if matches!(command, Some(Command::Connect)) {
-                if cfg!(feature = "loopback-test") {
-                    match Api::connect("http://127.0.0.1:38473", false) {
-                        Ok(client) => {
-                            api = Some(client);
-                            emit(Event::Connected("Local test"));
-                        }
-                        Err(_) => {
-                            emit(Event::Offline);
-                        }
-                    }
-                    continue;
-                }
-                let mut ready = false;
-                for relay in [false, true] {
-                    if let Ok(client) = Api::connect(ORIGIN, relay) {
-                        api = Some(client);
-                        ready = true;
-                        emit(Event::Connected(if relay {
-                            "Botkeep"
-                        } else {
-                            "TehranGaming"
-                        }));
-                        break;
-                    }
-                }
-                if !ready {
-                    emit(Event::Offline);
-                }
-                continue;
+            if self.session.revoked {
+                self.session = Session {
+                    username: self.session.username.clone(),
+                    origin: server.clone(),
+                    ..Default::default()
+                };
             }
-            let Some(client) = api.as_mut() else { continue };
-            let mut before = None;
-            match command {
-                Some(Command::Members(id)) => {
-                    if let Ok(v) = client.request(&format!("/servers/{id}/members"), None)
-                        && let Ok(rows) = serde_json::from_value(v)
-                    {
-                        emit(Event::Members(id, rows));
-                    }
-                    continue;
-                }
-                Some(Command::Login(u, p)) => {
-                    match client.login(&u, &p) {
-                        Ok(s) => {
-                            emit(Event::SignedIn(s));
-                        }
-                        Err(e) => {
-                            client.logout();
-                            emit(Event::Error(e));
-                        }
-                    }
-                    continue;
-                }
-                Some(Command::Logout) => {
-                    active.clear();
-                    client.logout();
-                    emit(Event::LoggedOut);
-                    continue;
-                }
-                Some(Command::Reload) => {
-                    match client.snapshot() {
-                        Ok(s) => {
-                            active.clear();
-                            emit(Event::SignedIn(s));
-                        }
-                        Err(e) => {
-                            emit(Event::Error(e));
-                        }
-                    }
-                    continue;
-                }
-                Some(Command::Open(id)) => {
-                    active = id;
-                    cursor = None;
-                }
-                Some(Command::Older(seq)) => before = Some(seq),
-                Some(Command::Send(p)) => {
-                    let response = client.send(&p);
-                    emit(Event::Sent(p, response));
-                    continue;
-                }
-                _ => {}
+            if let Err(msg) = a.attach(self.vault.clone(), self.session.clone()) {
+                self.emit(Event::Error(msg));
+                self.later(30);
+                return;
             }
-            if active.is_empty() {
-                continue;
+            if self.relay != relay {
+                self.finish_live();
             }
-            let mut replace = before.is_none();
-            let result = if let (Some(after), None) = (cursor, before) {
-                match client.changes(&active, after) {
-                    Ok(Some(delta)) if delta.messages.is_empty() => continue,
-                    Ok(Some(delta)) => {
-                        replace = false;
-                        Ok(delta)
-                    }
-                    Ok(None) => client.history(&active, None),
-                    Err(e) => Err(e),
-                }
+            self.relay = relay;
+            let name = if relay {
+                "Botkeep"
+            } else if cfg!(feature = "loopback-test") {
+                "Local test"
+            } else if server == ORIGIN {
+                "TehranGaming"
             } else {
-                client.history(&active, before)
+                "Custom server"
             };
-            match result {
-                Ok(h) => {
-                    delay = 3;
-                    if before.is_none() {
-                        cursor = Some(h.sequence)
-                    }
-                    if !emit(Event::Rows(active.clone(), h, before.is_some(), replace)) {
-                        break;
-                    }
+            self.emit(Event::Connected(
+                name,
+                server.clone(),
+                crate::art::Art::start(Some(&a.client), &server, self.vault.clone(), &self.pipe),
+                auth,
+            ));
+            self.api = Some(a);
+            self.ready = true;
+            if auth {
+                self.reload()
+            } else {
+                self.later(30)
+            }
+            return;
+        }
+        self.offline();
+    }
+    fn sync(&mut self) {
+        let Some(a) = &self.api else { return };
+        self.session = a.session.clone();
+        if self.session.revoked {
+            self.finish_live();
+            self.active.clear();
+            self.history = None;
+            self.allowed.clear();
+            self.emit(Event::LoggedOut);
+            self.emit(Event::Profile(
+                self.vault.clone(),
+                origin(&self.session),
+                self.session.username.clone(),
+                false,
+            ));
+            self.emit(Event::Error(
+                "Your sign-in is no longer valid on this server. Sign in to continue.".into(),
+            ));
+            self.api = None;
+            self.ready = false;
+            self.later(3);
+        } else if matches!(a.status.get(), 0 | 408 | 502..=504) {
+            self.offline();
+        }
+    }
+    fn accepted(&mut self, s: Snapshot) {
+        self.session = self.api.as_ref().unwrap().session.clone();
+        self.backoff = 2;
+        self.ready = true;
+        self.snapshot(s);
+        self.live();
+        self.refresh_after = Instant::now() + Duration::from_secs(60);
+        self.later(5);
+    }
+    fn reload(&mut self) {
+        let Some(a) = self.api.as_mut() else { return };
+        match a.snapshot() {
+            Ok(s) => self.accepted(s),
+            Err(msg) => {
+                if self
+                    .api
+                    .as_ref()
+                    .is_some_and(|a| a.last_code.borrow().as_str() == "PASSWORD_CHANGE_REQUIRED")
+                {
+                    self.finish_live();
+                    self.emit(Event::PasswordRequired);
+                    self.later(60);
+                    return;
                 }
-                Err(e) => {
-                    cursor = None;
-                    delay = (delay * 2).min(30);
-                    emit(Event::ReadError(active.clone(), e));
+                self.emit(Event::Error(msg));
+                self.sync();
+                if self.api.is_some() {
+                    self.ready = false;
+                    self.later(10);
                 }
             }
         }
+    }
+    fn rows(&mut self, before: Option<u64>) {
+        let id = self.active.clone();
+        if id.is_empty() || !self.allowed.contains(&id) {
+            self.later(15);
+            return;
+        }
+        let Some(a) = self.api.as_mut() else { return };
+        let mut replace = before.is_none();
+        let data = if let (Some(h), None) = (&self.history, before) {
+            match a.changes(&id, h.sequence) {
+                Ok(Some(delta)) => {
+                    replace = false;
+                    Ok(delta)
+                }
+                Ok(None) => a.history(&id, None),
+                Err(e) => Err(e),
+            }
+        } else {
+            a.history(&id, before)
+        };
+        match data {
+            Ok(h) => {
+                if before.is_none() {
+                    if replace {
+                        self.history = Some(h.clone())
+                    } else if let Some(current) = &mut self.history {
+                        merge(&mut current.messages, &id, h.messages.clone());
+                        current.sequence = h.sequence;
+                        let n = current.messages.len().saturating_sub(100);
+                        if n > 0 {
+                            current.messages.drain(..n);
+                            current.has_more = true;
+                        }
+                    }
+                    if (replace || !h.messages.is_empty())
+                        && let Some(cache) = &self.history
+                    {
+                        let _ = self.vault.save_history(&a.session, &id, cache);
+                    }
+                }
+                if replace || before.is_some() || !h.messages.is_empty() {
+                    self.emit(Event::Rows(id, h, before.is_some(), replace));
+                }
+                self.later(if self.live.is_some() { 25 } else { 4 });
+            }
+            Err(msg) => {
+                let denied = matches!(a.status.get(), 403 | 404);
+                if denied {
+                    self.history = None;
+                    let _ = self.vault.save_history(
+                        &a.session,
+                        &id,
+                        &History {
+                            messages: vec![],
+                            sequence: 0,
+                            has_more: false,
+                        },
+                    );
+                    self.allowed.remove(&id);
+                }
+                self.emit(Event::ReadError(id, msg, denied));
+                self.later(10);
+            }
+        }
+        self.sync()
+    }
+    fn handle(&mut self, c: Command) {
+        match c {
+            Command::Connect => {
+                self.establish();
+                return;
+            }
+            Command::Route(alternate) => {
+                if self.relay != alternate {
+                    self.finish_live();
+                    self.relay = alternate
+                }
+                self.establish();
+                return;
+            }
+            Command::Server(value) => {
+                if !self.session.refresh.is_empty() && !self.session.revoked {
+                    self.emit(Event::Error("Sign out before switching servers.".into()));
+                    return;
+                }
+                match crate::vault::origin(&value) {
+                    Ok(server)
+                        if !cfg!(feature = "loopback-test")
+                            || server == "http://127.0.0.1:38473" =>
+                    {
+                        if let Err(e) = self.vault.sign_out(&server) {
+                            self.emit(Event::Error(e));
+                            return;
+                        }
+                        self.api = None;
+                        self.session = Session {
+                            origin: server,
+                            ..Default::default()
+                        };
+                        self.relay = false;
+                        self.cached();
+                        self.establish();
+                    }
+                    _ => self.emit(Event::Error("Use an HTTPS Dorham address.".into())),
+                }
+                return;
+            }
+            Command::Logout => {
+                let server = origin(&self.session);
+                if let Err(e) = self.vault.sign_out(&server) {
+                    self.emit(Event::Error(e));
+                    return;
+                }
+                self.finish_live();
+                self.session = Session {
+                    origin: server,
+                    ..Default::default()
+                };
+                self.active.clear();
+                self.history = None;
+                self.allowed.clear();
+                self.emit(Event::LoggedOut);
+                if let Some(a) = &mut self.api {
+                    a.store = None;
+                    a.logout();
+                    a.store = Some(self.vault.clone());
+                }
+                self.later(3);
+                return;
+            }
+            Command::Open(id) => {
+                self.active = id.clone();
+                self.history = None;
+                if !self.allowed.contains(&id) {
+                    return;
+                }
+                if let Some(h) = self.vault.get_history(&self.session, &id) {
+                    self.emit(Event::Rows(id.clone(), h.clone(), false, true));
+                    self.history = Some(h);
+                } else if self.api.is_none() {
+                    self.emit(Event::ReadError(
+                        id,
+                        "This conversation has not been saved on this device yet.".into(),
+                        false,
+                    ));
+                }
+                self.rows(None);
+                return;
+            }
+            _ => {}
+        }
+        let Some(a) = self.api.as_mut() else {
+            let msg = "Offline. Reconnecting automatically…".to_string();
+            match c {
+                Command::Send(p) => self.emit(Event::Sent(p, Err(msg))),
+                Command::Request(tag, ..) => self.emit(Event::Result(tag, Err(msg))),
+                Command::Reload | Command::Authenticate(..) => self.establish(),
+                _ => {}
+            }
+            return;
+        };
+        match c {
+            Command::Authenticate(mode, body) => {
+                if mode == "password" {
+                    match a.request("/auth/password", Some(&body)) {
+                        Ok(_) => self.reload(),
+                        Err(e) => self.emit(Event::Error(e)),
+                    }
+                    return;
+                }
+                if !a.session.refresh.is_empty() && !a.session.revoked {
+                    self.reload();
+                    return;
+                }
+                let path = match mode {
+                    "register" => "/auth/register",
+                    "guest" => "/auth/guest",
+                    "recover" => "/auth/recover",
+                    "login" => "/auth/login",
+                    _ => return,
+                };
+                let result = a
+                    .raw(path, Some(&body))
+                    .map_err(|(_, s)| s)
+                    .and_then(|mut data| {
+                        if mode == "recover" {
+                            return Ok(None);
+                        }
+                        let codes =
+                            serde_json::from_value::<Vec<String>>(data["recoveryCodes"].take())
+                                .unwrap_or_default();
+                        a.tokens(data)?;
+                        Ok(Some(codes))
+                    });
+                match result {
+                    Ok(Some(codes)) => {
+                        self.session = a.session.clone();
+                        self.emit(Event::Profile(
+                            self.vault.clone(),
+                            origin(&self.session),
+                            self.session.username.clone(),
+                            true,
+                        ));
+                        if !codes.is_empty() {
+                            self.emit(Event::Codes(codes));
+                        }
+                        self.reload();
+                        return;
+                    }
+                    Ok(None) => self.emit(Event::Result("recovered".into(), Ok(Value::Null))),
+                    Err(e) => {
+                        if !a.session.refresh.is_empty() {
+                            self.session = a.session.clone();
+                            self.cached();
+                            self.ready = false;
+                            self.later(3);
+                        }
+                        self.emit(Event::Error(e));
+                    }
+                }
+            }
+            Command::Members(id) => {
+                if let Ok(v) = a.request(&format!("/servers/{id}/members"), None)
+                    && let Ok(rows) = serde_json::from_value(v)
+                {
+                    self.emit(Event::Members(id, rows));
+                }
+            }
+            Command::Reload => {
+                self.reload();
+                return;
+            }
+            Command::Older(seq) => {
+                self.rows(Some(seq));
+                return;
+            }
+            Command::Poll => {
+                self.rows(None);
+                return;
+            }
+            Command::Send(p) => {
+                let response = a.send(&p);
+                if let Ok(message) = &response
+                    && p.room == self.active
+                    && let Some(h) = &mut self.history
+                {
+                    merge(&mut h.messages, &p.room, vec![message.clone()]);
+                    let _ = self.vault.save_history(&a.session, &p.room, h);
+                }
+                self.emit(Event::Sent(p, response));
+            }
+            Command::Renew => {
+                if !a.session.refresh.is_empty()
+                    && let Err(e) = a.renew()
+                {
+                    self.emit(Event::Error(e))
+                }
+            }
+            Command::Request(tag, method, path, body) => {
+                let res = a.request_method(&method, &path, body.as_ref());
+                self.emit(Event::Result(tag, res));
+            }
+            _ => return,
+        }
+        self.sync();
+    }
+    fn tick(&mut self) {
+        if self.api.is_none() {
+            self.establish()
+        } else if self.session.refresh.is_empty() {
+            self.later(30)
+        } else if !self.ready {
+            self.reload()
+        } else if Instant::now() >= self.refresh_after {
+            self.refresh_after = Instant::now() + Duration::from_secs(60);
+            if let Some(a) = &mut self.api
+                && let Ok(data) = a.request("/presence", None)
+            {
+                self.emit(Event::Result("presence".into(), Ok(data)));
+            }
+            self.sync();
+            self.rows(None);
+        } else {
+            self.rows(None)
+        }
+    }
+}
+pub fn start() -> (
+    mpsc::Sender<Command>,
+    async_channel::Sender<Event>,
+    async_channel::Receiver<Event>,
+) {
+    let (tx, rx) = mpsc::channel();
+    let (pipe, events) = async_channel::unbounded();
+    let sender = pipe.clone();
+    std::thread::spawn(move || {
+        loop {
+            if rx.recv().is_err() {
+                return;
+            }
+            let result = Vault::open().and_then(|v| v.read().map(|s| (v, s)));
+            let (vault, session) = match result {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = pipe.send_blocking(Event::Error(e));
+                    continue;
+                }
+            };
+            let mut worker = Worker {
+                vault,
+                pipe,
+                session,
+                api: None,
+                active: String::new(),
+                history: None,
+                backoff: 2,
+                next: Instant::now(),
+                live: None,
+                generation: 0,
+                relay: false,
+                ready: false,
+                refresh_after: Instant::now(),
+                allowed: Default::default(),
+            };
+            worker.cached();
+            worker.establish();
+            loop {
+                match rx.recv_timeout(worker.next.saturating_duration_since(Instant::now())) {
+                    Ok(c) => worker.handle(c),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => worker.tick(),
+                }
+            }
+            worker.finish_live();
+            return;
+        }
     });
-    (tx, events)
+    (tx, sender, events)
 }

@@ -118,3 +118,51 @@ it('retains a Windows refresh rotation when the gateway fails and reuses it afte
   expect(stored).toBe('next-token');
   expect(window.dispatchEvent).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['empty JSON', () => reply({})],
+  ['missing refresh token', () => reply({ accessToken: 'access' })],
+  ['gateway sign-in page', () => new Response('Sign in to Wi-Fi', { status: 401 })],
+  ['offline', () => Promise.reject(new TypeError('Network unavailable'))],
+  ['server overload', () => reply({ error: { code: 'UNAVAILABLE' } }, 503)],
+])('keeps the original protected credential and proof on %s', async (_label, failure) => {
+  let saved: string | null = 'saved-refresh';
+  const desktop = { getSecret: async () => saved, setSecret: vi.fn(async (value: string | null) => { saved = value; }) };
+  vi.stubGlobal('window', { desktop, dispatchEvent: vi.fn() });
+  const fetch = vi.fn().mockImplementationOnce(failure).mockResolvedValueOnce(reply({ accessToken: 'new-access', refreshToken: 'renewed', csrf: 'proof' }));
+  vi.stubGlobal('fetch', fetch);
+  const api = await import('../apps/web/src/api');
+  await expect(api.maintainSession()).rejects.toThrow();
+  expect(saved).toContain('saved-refresh');
+  expect(JSON.parse(saved!).rotation.proof.length).toBe(43);
+  await api.maintainSession();
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual(JSON.parse(fetch.mock.calls[1][1].body));
+  expect(saved).toBe('renewed');
+  expect(desktop.setSecret).not.toHaveBeenCalledWith(null);
+  expect(window.dispatchEvent).not.toHaveBeenCalled();
+});
+
+it('does not rotate when the Windows or Android credential store cannot be read or written', async () => {
+  const locked = new Error('device temporarily locked');
+  const desktop = { getSecret: vi.fn().mockRejectedValueOnce(locked).mockResolvedValue('saved'), setSecret: vi.fn().mockRejectedValue(locked) };
+  vi.stubGlobal('window', { desktop, dispatchEvent: vi.fn() });
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const api = await import('../apps/web/src/api');
+  await expect(api.maintainSession()).rejects.toThrow('locked');
+  expect(desktop.setSecret).not.toHaveBeenCalled();
+  await expect(api.maintainSession()).rejects.toThrow('locked');
+  expect(fetch).not.toHaveBeenCalled();
+  expect(desktop.setSecret).not.toHaveBeenCalledWith(null);
+});
+
+it('still honors a definite native revocation from the renewal endpoint', async () => {
+  let saved: string | null = 'not-valid-anymore';
+  const desktop = { getSecret: async () => saved, setSecret: vi.fn(async (value: string | null) => { saved = value; }) };
+  vi.stubGlobal('window', { desktop, dispatchEvent: vi.fn() });
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply({ error: { code: 'REFRESH_INVALID' } }, 401)));
+  const api = await import('../apps/web/src/api');
+  await expect(api.maintainSession()).rejects.toThrow('Session expired');
+  expect(saved).toBeNull();
+  expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'dorham-session-revoked' }));
+});

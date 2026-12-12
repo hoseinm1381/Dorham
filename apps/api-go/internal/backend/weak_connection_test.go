@@ -85,3 +85,44 @@ func TestAttachmentResumesAcrossRequests(t *testing.T) {
 		t.Fatalf("resumed download HTTP %d: %s", w.Code, w.Body)
 	}
 }
+
+func TestOfflineRefreshKeepsProofUntilRotationOrRevocation(t *testing.T) {
+	a, _ := integrationApp(t)
+	_, sid, _, _ := integrationSession(a, true)
+	refresh := Token()
+	a.DB.Run("UPDATE sessions SET refresh_hash=? WHERE id=?", Hash(refresh), sid)
+	makeBody := func(token string) M { return M{"refreshToken": token, "requestId": ID(), "retryProof": Token()} }
+	call := func(b M, want int) M {
+		t.Helper()
+		r := integrationHTTP(a, "POST", "/api/v1/auth/refresh-safe", "", "", "", "capacitor://localhost", b)
+		if r.Code != want {
+			t.Fatalf("expected refresh status %d, received %d", want, r.Code)
+		}
+		return Obj(Parse(r.Body.String()))
+	}
+	b := makeBody(refresh)
+	first := call(b, 200)
+	until := N(a.DB.One("SELECT retry_until FROM refresh_recovery WHERE hash=?", Hash(refresh))["retry_until"])
+	if until < Now()+86400000 {
+		t.Fatal("offline recovery deadline too short")
+	}
+	a.DB.Run("UPDATE sessions SET access_expires=? WHERE id=?", Now()-60000, sid)
+	recovered := call(b, 200)
+	if first["accessToken"] == recovered["accessToken"] || first["refreshToken"] != recovered["refreshToken"] {
+		t.Fatal("invalid recovery")
+	}
+	if call(b, 200)["accessToken"] != recovered["accessToken"] {
+		t.Fatal("unstable retry")
+	}
+	if user, _ := a.resolveSession(Str(first, "accessToken")); user != nil {
+		t.Fatal("expired bearer was reactivated")
+	}
+	newer := makeBody(Str(recovered, "refreshToken"))
+	latest := call(newer, 200)
+	call(b, 401)
+	if user, _ := a.resolveSession(Str(latest, "accessToken")); user == nil {
+		t.Fatal("old request revoked the new rotation")
+	}
+	a.DB.Run("DELETE FROM sessions WHERE id=?", sid)
+	call(newer, 401)
+}

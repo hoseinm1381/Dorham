@@ -458,7 +458,7 @@ export function App() {
       if (!await connection || !active) return;
       try { await request('/auth/me'); if (active) await refresh(); }
      catch (cause: any) {
-       if (active && generation === sessionGeneration.current && cause?.status !== 401) setRestoringSession(true);
+       if (active && generation === sessionGeneration.current && !(cause?.status === 401 && cause?.code === 'UNAUTHENTICATED')) setRestoringSession(true);
      }
     }).catch(() => {}).finally(() => { if (active) setLoading(false); });
     window.addEventListener('online', resume);
@@ -469,7 +469,7 @@ export function App() {
     if (authReady || (!restoringSession && !snapshot?.me.id)) return;
     const timer = setInterval(() => {
       if ((!routeState() || routeState()?.phase === 'connected') && navigator.onLine !== false && document.visibilityState === 'visible') {
-        void request('/auth/me').then(refresh).catch(cause => { if (cause?.status === 401) setRestoringSession(false); });
+        void request('/auth/me').then(refresh).catch(cause => { if (cause?.status === 401 && cause?.code === 'UNAUTHENTICATED') setRestoringSession(false); });
       }
     }, 8000);
     return () => clearInterval(timer);

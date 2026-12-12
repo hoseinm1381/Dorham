@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 public class PreviewCheck{
  [DllImport("user32.dll")]public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpi);
  [DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
- public static IntPtr FindPreview(){return FindWindow(null,"Dorham 2.5 Preview");}
+ public static IntPtr FindPreview(){return FindWindow(null,"Dorham 2.5 Fixture");}
  public delegate bool EnumProc(IntPtr hwnd,IntPtr l);
  [DllImport("user32.dll")]public static extern bool EnumWindows(EnumProc cb,IntPtr l);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr hwnd,System.Text.StringBuilder buf,int max);
@@ -22,13 +22,13 @@ public class PreviewCheck{
  public static double Ram(){Mem m=new Mem();m.len=(uint)Marshal.SizeOf(m);GlobalMemoryStatusEx(ref m);return (m.total-m.avail)/1073741824.0;}
 }
 '@
-$exe=(Resolve-Path artifacts/gpui-target/debug/dorham-native.exe).Path
+$exe=(Resolve-Path artifacts/gpui-target/x86_64-pc-windows-msvc/debug/dorham-native.exe).Path
 $peak=[PreviewCheck]::Ram()
 if($peak -ge 15.5){throw 'RAM stop'}
 if(Get-Process dorham-native -ErrorAction SilentlyContinue){throw 'Preview already running'}
 $p=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -RedirectStandardError "$pwd/artifacts/gpui-smoke.err"
 try{
- for($i=0;$i -lt 36;$i++){
+ for($i=0;$i -lt $(if($env:DORHAM_FIXTURE_CALL){65}else{36});$i++){
  Start-Sleep -Milliseconds 100
  $peak=[Math]::Max($peak,[PreviewCheck]::Ram())
  if($peak -ge 15.5){throw 'RAM stop'}
@@ -60,7 +60,8 @@ try{
  $dc=$g.GetHdc()
  $printed=[PreviewCheck]::PrintWindow($h,$dc,2)
  $g.ReleaseHdc($dc)
- $bmp.Save("$pwd/artifacts/gpui-$width.png",[System.Drawing.Imaging.ImageFormat]::Png)
+ $scenario=if($env:DORHAM_FIXTURE_OFFLINE){"offline-"}elseif($env:DORHAM_FIXTURE_CALL){"call-"}else{""}
+ $bmp.Save("$pwd/artifacts/gpui-$scenario$width.png",[System.Drawing.Imaging.ImageFormat]::Png)
  $bmp.Save("$pwd/artifacts/gpui-smoke.png",[System.Drawing.Imaging.ImageFormat]::Png)
  $g.Dispose();$bmp.Dispose()
  }

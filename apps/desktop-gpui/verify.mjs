@@ -1,25 +1,33 @@
 // Run from the repository root after cargo test --no-run. Never connects to a hosted database.
 import {spawn,spawnSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdtempSync,existsSync} from "node:fs";
+import {mkdtempSync,existsSync,readFileSync} from "node:fs";
 import {resolve,join} from "node:path";
 import {tmpdir,freemem,totalmem} from "node:os";
 import {setTimeout as delay} from "node:timers/promises";
 import assert from "node:assert/strict";
 const exe=resolve(process.argv[2]||"");
+for(const [flag,key] of Object.entries({"--offline":"DORHAM_TEST_RESTART","--legacy":"DORHAM_TEST_LEGACY","--voice":"DORHAM_FIXTURE_CALL","--media":"DORHAM_MEDIA_TEST"}))if(process.argv.includes(flag))process.env[key]="1";
 assert.ok(process.argv[2] && existsSync(exe),"Supply the compiled Rust test binary");
 const dir=mkdtempSync(join(tmpdir(),"dorham-gpui-"));
 const host="http://127.0.0.1:38473";
 const ram=()=>(totalmem()-freemem())/2**30;
 let peak=ram(),test,aborted=false;
 assert.ok(peak<15.5,"RAM threshold reached");
-const server=spawn(resolve("apps/api-go/dist/dorham.exe"),[],{cwd:dir,windowsHide:true,stdio:"inherit",
- env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,DATA_DIR:dir,HOST:"127.0.0.1",SERVER_PORT:"38473",PUBLIC_URL:host,TTS_KEEP_WARM:"false"}});
+const useMedia=process.env.DORHAM_MEDIA_TEST==="1";
+const secret=crypto.randomUUID().replaceAll("-","")+crypto.randomUUID().slice(0,8);
+const turnSecret=crypto.randomUUID();
+const turn=useMedia ? spawn(resolve("artifacts/v250/fixture-turn.exe"),[],{cwd:dir,windowsHide:true,stdio:["pipe","ignore","inherit"],env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,DORHAM_FIXTURE_TURN:turnSecret}}):undefined;
+const media=useMedia ? spawn(resolve("artifacts/v250/livekit/livekit-server.exe"),[],{cwd:dir,windowsHide:true,stdio:["ignore","ignore","inherit"],env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,LIVEKIT_CONFIG:[
+"port: 38474","bind_addresses: [127.0.0.1]","rtc:","  node_ip: 127.0.0.1","  use_external_ip: false","  enable_loopback_candidate: true","  tcp_port: 38475","  udp_port: 38476","  ips:","    includes: [127.0.0.1/32]","keys:","  dorhamlocal: "+secret,"logging:",process.env.DORHAM_RTC_LOG==="1"?"  level: info":"  level: error"
+].join("\n")}}):undefined;
+const server=spawn(resolve(existsSync("artifacts/v250/dorham.exe")?"artifacts/v250/dorham.exe":"apps/api-go/dist/dorham.exe"),[],{cwd:dir,windowsHide:true,stdio:"inherit",
+ env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:dir,TMP:dir,DATA_DIR:dir,HOST:"127.0.0.1",SERVER_PORT:"38473",PUBLIC_URL:host,TTS_KEEP_WARM:"false",...(useMedia?{MEDIA_TRANSPORT:"livekit",LIVEKIT_URL:"ws://127.0.0.1:38474",LIVEKIT_API_URL:"http://127.0.0.1:38474",LIVEKIT_API_KEY:"dorhamlocal",LIVEKIT_API_SECRET:secret}:{})}});
 const guard=setInterval(()=>{
  peak=Math.max(peak,ram());
  if(peak>=15.5&&!aborted){
  aborted=true;
- for(const p of [test,server]) if(p?.pid && p.exitCode===null) p.kill();
+ for(const p of [test,server,media,turn]) if(p?.pid && p.exitCode===null) p.kill();
  }
 },100);
 try{
@@ -32,6 +40,16 @@ try{
  assert.equal(cfg.publicUrl,host);
  const own=spawnSync("netstat.exe",["-ano","-p","tcp"],{encoding:"utf8",windowsHide:true});
  assert.ok(own.stdout.split("\n").some(l=>l.includes("127.0.0.1:38473 ") && l.trim().split(/\s+/).at(-1)===String(server.pid) && l.includes("LISTENING")),"Local server did not own the port");
+ if(media){
+ for(let i=0;i<60;i++){
+ assert.equal(media.exitCode,null,"Local SFU stopped");
+ if(await fetch("http://127.0.0.1:38474/").then(r=>r.ok).catch(()=>false))break;
+ await delay(100);
+ }
+ const ports=spawnSync("netstat.exe",["-ano","-p","tcp"],{encoding:"utf8",windowsHide:true});
+ assert.ok(ports.stdout.split("\n").some(l=>l.includes("127.0.0.1:38474 ") && l.trim().split(/\s+/).at(-1)===String(media.pid) && l.includes("LISTENING")),"Local SFU did not own its port");
+ assert.ok(ports.stdout.split("\n").some(l=>l.includes("127.0.0.1:38477 ") && l.trim().split(/\s+/).at(-1)===String(turn.pid) && l.includes("LISTENING")),"Local TURN did not own its port");
+ }
  assert.ok(!aborted);
  if(process.argv[3]==="--window"){
  const password=crypto.randomUUID();
@@ -42,21 +60,38 @@ try{
  return res.json();
  }
  access=(await request("auth/register",{username:"preview_test",displayName:"Native QA",password})).accessToken;
- await request("servers",{name:"Studio"});
+ const studio=await request("servers",{name:"Studio"});
+ const icon=readFileSync(resolve("apps/web/public/icon-192.png"));
+ for(const path of ["profile/avatar","servers/"+studio.id+"/icon"]){
+ const form=new FormData();form.append("file",new Blob([icon],{type:"image/png"}),"studio.png");
+ const res=await fetch(host+"/api/v1/"+path,{method:"POST",headers:{"X-Request-Id":crypto.randomUUID(),"X-Dorham-Native":"1",Authorization:"Bearer "+access},body:form});
+ assert.ok(res.ok,path+" "+res.status);
+ }
+
  const room=(await request("bootstrap")).channels.find(c=>c.kind==="text");
- test=spawn("pwsh",["-NoProfile","-File",exe],{stdio:"inherit",windowsHide:true,env:{...process.env,DORHAM_FIXTURE_PASSWORD:password}});
+ test=spawn("pwsh",["-NoProfile","-File",exe],{stdio:"inherit",windowsHide:true,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret,DORHAM_FIXTURE_PROFILE:join(dir,"gpui"),DORHAM_FIXTURE_PASSWORD:password}});
  assert.equal((await once(test,"exit"))[0],0);
+ if(process.env.DORHAM_FIXTURE_CALL==="1"){assert.equal(readFileSync(join(dir,"gpui","voice-ok"),"utf8"),"connected");console.log("GPUI window joined the local voice room");}
  const rows=(await request("conversations/"+room.conversationId+"/messages")).messages;
  assert.deepEqual(rows.map(m=>m.content),["سلام از دورهم"]);
  console.log("Window login, draft isolation, send and server receipt passed");
+ if(process.env.DORHAM_TEST_RESTART==="1"){
+ const gone=once(server,"exit");server.kill();await gone;
+ test=spawn("pwsh",["-NoProfile","-File",exe],{stdio:"inherit",windowsHide:true,env:{...process.env,DORHAM_FIXTURE_PASSWORD:"",DORHAM_FIXTURE_OFFLINE:"1",DORHAM_FIXTURE_PROFILE:join(dir,"gpui")}});
+ assert.equal((await once(test,"exit"))[0],0);
+ assert.equal(readFileSync(join(dir,"gpui","offline-ok"),"utf8"),"restored");
+ console.log("Full process restart without a password or server restored account, last room, history and draft");
+ }
  }else{
- test=spawn(exe,["--include-ignored","--test-threads=1"],{stdio:"inherit",windowsHide:true,cwd:dir});
+ test=spawn(exe,["--include-ignored","--test-threads=1",...(process.env.DORHAM_TEST_FILTER?[process.env.DORHAM_TEST_FILTER]:[])],{stdio:"inherit",windowsHide:true,cwd:dir,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret}});
  const [status]=await once(test,"exit");
  assert.equal(status,0,"GPUI integration tests failed");
  }
 }finally{
  clearInterval(guard);
  if(server.exitCode===null)server.kill();
+ if(media?.exitCode===null)media.kill();
+ if(turn?.exitCode===null)turn.stdin.end();
  console.log("Peak system RAM",peak.toFixed(2),"GiB");
  if(aborted)throw new Error("Stopped at RAM limit");
 }
