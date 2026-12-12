@@ -481,9 +481,21 @@ fn table(
             .any(|entry| entry["id"] == session["id"])
     );
     let id = session["id"].clone();
+    assert!(super::lobbies::offers_join(
+        &channel_list,
+        &accounts[1].session.account,
+        channel,
+        text(&session, "id")
+    ));
     for seat in 1..game.min as usize {
         let watch = snapshot(&mut accounts[seat], &session);
         assert_eq!(watch["canPlay"], true);
+        assert!(super::lobbies::confirmed_seat(
+            &watch,
+            text(&session, "id"),
+            channel,
+            game.key
+        ));
         session = command(&mut accounts[seat], &watch, "join", None);
     }
     let lobby = snapshot(&mut accounts[0], &session);

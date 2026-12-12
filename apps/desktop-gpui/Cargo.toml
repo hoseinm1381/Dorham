@@ -1,6 +1,6 @@
 [package]
 name = "dorham-native"
-version = "2.5.0"
+version = "2.5.1"
 edition = "2024"
 publish = false
 
@@ -47,3 +47,5 @@ incremental = false
 
 [patch.crates-io]
 webrtc-sys = { path = "../../artifacts/gpui-native/webrtc-sys-0.4.0" }
+
+gpui-base = { path = "../../artifacts/gpui-native/gpui-base-0.13.0" }

@@ -1,6 +1,6 @@
 # Dorham for Windows 2.5
 
-The Windows port uses Rust, GPUI and Win32 with LiveKit for calls. The [2.5.0 Windows installer](https://dorhamapp.ir/downloads/2.5.0/Dorham-2.5.0-Windows-x64.exe) replaces the Tauri client. Exit Dorham from the system tray before manually installing. The installer stores the previous 2.3.1 installer in `%LOCALAPPDATA%\com.dorham.chat\recovery`. [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the previous source. For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
+The Windows port uses Rust, GPUI and Win32 with LiveKit for calls. The [2.5.1 Windows installer](https://dorhamapp.ir/downloads/2.5.1/Dorham-2.5.1-Windows-x64.exe) replaces the Tauri client. Exit Dorham from the system tray before manually installing. The installer stores the previous 2.5.0 installer in `%LOCALAPPDATA%\com.dorham.chat\recovery`. [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the previous source. For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
 
 ## Using the installed app and portable previews
 
@@ -8,6 +8,8 @@ Keep the extracted folder together and run `Dorham-2.5-Preview.exe`. Read [START
 
 - Choose a voice channel to join. Its chat bubble opens the conversation without joining. Use the microphone and headphones in the lower left. The connection indicator opens route, latency and audio diagnostics.
 - The right member list shows each online user's round trip to the chat server. Green is under 150 ms, amber is 150 through 299 ms and red starts at 300 ms. A dash means no sample is available. Offline users have no ping. The **Direct** and **Backup** labels describe the current connection. Open connection details for voice packet loss.
+- Leave voice and finish transfers before using **Settings → Windows & overlay → Updates**. Check for updates, download the release, then select **Install and restart**.
+- **Notifications → Show sender and message preview** controls whether Windows alerts include message text.
 - The gear opens account, appearance, voice, privacy, notifications, storage and Windows controls. Choose between the modern and legacy layouts.
 - Press Ctrl+K to find a conversation, Ctrl+I for unread messages, Ctrl+F to search and Ctrl+U to attach files. Drop files onto chat or paste a screenshot. In a call, choose **Share screen** to select a source and quality.
 - The preview leaves the existing installer and update channel alone. Account actions, messages and permission changes still go to the server you selected.
@@ -16,7 +18,7 @@ Keep the extracted folder together and run `Dorham-2.5-Preview.exe`. Read [START
 
 Windows DPAPI protects saved device credentials, pending refresh proofs, conversation snapshots, drafts and the send queue. The client never saves the account password. After one successful sign-in with a saved snapshot, open Dorham offline to read cached conversations, edit drafts and queue text. A lost connection, failed readiness probe or interrupted renewal retains the credential. The server still enforces account revocation and expiry. Explicit device sign-out removes the saved sign-in.
 
-The separate `installed` feature supports the previous client's protected settings format, including an interrupted rotation. It preserves unrelated settings. The previous window placement and overlay are imported on first use. A local download folder can carry over. Tauri preferences and drafts stored only inside WebView2 have no general import path yet. The migration starts with the mic muted and background shortcuts disabled until configured.
+The separate `installed` feature supports the previous client's protected settings format, including an interrupted rotation. It preserves unrelated settings. The previous window placement and overlay are imported on first use. A local download folder can carry over. Tauri preferences and drafts stored only inside WebView2 have no general import path yet. The migration starts with the mic muted. Global voice shortcuts work in other apps and games by default. Change them under **Windows & overlay → Shortcuts**.
 
 The official server gets up to 11 seconds per route. A slow start shows a collapsible indicator after 2.5 seconds. Custom deployments connect directly. Trying a different route is blocked during calls, edits and transfers. A failed HTTP request alone should not tear down a working voice connection.
 

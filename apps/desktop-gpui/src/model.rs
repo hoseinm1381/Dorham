@@ -97,6 +97,30 @@ pub struct Room {
     pub writable: bool,
 }
 impl Snapshot {
+    pub fn record_dm(&mut self, rooms: &mut [Room], id: &str, at: i64) {
+        let Some(dm) = self.dms.iter_mut().find(|d| d.id == id) else {
+            return;
+        };
+        if dm.last_message_at.is_some_and(|last| last >= at) {
+            return;
+        }
+        dm.last_message_at = Some(at);
+        let Some(index) = rooms.iter().position(|r| r.id == id) else {
+            return;
+        };
+        // Move only this conversation, preserving channel order and equal timestamps.
+        let first = rooms[..index]
+            .iter()
+            .rposition(|r| {
+                !r.server.is_empty()
+                    || self
+                        .dms
+                        .iter()
+                        .any(|d| d.id == r.id && d.last_message_at >= Some(at))
+            })
+            .map_or(0, |i| i + 1);
+        rooms[first..=index].rotate_right(1);
+    }
     pub fn rooms(&self) -> Vec<Room> {
         let mut out = vec![];
         for server in &self.servers {
@@ -119,7 +143,9 @@ impl Snapshot {
                 }
             }
         }
-        for dm in &self.dms {
+        let mut direct = self.dms.iter().collect::<Vec<_>>();
+        direct.sort_by_key(|d| std::cmp::Reverse(d.last_message_at));
+        for dm in direct {
             out.push(Room {
                 channel: String::new(),
                 icon: dm.user.avatar.clone(),
@@ -367,6 +393,20 @@ mod tests {
         assert!(rooms.iter().all(|r| !r.writable));
         assert_eq!(rooms[0].id, "n");
         assert_eq!(rooms[1].id, "d");
+    }
+    #[test]
+    fn recent_dms_follow_messages_and_ignore_late_replays() {
+        let mut s: Snapshot = serde_json::from_value(json!({"dms":[
+            {"id":"a","user":{}},{"id":"b","user":{},"lastMessageAt":3},{"id":"c","user":{},"lastMessageAt":5}
+        ]})).unwrap();
+        let mut rooms = s.rooms();
+        assert_eq!(rooms[0].id, "c");
+        s.record_dm(&mut rooms, "a", 4);
+        assert_eq!(rooms[1].id, "a");
+        s.record_dm(&mut rooms, "b", 6);
+        s.record_dm(&mut rooms, "a", 2);
+        assert_eq!(rooms[0].id, "b");
+        assert_eq!(rooms[2].id, "a");
     }
     #[test]
     fn merge_orders_edits_deduplicates_and_isolates() {

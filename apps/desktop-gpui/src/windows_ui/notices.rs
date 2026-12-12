@@ -14,6 +14,10 @@ pub(super) struct Identity {
     account: String,
     origin: String,
     login: u64,
+    // Any privacy/rule change invalidates visible and queued text, including
+    // a notification waiting behind an earlier Windows balloon.
+    previews: bool,
+    revision: u64,
 }
 pub(super) struct Target {
     identity: Identity,
@@ -88,6 +92,8 @@ impl Desktop {
             account: me.id.clone(),
             origin: self.origin.clone(),
             login: self.rt.id,
+            previews: self.preferences.message_previews,
+            revision: self.preferences.notice_revision,
         })
     }
     pub(super) fn accepts_notice(&self, t: &Target) -> bool {
@@ -113,8 +119,12 @@ impl Desktop {
         if !super::native::in_background(&self.windows.guard) {
             return;
         }
-        let mut title = line(&title);
-        let mut body = line(&body);
+        let mut title = line(if identity.previews { &title } else { "Dorham" });
+        let mut body = line(if identity.previews {
+            &body
+        } else {
+            self.tr("You have a new message.")
+        });
         if title[0] == 0 {
             title = line("Dorham")
         }
@@ -247,6 +257,8 @@ mod tests {
             account: "me".into(),
             origin: "one".into(),
             login: 9,
+            previews: true,
+            revision: 1,
         };
         let target = || Target {
             identity: me.clone(),
@@ -260,6 +272,20 @@ mod tests {
         assert!(click.valid(Some(&me), true));
         assert!(!click.valid(Some(&me), false));
         assert!(!click.valid(None, true));
+        assert!(!click.valid(
+            Some(&Identity {
+                previews: false,
+                ..me.clone()
+            }),
+            true
+        ));
+        assert!(!click.valid(
+            Some(&Identity {
+                revision: 2,
+                ..me.clone()
+            }),
+            true
+        ));
         assert!(!click.valid(
             Some(&Identity {
                 login: 10,

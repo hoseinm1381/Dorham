@@ -22,6 +22,9 @@ mod style;
 pub struct Preferences {
     pub messages: bool,
     pub desktop_alerts: bool,
+    pub message_previews: bool,
+    #[serde(skip)]
+    pub(crate) notice_revision: u64,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     alerts: HashMap<String, alerts::Rule>,
     pub voice: bool,
@@ -36,6 +39,8 @@ impl Default for Preferences {
         Self {
             messages: true,
             desktop_alerts: true,
+            message_previews: true,
+            notice_revision: 0,
             alerts: HashMap::new(),
             voice: true,
             volume: 75,

@@ -137,14 +137,15 @@ impl Preferences {
             // chooses the native defaults or records their own shortcut.
             if migrating || path.try_exists().unwrap_or(true) {
                 initial.keys.mode = keys::Mode::Toggle;
-                initial.keys.background = false;
             }
             initial
         });
         prefs.overlay.clean();
+        prefs.keys.migrate_scope();
         if !prefs.keys.valid() {
             prefs.keys = keys::Preferences {
                 mode: prefs.keys.mode,
+                background: prefs.keys.background,
                 ..Default::default()
             }
         }
@@ -163,6 +164,7 @@ impl Preferences {
 type Preview = (paint::Scene, Arc<gpui::Image>, f32, f32);
 pub struct Integration {
     shared: Shared,
+    shortcut_focus: gpui::FocusHandle,
     guard: Guard,
     tx: Sender<Event>,
     prefs: Preferences,
@@ -191,6 +193,7 @@ impl Integration {
         let mut value = Self {
             tx,
             shared: Shared::default(),
+            shortcut_focus: cx.focus_handle(),
             guard: Guard::default(),
             prefs: Preferences::load(),
             displays: vec![],
@@ -710,7 +713,7 @@ mod tests {
         assert_eq!(initial.overlay.scale, 120);
         assert_eq!(initial.overlay.monitor, Some(2));
         assert_eq!(initial.keys.mode, keys::Mode::Toggle);
-        assert!(!initial.keys.background);
+        assert!(initial.keys.background);
         let current = dir.join("windows.json");
         fs::write(
             &current,

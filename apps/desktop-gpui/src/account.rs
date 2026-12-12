@@ -470,6 +470,14 @@ impl Desktop {
                     let _ = self.tx.send(Command::Reload);
                 }
                 "conversation:event" => {
+                    if data["kind"] == "message"
+                        && let (Some(id), Some(at)) = (
+                            data["conversationId"].as_str(),
+                            data["payload"]["createdAt"].as_i64(),
+                        )
+                    {
+                        self.snapshot.record_dm(&mut self.rooms, id, at);
+                    }
                     if let Some((title, body)) = self.settings_alert(&data, w) {
                         self.sound_cue("message");
                         if self.preferences.desktop_alerts

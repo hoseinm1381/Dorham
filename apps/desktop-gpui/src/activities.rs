@@ -18,6 +18,7 @@ mod drawing;
 #[cfg(test)]
 mod fixtures;
 mod guide;
+mod lobbies;
 mod music;
 mod player;
 mod playlists;
@@ -74,6 +75,7 @@ impl Default for Preferences {
 pub struct Activities {
     pub preferences: Preferences,
     pub directory: Value,
+    lobbies: lobbies::LobbyState,
     connected: bool,
     channel: String,
     watch: String,
@@ -250,6 +252,7 @@ impl Desktop {
         if !p.target["serverId"].is_string() {
             p.target["serverId"] = json!(self.activity_server())
         }
+        self.activity.lobbies.join = None;
         self.activity.last_fetch = None;
         self.activity.pending = None;
         self.activity.refresh = None;
@@ -451,6 +454,8 @@ impl Desktop {
         if !self.activity_in_room() || self.panel.busy {
             return;
         }
+        // A manual retry reloads the board, never an earlier seat request.
+        self.activity.lobbies.join = None;
         if let Some(path) = activity_path(&self.panel) {
             self.panel_request("act-load", "GET", path, None, cx)
         } else {
@@ -485,7 +490,10 @@ impl Desktop {
                 self.accept_game(value, w, cx);
                 return;
             }
-            "activity-games" => self.activity.directory = value.clone(),
+            "activity-games" => {
+                self.activity.lobbies.request.clear();
+                self.set_game_directory(value.clone())
+            }
             "activity-music" => {
                 let before = &self.panel.data["state"];
                 let next = &value["state"];
@@ -515,7 +523,10 @@ impl Desktop {
         }
         self.activity.pending = None;
         match action {
-            "act-load" => self.receive_activity(value, w, cx),
+            "act-load" => {
+                self.receive_activity(value, w, cx);
+                self.complete_lobby_join(cx)
+            }
             "act-create" => {
                 let id = text(&value, "id");
                 if !safe_key(id) {
@@ -573,12 +584,13 @@ impl Desktop {
             self.receive_audio(key, r, cx);
             return;
         }
-        if let Some(ch) = tag.strip_prefix("activity/directory/") {
-            if self.rt.call.channel == ch
-                && let Ok(v) = r
-            {
-                self.activity.directory = v;
-                cx.notify()
+        if tag.starts_with("activity/directory/") {
+            if tag == self.activity.lobbies.request {
+                self.activity.lobbies.request.clear();
+                if let Ok(data) = r {
+                    self.set_game_directory(data);
+                    cx.notify()
+                }
             }
             return;
         }
@@ -690,15 +702,13 @@ impl Desktop {
             self.background_activity()
         }
     }
-    fn refresh_directory(&self) {
+    fn refresh_directory(&mut self) {
         let id = &self.rt.call.channel;
         if self.activity_ready() {
-            self.request(
-                &format!("activity/directory/{id}"),
-                "GET",
-                games_path(id),
-                None,
-            )
+            self.activity.lobbies.request =
+                format!("activity/directory/{id}/{}", uuid::Uuid::new_v4());
+            self.activity.lobbies.requested = Some(Instant::now());
+            self.request(&self.activity.lobbies.request, "GET", games_path(id), None)
         }
     }
     pub fn activity_tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -716,6 +726,7 @@ impl Desktop {
                 self.activity.last_speech = None;
                 self.activity.channel = channel.clone()
             }
+            self.activity.lobbies = Default::default();
             self.activity.connected = active;
             self.activity.changed = active;
             self.activity.watch.clear();
@@ -724,6 +735,7 @@ impl Desktop {
                 self.refresh_directory()
             }
         }
+        self.lobby_tick(cx);
         self.sound_tick();
         self.music_tick(cx);
         let watching = if active

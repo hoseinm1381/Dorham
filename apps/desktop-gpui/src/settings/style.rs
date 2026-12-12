@@ -144,7 +144,9 @@ pub(super) fn persian(key: &str) -> &str {
         "The direct connection failed. Dorham switched to the backup route." => {
             "اتصال مستقیم برقرار نشد. دورهم از مسیر پشتیبان متصل شد."
         }
-        "Chat server round trip on the fastest recent connection. Voice latency can differ." => "زمان رفت‌وبرگشت تا سرور گفت‌وگو در سریع‌ترین اتصال اخیر است. تأخیر صدا ممکن است متفاوت باشد.",
+        "Chat server round trip on the fastest recent connection. Voice latency can differ." => {
+            "زمان رفت‌وبرگشت تا سرور گفت‌وگو در سریع‌ترین اتصال اخیر است. تأخیر صدا ممکن است متفاوت باشد."
+        }
         "Backup" => "پشتیبان",
         "Switch to backup" => "اتصال از مسیر پشتیبان",
         "Custom server" => "سرور سفارشی",
@@ -156,11 +158,15 @@ pub(super) fn persian(key: &str) -> &str {
         "Welcome to {channel}" => "به {channel} خوش آمدید",
         "Attach files" => "پیوست فایل",
         "View transfers and limits" => "نمایش انتقال‌ها و محدودیت‌ها",
-        "Enter to send · Shift + Enter for a new line" => "برای ارسال Enter و برای خط تازه Shift + Enter را بزنید",
+        "Enter to send · Shift + Enter for a new line" => {
+            "برای ارسال Enter و برای خط تازه Shift + Enter را بزنید"
+        }
         "{names} are typing…" => "{names} در حال نوشتن هستند…",
         "Several people are typing…" => "چند نفر در حال نوشتن هستند…",
         "Emoji" => "شکلک",
-        "Offline · Saved messages are available. Reconnecting…" => "آفلاین · پیام‌های ذخیره‌شده در دسترس‌اند. در حال اتصال دوباره…",
+        "Offline · Saved messages are available. Reconnecting…" => {
+            "آفلاین · پیام‌های ذخیره‌شده در دسترس‌اند. در حال اتصال دوباره…"
+        }
         "Open chat without joining" => "باز کردن گفتگو بدون ورود به تماس",
         "TTS" => "خواندن متن",
         "Unmute TTS" => "فعال کردن صدای متن",
@@ -320,7 +326,9 @@ pub(super) fn persian(key: &str) -> &str {
         "Change language" => "تغییر زبان",
         "Pending messages" => "پیام‌های در انتظار",
         "Notification volume" => "بلندی صدای اعلان‌ها",
-        "Windows notifications without message previews" => "اعلان‌های ویندوز بدون نمایش متن پیام",
+        "Windows notifications" => "اعلان‌های ویندوز",
+        "Show sender and message preview" => "نمایش فرستنده و پیش‌نمایش پیام",
+        "Sent an attachment." => "پیوستی فرستاد.",
         "Message sounds" => "صدای پیام‌ها",
         "Chat notifications" => "اعلان‌های گفتگو",
         "You have a new message." => "پیام جدیدی دارید.",

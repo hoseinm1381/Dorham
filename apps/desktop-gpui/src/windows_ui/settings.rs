@@ -28,6 +28,7 @@ fn decode(choices: &Value) -> Result<Preferences, String> {
     overlay.clean();
     let mut key_value = choices.clone();
     key_value["enabled"] = choices["hotkeys"].clone();
+    key_value["scopeSaved"] = json!(true);
     let keys: keys::Preferences =
         serde_json::from_value(key_value).map_err(|_| "Check your shortcut choices.")?;
     if !keys.valid() {
@@ -104,7 +105,8 @@ fn shortcut(key: &'static str, title: &'static str, s: &Panel, cx: &Context<Desk
                 v.panel.notice.clear();
                 v.panel.choices["capture"] = if active { Value::Null } else { json!(key) };
                 if !active {
-                    v.composer.update(cx, |buf, cx| buf.focus(w, cx))
+                    v.panel.choices["capsWhenArmed"] = json!(w.capslock().on);
+                    v.windows.shortcut_focus.focus(w, cx)
                 }
                 cx.notify()
             })),
@@ -228,8 +230,7 @@ impl Desktop {
                 s.error = error
             }
         } else {
-            s.error =
-                "Try a letter, number or function key, with Ctrl, Alt or Shift if needed.".into();
+            s.error = "Try Caps Lock, a letter, a symbol, a function key or a numpad key.".into();
         }
         cx.notify();
         true
@@ -436,13 +437,19 @@ impl Desktop {
                     .child(shortcut("deaf", "Deafen / undeafen", s, cx))
             })
             .child(
-                s.toggle("background", "Use shortcuts in other apps and games", cx)
-                    .py_1(),
+                s.toggle(
+                    "background",
+                    "Global shortcuts · work in games and other apps",
+                    cx,
+                )
+                .py_1(),
             )
             .child(hint(if s.choices["capture"].is_string() {
-                "Press your shortcut now. Escape cancels recording."
+                "Press a key or combination now. Escape cancels."
+            } else if s.choices["background"] == false {
+                "Shortcuts only work when Dorham is in focus."
             } else {
-                "Choose a shortcut to change it. Single letters are ignored while typing in Dorham."
+                "Click a shortcut to change it. Try Caps Lock, −, * or /. Numpad keys are separate."
             }))
     }
     fn desktop_settings(&self, s: &Panel, cx: &Context<Self>) -> Div {
@@ -625,7 +632,31 @@ impl Desktop {
             button("done-windows", "Done", true)
                 .on_click(cx.listener(|v, _, w, cx| v.close_panel(w, cx)))
         };
-        d.gap_2()
+        d.track_focus(&self.windows.shortcut_focus)
+            .on_modifiers_changed(
+                cx.listener(|v, event: &gpui::ModifiersChangedEvent, w, cx| {
+                    // GPUI sends Caps Lock as a modifier update, never a KeyDown.
+                    let s = &mut v.panel;
+                    let field = text(&s.choices, "capture").to_owned();
+                    if s.kind != "windows"
+                        || s.choices["tab"] != "keys"
+                        || !matches!(field.as_str(), "voice" | "mute" | "deaf")
+                        || !w.is_window_active()
+                        || s.choices["capsWhenArmed"] == event.capslock.on
+                    {
+                        return;
+                    }
+                    s.choices["capsWhenArmed"] = json!(event.capslock.on);
+                    if let Some(binding) = keys::Binding::caps_lock(event.modifiers) {
+                        s.choices[field] = json!(binding);
+                        s.choices["capture"] = Value::Null;
+                        s.error = decode(&s.choices).err().unwrap_or_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .gap_2()
             .p_3()
             .overflow_hidden()
             .child(tabs)

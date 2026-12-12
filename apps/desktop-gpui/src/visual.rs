@@ -347,6 +347,9 @@ impl Desktop {
                     .child(icon("users", 15., secondary))
                     .child(label(self.tr("IN THIS SPACE")).text_color(rgb(secondary))),
             );
+        if let Some(lobbies) = self.lobby_members(false, cx) {
+            panel = panel.child(lobbies);
+        }
         for online in [true, false] {
             let rows = self
                 .members
@@ -424,6 +427,8 @@ impl Desktop {
     }
     pub(super) fn top(&self, room: Option<&Room>, cx: &Context<Self>, width: Pixels) -> Div {
         let palette = self.palette();
+        let lobby_notice = self.lobby_notice(cx);
+        let has_notice = lobby_notice.is_some();
         let r = room
             .map(|r| r.title.clone())
             .unwrap_or(self.tr("Messages").into());
@@ -489,7 +494,8 @@ impl Desktop {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(width >= px(950.), |d| {
+                    .when_some(lobby_notice, |d, notice| d.child(notice))
+                    .when(!has_notice && width >= px(950.), |d| {
                         d.child(
                             label(self.tr(if room.is_some_and(|r| r.voice) {
                                 "Voice channel text chat"

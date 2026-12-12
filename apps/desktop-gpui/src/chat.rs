@@ -179,6 +179,8 @@ impl Desktop {
         match response {
             Ok(m) => {
                 if p.edit.is_none() && self.snapshot.dms.iter().any(|d| d.id == p.room) {
+                    self.snapshot
+                        .record_dm(&mut self.rooms, &p.room, m.created_at);
                     self.sound_cue("sent")
                 }
                 self.chat

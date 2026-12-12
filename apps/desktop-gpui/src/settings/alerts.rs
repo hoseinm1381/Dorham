@@ -1,6 +1,6 @@
-//! Share filtering between the Windows tray and the sound cue. The tray may
-//! appear on the lock screen, so never put untrusted message text, author,
-//! room, attachment or server names in the notification.
+//! Filter once for both the Windows tray and sound cue. User text is only
+//! rendered in an enabled preview, after checking the recipient and room.
+//! The Windows layer handles UTF-16 limits, lock state and screen sharing.
 use super::*;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +53,8 @@ impl Preferences {
         if id.is_empty()
             || author.is_empty()
             || author == me.id
+            || message.get("conversationId").is_some_and(|room| room != id)
+            || message["editedAt"].as_i64().is_some_and(|time| time > 0)
             || message["deleted"] == true
             || message["author"]["deleted"] == true
             || message["sequence"].as_u64() != Some(seq)
@@ -67,7 +69,12 @@ impl Preferences {
             .find(|c| c.conversation_id.as_deref() == Some(id));
         let dm = snapshot.dms.iter().find(|dm| dm.id == id);
         if channel.is_some_and(|c| c.permissions["view"] == false)
-            || dm.is_some_and(|d| d.blocked || d.blocked_by_me || d.user.deleted)
+            || dm.is_some_and(|d| {
+                d.blocked
+                    || d.blocked_by_me
+                    || d.user.deleted
+                    || (!d.user.id.is_empty() && d.user.id != author)
+            })
         {
             return false;
         }
@@ -85,6 +92,39 @@ impl Preferences {
     }
 }
 
+fn notification_copy(
+    message: &Value,
+    previews: bool,
+    generic: &str,
+    attachment: &str,
+) -> (String, String) {
+    if !previews {
+        return ("Dorham".into(), generic.to_owned());
+    }
+    let sender = &message["author"];
+    let display = text(sender, "displayName").trim();
+    let name = if display.is_empty() {
+        text(sender, "username").trim()
+    } else {
+        display
+    };
+    let title = if name.is_empty() {
+        "Dorham".to_owned()
+    } else {
+        format!("Dorham · {name}")
+    };
+    let content = text(message, "content").trim();
+    // Attachment URLs and filenames may disclose private information.
+    let body = if !content.is_empty() {
+        content
+    } else if !items(&message["attachments"]).is_empty() {
+        attachment
+    } else {
+        generic
+    };
+    (title, body.to_owned())
+}
+
 impl Desktop {
     pub fn settings_alert(&self, data: &Value, w: &Window) -> Option<(String, String)> {
         let visible = data["conversationId"] == self.current
@@ -99,9 +139,11 @@ impl Desktop {
         self.preferences
             .should_notify(&self.snapshot, data, visible, vault::now())
             .then(|| {
-                (
-                    "Dorham".to_owned(),
-                    self.tr("You have a new message.").to_owned(),
+                notification_copy(
+                    &data["payload"],
+                    self.preferences.desktop_alerts && self.preferences.message_previews,
+                    self.tr("You have a new message."),
+                    self.tr("Sent an attachment."),
                 )
             })
     }
@@ -163,6 +205,7 @@ impl Desktop {
                 } else {
                     v.preferences.alerts.remove(&id);
                 }
+                v.preferences.notice_revision = v.preferences.notice_revision.wrapping_add(1);
                 v.save_local(cx);
                 cx.notify()
             },
@@ -333,6 +376,50 @@ mod tests {
         (snapshot, event)
     }
 
+    #[test]
+    fn windows_previews_use_the_sender_and_message_unless_hidden() {
+        let msg =
+            json!({"author":{"displayName":"  پارسا  ","username":"other"},"content":"  سلام 💬 "});
+        let show = super::notification_copy(&msg, true, "New message", "Attachment");
+        assert_eq!(show.0, "Dorham · پارسا");
+        assert_eq!(show.1, "سلام 💬");
+        let hidden = super::notification_copy(&msg, false, "New message", "Attachment");
+        assert_eq!(hidden.0, "Dorham");
+        assert_eq!(hidden.1, "New message");
+        let file = json!({"author":{"username":"Max"},"attachments":[{"name":"private.png"}]});
+        let shown = super::notification_copy(&file, true, "New message", "Attachment");
+        assert_eq!(shown.0, "Dorham · Max");
+        assert_eq!(shown.1, "Attachment");
+    }
+    #[test]
+    fn existing_users_get_previews_without_overriding_disabled_notifications() {
+        let current: Preferences = serde_json::from_value(json!({"desktop_alerts":true})).unwrap();
+        assert!(current.message_previews && current.desktop_alerts);
+        let disabled: Preferences =
+            serde_json::from_value(json!({"desktop_alerts":false})).unwrap();
+        assert!(!disabled.desktop_alerts);
+        let restored: Preferences =
+            serde_json::from_value(json!({"desktop_alerts":true,"message_previews":false}))
+                .unwrap();
+        assert!(!restored.message_previews);
+        let saved = serde_json::to_value(restored).unwrap();
+        assert_eq!(saved["message_previews"], false);
+        assert!(saved.get("notice_revision").is_none());
+    }
+    #[test]
+    fn mismatched_room_author_or_edited_message_cannot_open_a_preview() {
+        let (snapshot, mut event) = fixture();
+        let prefs = Preferences::default();
+        event["conversationId"] = json!("dm");
+        event["payload"]["conversationId"] = json!("wrong");
+        assert!(!prefs.should_notify(&snapshot, &event, false, 0));
+        event["payload"]["conversationId"] = json!("dm");
+        event["payload"]["editedAt"] = json!(123);
+        assert!(!prefs.should_notify(&snapshot, &event, false, 0));
+        event["payload"]["editedAt"] = Value::Null;
+        event["payload"]["author"]["id"] = json!("different");
+        assert!(!prefs.should_notify(&snapshot, &event, false, 0));
+    }
     #[test]
     fn only_dm_and_personal_mentions_are_important_by_default() {
         let (snapshot, mut event) = fixture();

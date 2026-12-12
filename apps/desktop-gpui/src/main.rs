@@ -416,7 +416,10 @@ impl Desktop {
                     self.request(
                         "features",
                         "GET",
-                        "/features?platform=windows&version=2.5.0",
+                        concat!(
+                            "/features?platform=windows&version=",
+                            env!("CARGO_PKG_VERSION")
+                        ),
                         None,
                     )
                 }

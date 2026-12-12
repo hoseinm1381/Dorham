@@ -46,3 +46,31 @@ if(!existsSync(cpp)||!readFileSync(cpp,"utf8").includes(marker)){
     writeFileSync(cpp,old.replace("namespace livekit_ffi {",'extern "C" bool dorham_local_turn();\n\nnamespace livekit_ffi {').replace(anchor,code+anchor));
 }
 console.log("Prepared native local TURN support");
+
+// GPUI's default caret search assumes glyphs advance left to right.
+const base="gpui-base-0.13.0";
+const pinned="32a77e3d0a9fd6527d9616a1ede22460a8e7f94b5ce3b4873aa2c7aa2c823856";
+const local=resolve(dirname(source),base+".crate");
+const saved=resolve(parent,base+".crate");
+if(!existsSync(local)&&!existsSync(saved)){
+    assert.ok(!process.argv.includes("--offline"),"Missing pinned gpui-base");
+    const r=await fetch("https://static.crates.io/crates/gpui-base/"+base+".crate");
+    assert.ok(r.ok);
+    const data=Buffer.from(await r.arrayBuffer());
+    assert.equal(createHash("sha256").update(data).digest("hex"),pinned);
+    writeFileSync(saved,data);
+}
+const pkg=existsSync(local)?local:saved;
+assert.equal(createHash("sha256").update(readFileSync(pkg)).digest("hex"),pinned);
+const folder=resolve(parent,base,"src/input/editor/display_map");
+const target=resolve(folder,"inline_line.rs");
+const patch=readFileSync(resolve(root,"apps/desktop-gpui/rtl-caret.rs"),"utf8");
+if(!existsSync(target)||!readFileSync(target,"utf8").endsWith(patch)){
+    execFileSync("tar",["-xzf",pkg,"-C",parent],{windowsHide:true});
+    const raw=readFileSync(target,"utf8");
+    const x="Content::Text(line) => line.x_for_index(ix),";
+    const hit="Content::Text(line) => line.closest_index_for_x(x),";
+    assert.ok(raw.includes(x)&&raw.includes(hit));
+    writeFileSync(target,raw.replace(x,"Content::Text(line) => bidi_stops(line).and_then(|v| v.into_iter().rev().find(|(i,_)| *i <= ix)).map_or_else(|| line.x_for_index(ix), |(_,x)| x),")
+        .replace(hit,"Content::Text(line) => bidi_stops(line).and_then(|v| v.into_iter().min_by(|a,b| f32::from(a.1-x).abs().total_cmp(&f32::from(b.1-x).abs()))).map_or_else(|| line.closest_index_for_x(x), |(i,_)| i),")+"\n"+patch);
+}

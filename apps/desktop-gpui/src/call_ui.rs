@@ -368,6 +368,11 @@ impl Desktop {
         let Some(room) = self.directory(&r.channel) else {
             return d;
         };
+        if self.rt.call.channel == r.channel
+            && let Some(lobbies) = self.lobby_members(true, cx)
+        {
+            d = d.child(lobbies);
+        }
         let users = self.voice_members(room);
         for (person, m) in users {
             if person.id == "dorham-music" {
@@ -972,14 +977,7 @@ impl Desktop {
             )
             .child(muted(self.tr(details)));
         if matches!(kind, Prompt::Audio) {
-            body = body.child(self.audio_form(cx)).child(
-                button("logout", self.tr("Sign out"), false).on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.rt.prompt = Some(Prompt::Logout);
-                        cx.notify()
-                    },
-                )),
-            );
+            body = body.child(self.audio_form(cx));
         }
         let footer = div()
             .flex()

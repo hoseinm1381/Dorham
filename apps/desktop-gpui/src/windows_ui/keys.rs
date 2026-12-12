@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::sync::{OnceLock, atomic::Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::{
-    Input::KeyboardAndMouse::GetAsyncKeyState, WindowsAndMessaging::GetForegroundWindow,
+    Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState},
+    WindowsAndMessaging::GetForegroundWindow,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -27,10 +28,27 @@ pub(super) struct Binding {
 fn map() -> &'static HashMap<String, i32> {
     static MAP: OnceLock<HashMap<String, i32>> = OnceLock::new();
     MAP.get_or_init(|| {
-        serde_json::from_str(include_str!(
+        let mut keys: HashMap<String, i32> = serde_json::from_str(include_str!(
             "../../../../packages/contracts/src/voice-keys.json"
         ))
-        .expect("voice keys")
+        .expect("voice keys");
+        // The shared Tauri contract lists keypad operators but omits their
+        // main keyboard counterparts. These are Windows virtual keys.
+        for (name, code) in [
+            ("Semicolon", 0xba),
+            ("Equal", 0xbb),
+            ("Comma", 0xbc),
+            ("Minus", 0xbd),
+            ("Period", 0xbe),
+            ("Slash", 0xbf),
+            ("BracketLeft", 0xdb),
+            ("Backslash", 0xdc),
+            ("BracketRight", 0xdd),
+            ("Quote", 0xde),
+        ] {
+            keys.insert(name.to_owned(), code);
+        }
+        keys
     })
 }
 impl Binding {
@@ -57,11 +75,36 @@ impl Binding {
             title.push_str("Shift + ")
         }
         let code = self.code().unwrap_or("Unassigned");
-        title.push_str(
-            code.strip_prefix("Key")
-                .or_else(|| code.strip_prefix("Digit"))
-                .unwrap_or(code),
-        );
+        if let Some(num) = code.strip_prefix("Numpad") {
+            title.push_str("Num ");
+            title.push_str(match num {
+                "Multiply" => "*",
+                "Subtract" => "-",
+                "Divide" => "/",
+                "Add" => "+",
+                "Decimal" => ".",
+                _ => num,
+            });
+        } else {
+            title.push_str(match code {
+                "CapsLock" => "Caps Lock",
+                "Digit8" if self.modifiers & 4 != 0 => "8 (*)",
+                "Semicolon" => ";",
+                "Equal" => "=",
+                "Comma" => ",",
+                "Minus" => "-",
+                "Period" => ".",
+                "Slash" => "/",
+                "BracketLeft" => "[",
+                "Backslash" => "\\",
+                "BracketRight" => "]",
+                "Quote" => "'",
+                _ => code
+                    .strip_prefix("Key")
+                    .or_else(|| code.strip_prefix("Digit"))
+                    .unwrap_or(code),
+            });
+        }
         title
     }
     fn valid(self) -> bool {
@@ -71,13 +114,59 @@ impl Binding {
             && !(self.modifiers & 3 == 3 && self.key == 46)
     }
     pub fn record(keystroke: &gpui::Keystroke) -> Option<Self> {
-        let m = keystroke.modifiers;
+        // GetKeyState is synchronized with the current UI key message.
+        // GPUI translates VK_DIVIDE and VK_OEM_2 to the same "/" string.
+        Self::from_key(&keystroke.key, keystroke.modifiers, |key| {
+            !cfg!(any(test, feature = "loopback-test")) && unsafe { GetKeyState(key) < 0 }
+        })
+    }
+    pub fn caps_lock(m: gpui::Modifiers) -> Option<Self> {
+        Self::from_key("CapsLock", m, |_| false)
+    }
+    fn from_key(key: &str, m: gpui::Modifiers, down: impl Fn(i32) -> bool) -> Option<Self> {
         if m.platform || m.function {
             return None;
         }
-        let key = keystroke.key.as_str();
+        let mut modifiers = (m.control as u8) | ((m.alt as u8) << 1) | ((m.shift as u8) << 2);
+        let keypad = match key {
+            "*" => Some(106),
+            "+" => Some(107),
+            "-" => Some(109),
+            "." | "," => Some(110),
+            "/" => Some(111),
+            s if s.len() == 1 && s.as_bytes()[0].is_ascii_digit() => {
+                Some(96 + i32::from(s.as_bytes()[0] - b'0'))
+            }
+            _ => None,
+        };
+        if let Some(key) = keypad.filter(|&vk| down(vk)) {
+            return Some(Self { key, modifiers });
+        }
+        // Shift is folded into the character by the GPUI Windows backend.
+        // The actual global binding must still test the physical modifier.
+        let shifted = "!@#$%^&*()_+{}|:\"<>?~";
+        let plain = "1234567890-=[]\\;',./\x60";
+        let key = if key.len() == 1
+            && let Some(i) = shifted.find(key)
+        {
+            modifiers |= 4;
+            &plain[i..i + 1]
+        } else {
+            key
+        };
         let code = match key {
             "space" | " " => "Space".to_owned(),
+            "caps-lock" | "caps_lock" | "caps lock" => "CapsLock".to_owned(),
+            "-" => "Minus".to_owned(),
+            "/" => "Slash".to_owned(),
+            "=" => "Equal".to_owned(),
+            ";" => "Semicolon".to_owned(),
+            "," => "Comma".to_owned(),
+            "." => "Period".to_owned(),
+            "[" => "BracketLeft".to_owned(),
+            "]" => "BracketRight".to_owned(),
+            "\\" => "Backslash".to_owned(),
+            "'" => "Quote".to_owned(),
             "up" | "down" | "left" | "right" => format!("Arrow{key}"),
             "\x60" | "~" => "Backquote".to_owned(),
             s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic() => format!("Key{s}"),
@@ -85,14 +174,11 @@ impl Binding {
             _ => key.to_owned(),
         };
         let key = *map().iter().find(|(k, _)| k.eq_ignore_ascii_case(&code))?.1;
-        let result = Self {
-            key,
-            modifiers: (m.control as u8) | ((m.alt as u8) << 1) | ((m.shift as u8) << 2),
-        };
+        let result = Self { key, modifiers };
         result.valid().then_some(result)
     }
     fn during_text(self) -> bool {
-        self.modifiers & 3 != 0 || (112..=123).contains(&self.key)
+        self.modifiers & 3 != 0 || matches!(self.key, 20 | 106 | 107 | 109..=123)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +186,8 @@ impl Binding {
 pub(super) struct Preferences {
     pub mode: Mode,
     pub background: bool,
+    #[serde(default)]
+    pub scope_saved: bool,
     pub voice: Binding,
     pub mute: Binding,
     pub deaf: Binding,
@@ -110,6 +198,7 @@ impl Default for Preferences {
         Self {
             mode: Mode::Open,
             background: true,
+            scope_saved: true,
             voice: Binding::chord(b'V'),
             mute: Binding::chord(b'M'),
             deaf: Binding::chord(b'D'),
@@ -118,6 +207,24 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub fn migrate_scope(&mut self) {
+        if self.scope_saved {
+            return;
+        }
+        self.scope_saved = true;
+        // 2.5 imported Tauri with a muted join and background disabled. Saving
+        // an unrelated overlay preference could freeze that implicit default.
+        // Leave customized bindings and future explicit opt-outs alone.
+        if *self
+            == (Self {
+                mode: Mode::Toggle,
+                background: false,
+                ..Default::default()
+            })
+        {
+            self.background = true;
+        }
+    }
     // The global worker performs the action. Suppress the matching in-app
     // command, e.g. Ctrl+Shift+V must not also paste into the composer.
     pub fn consumes(&self, binding: Binding) -> bool {
@@ -271,6 +378,97 @@ pub(super) fn run(shared: Shared, guard: Guard, events: async_channel::Sender<Ev
 #[cfg(test)]
 mod tests {
     use super::{Binding, Edge, Mode, Preferences};
+    use gpui::Modifiers;
+    #[test]
+    fn caps_lock_uses_the_physical_press_and_keeps_modifiers() {
+        let caps = Binding::caps_lock(Modifiers::default()).unwrap();
+        assert_eq!(caps.key, 20);
+        assert_eq!(caps.format(), "Caps Lock");
+        assert!(caps.during_text());
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            Binding::caps_lock(ctrl).unwrap().format(),
+            "Ctrl + Caps Lock"
+        );
+        assert!(
+            Binding::caps_lock(Modifiers {
+                platform: true,
+                ..Default::default()
+            })
+            .is_none()
+        );
+    }
+    #[test]
+    fn keyboard_symbols_and_keypad_operators_have_distinct_bindings() {
+        for (symbol, keyboard, shift, keypad, label) in [
+            ("-", 189, 0, 109, "Num -"),
+            ("/", 191, 0, 111, "Num /"),
+            ("*", 56, 4, 106, "Num *"),
+            ("+", 187, 4, 107, "Num +"),
+            (".", 190, 0, 110, "Num ."),
+            ("8", 56, 0, 104, "Num 8"),
+        ] {
+            let ordinary = Binding::from_key(symbol, Modifiers::default(), |_| false).unwrap();
+            let numeric = Binding::from_key(symbol, Modifiers::default(), |k| k == keypad).unwrap();
+            assert_eq!(
+                ordinary,
+                Binding {
+                    key: keyboard,
+                    modifiers: shift
+                }
+            );
+            assert_eq!(
+                numeric,
+                Binding {
+                    key: keypad,
+                    modifiers: 0
+                }
+            );
+            assert!(ordinary.valid() && numeric.valid());
+            assert_eq!(numeric.format(), label);
+        }
+        let combo = Binding::from_key(
+            "*",
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(combo, Binding::chord(b'8'));
+        assert_eq!(combo.format(), "Ctrl + Shift + 8 (*)");
+        assert_eq!(
+            Binding::from_key("?", Modifiers::default(), |_| false)
+                .unwrap()
+                .key,
+            191
+        );
+    }
+    #[test]
+    fn automatic_background_off_default_migrates_once_but_user_choices_survive() {
+        let mut old: Preferences =
+            serde_json::from_str(r#"{"mode":"toggle","background":false}"#).unwrap();
+        old.migrate_scope();
+        assert!(old.background && old.scope_saved);
+        assert_eq!(old.mode, Mode::Toggle);
+        old.background = false;
+        let mut explicit: Preferences =
+            serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+        explicit.migrate_scope();
+        assert!(!explicit.background);
+        let mut custom: Preferences = serde_json::from_str(
+            r#"{"mode":"toggle","background":false,"voice":{"key":20,"modifiers":0}}"#,
+        )
+        .unwrap();
+        custom.migrate_scope();
+        assert!(!custom.background);
+        assert_eq!(custom.voice.key, 20);
+        assert!(Preferences::default().background);
+    }
     #[test]
     fn safe_press_and_release() {
         let mut e = Edge::default();

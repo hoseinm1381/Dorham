@@ -322,15 +322,32 @@ impl Desktop {
             .child(
                 setting_switch(
                     "desktop-alerts",
-                    self.tr("Windows notifications without message previews"),
+                    self.tr("Windows notifications"),
                     prefs.desktop_alerts,
                 )
                 .on_click(cx.listener(|v, _, _, cx| {
                     v.preferences.desktop_alerts = !v.preferences.desktop_alerts;
+                    v.preferences.notice_revision = v.preferences.notice_revision.wrapping_add(1);
                     v.save_local(cx);
                     cx.notify()
                 })),
             )
+            .when(prefs.desktop_alerts, |d| {
+                d.child(
+                    setting_switch(
+                        "message-previews",
+                        self.tr("Show sender and message preview"),
+                        prefs.message_previews,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.preferences.message_previews = !v.preferences.message_previews;
+                        v.preferences.notice_revision =
+                            v.preferences.notice_revision.wrapping_add(1);
+                        v.save_local(cx);
+                        cx.notify()
+                    })),
+                )
+            })
             .child(
                 setting_switch("message-alerts", self.tr("Message sounds"), prefs.messages)
                     .on_click(cx.listener(|v, _, _, cx| {
