@@ -13,6 +13,8 @@ pub enum Page {
     Server,
 }
 pub struct Access {
+    pub recovery: Reminder,
+    language: &'static str,
     pub display: Entity<InputState>,
     pub invite: Entity<InputState>,
     pub code: Entity<InputState>,
@@ -31,6 +33,8 @@ pub struct Access {
 impl Access {
     pub fn new(w: &mut Window, cx: &mut Context<Desktop>) -> Self {
         Self {
+            recovery: Reminder::Unchecked,
+            language: system_language(),
             display: cx.new(|cx| InputState::new(w, cx).placeholder("What should we call you?")),
             invite: cx.new(|cx| InputState::new(w, cx).placeholder("Invite link or code")),
             code: cx.new(|cx| {
@@ -50,6 +54,44 @@ impl Access {
             offline: false,
             message: String::new(),
         }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reminder {
+    Unchecked,
+    Requested,
+    Visible,
+    Dismissed,
+}
+impl Reminder {
+    pub fn request(&mut self, eligible: bool) -> bool {
+        if eligible && *self == Self::Unchecked {
+            *self = Self::Requested;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn receive(&mut self, prompt: bool) {
+        if *self == Self::Requested {
+            *self = if prompt {
+                Self::Visible
+            } else {
+                Self::Dismissed
+            };
+        }
+    }
+}
+fn system_language() -> &'static str {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // The primary LANGID occupies the low ten bits. LANG_PERSIAN is 0x29.
+    if unsafe { GetUserDefaultUILanguage() } & 0x03ff == 0x29 {
+        "fa-IR"
+    } else {
+        "en-US"
     }
 }
 pub fn invite_code(raw: &str) -> String {
@@ -88,6 +130,17 @@ pub fn entry(label: &str, input: &Entity<InputState>) -> Div {
         )
 }
 impl Desktop {
+    pub(crate) fn clear_access_inputs(&self, w: &mut Window, cx: &mut Context<Self>) {
+        for input in [
+            &self.access.invite,
+            &self.access.display,
+            &self.access.code,
+            &self.password,
+            &self.user,
+        ] {
+            field(input, String::new(), w, cx);
+        }
+    }
     pub fn timer(w: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(w, async move |this, cx| {
             loop {
@@ -143,6 +196,7 @@ impl Desktop {
             let value = self.access.host.read(cx).value().trim().to_owned();
             match vault::origin(&value) {
                 Ok(origin) if !self.local.restoring => {
+                    self.clear_access_inputs(w, cx);
                     self.access.page = Login;
                     self.busy = true;
                     self.access.started = Some(Instant::now());
@@ -177,11 +231,11 @@ impl Desktop {
                 ),
                 Register => (
                     "register",
-                    json!({"displayName":display,"username":name,"password":password,"language":"en-US","requestId":id}),
+                    json!({"displayName":display,"username":name,"password":password,"language":self.access.language,"requestId":id}),
                 ),
                 Guest => (
                     "guest",
-                    json!({"displayName":display,"code":invite,"language":"en-US","requestId":id}),
+                    json!({"displayName":display,"code":invite,"language":self.access.language,"requestId":id}),
                 ),
                 Recover => (
                     "recover",
@@ -281,7 +335,22 @@ impl Desktop {
             .child(muted(details));
         if !restoring {
             if matches!(page, Register | Guest) {
-                form = form.child(entry("Display name", &self.access.display))
+                let mut language = widgets::row().child(label("Language").flex_1());
+                for (id, name) in [("en-US", "English"), ("fa-IR", "فارسی")] {
+                    language = language.child(
+                        widgets::chip(id, name, self.access.language == id).on_click(cx.listener(
+                            move |v, _, _, cx| {
+                                if !v.busy {
+                                    v.access.language = id;
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    );
+                }
+                form = form
+                    .child(language)
+                    .child(entry("Display name", &self.access.display))
             }
             if matches!(page, Login | Register | Recover) {
                 form = form.child(entry("Username", &self.user))
@@ -360,7 +429,11 @@ impl Desktop {
                         .flex()
                         .justify_between()
                         .items_center()
-                        .child(label(format!("{}    ·    2.5", self.tr(self.route))))
+                        .child(label(format!(
+                            "{}    ·    {}",
+                            self.tr(self.route),
+                            env!("CARGO_PKG_VERSION")
+                        )))
                         .child(self.switch_auth(Server, "to-host", "Change server", cx)),
                 );
             }
@@ -454,6 +527,38 @@ impl Desktop {
         })));
         d
     }
+    pub fn recovery_bar(&self, cx: &Context<Self>) -> Div {
+        widgets::row()
+            .px_3()
+            .py_2()
+            .flex_wrap()
+            .bg(rgb(0x282e46))
+            .child(icon("key-round", 16., 0xaeb9ff))
+            .child(
+                label(self.tr("Save recovery codes so you can reset a forgotten password."))
+                    .flex_1()
+                    .min_w(px(140.))
+                    .text_color(rgb(0xe6e8fa)),
+            )
+            .child(
+                widgets::chip("review-recovery", self.tr("Account recovery"), true).on_click(
+                    cx.listener(|v, _, w, cx| {
+                        v.access.recovery = Reminder::Dismissed;
+                        v.open_panel("settings-recovery", serde_json::Value::Null, w, cx);
+                        cx.notify()
+                    }),
+                ),
+            )
+            .child(
+                widgets::chip("later-recovery", self.tr("Set up later"), false).on_click(
+                    cx.listener(|v, _, _, cx| {
+                        v.access.recovery = Reminder::Dismissed;
+                        v.request("ack", "POST", "/auth/recovery-acknowledge", Some(json!({})));
+                        cx.notify()
+                    }),
+                ),
+            )
+    }
     pub fn codes_view(&self, cx: &Context<Self>) -> Stateful<Div> {
         let mut sheet = div()
             .flex()
@@ -463,11 +568,11 @@ impl Desktop {
                 div()
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(21.))
-                    .child("Save your recovery codes"),
+                    .child(self.tr("Save your recovery codes")),
             )
-            .child(muted(
+            .child(muted(self.tr(
                 "Keep these codes somewhere safe. Each works once and is shown only now.",
-            ));
+            )));
         for code in &self.access.codes {
             sheet = sheet.child(
                 div()
@@ -541,7 +646,24 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
-    use super::invite_code;
+    use super::{Reminder, invite_code};
+    #[test]
+    fn recovery_asks_once_after_guest_or_offline_gate_and_ignores_stale_status() {
+        let mut r = Reminder::Unchecked;
+        assert!(!r.request(false));
+        assert!(r.request(true));
+        assert!(!r.request(true));
+        r.receive(true);
+        assert!(r == Reminder::Visible);
+        r = Reminder::Dismissed;
+        r.receive(true);
+        assert!(r == Reminder::Dismissed && !r.request(true));
+        r = Reminder::Unchecked;
+        r.receive(true);
+        assert!(r.request(true));
+        r.receive(false);
+        assert!(r == Reminder::Dismissed);
+    }
     #[test]
     fn accepts_full_invites() {
         assert_eq!(invite_code("https://example.test/?invite=abcd"), "abcd");

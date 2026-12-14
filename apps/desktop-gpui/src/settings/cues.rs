@@ -82,6 +82,40 @@ impl Tone {
         (self.volume * x).clamp(-1., 1.)
     }
 }
+#[derive(Default)]
+struct Playback {
+    current: Option<Tone>,
+    pos: u32,
+}
+impl Playback {
+    fn fill<T: Copy>(
+        &mut self,
+        samples: &mut [T],
+        channels: usize,
+        rate: f32,
+        rx: &Receiver<Tone>,
+        convert: impl Fn(f32) -> T,
+    ) {
+        samples.fill(convert(0.));
+        for frame in samples.chunks_exact_mut(channels) {
+            if self.current.is_none() {
+                let Ok(tone) = rx.try_recv() else { break };
+                self.current = Some(tone);
+                self.pos = 0;
+            }
+            if let Some(tone) = self.current {
+                let value = convert(tone.sample(self.pos as f32 / rate));
+                for slot in frame.iter_mut().take(2) {
+                    *slot = value;
+                }
+                self.pos += 1;
+                if self.pos as f32 >= rate * 0.24 {
+                    self.current = None;
+                }
+            }
+        }
+    }
+}
 fn stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -90,30 +124,11 @@ fn stream<T: SizedSample + FromSample<f32>>(
 ) -> anyhow::Result<Stream> {
     let rate = config.sample_rate.0 as f32;
     let channels = (config.channels as usize).max(1);
-    let mut play = None;
-    let mut pos = 0u32;
+    let mut playback = Playback::default();
     Ok(device.build_output_stream(
         config,
         move |samples: &mut [T], _| {
-            while let Ok(tone) = rx.try_recv() {
-                play = Some(tone);
-                pos = 0
-            }
-            samples.fill(T::from_sample(0f32));
-            if let Some(tone) = play {
-                for frame in samples.chunks_exact_mut(channels) {
-                    let t = pos as f32 / rate;
-                    if t >= 0.24 {
-                        play = None;
-                        break;
-                    }
-                    let value = tone.sample(t);
-                    for slot in frame.iter_mut().take(2) {
-                        *slot = T::from_sample(value)
-                    }
-                    pos += 1
-                }
-            }
+            playback.fill(samples, channels, rate, &rx, T::from_sample);
         },
         move |_| {
             let _ = broken.send(());
@@ -426,6 +441,34 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
+    use super::{Cue, Playback, Tone, sync_channel};
+    #[test]
+    fn rapid_join_and_leave_each_play_once_in_order() {
+        let (tx, rx) = sync_channel(2);
+        let mut playback = Playback::default();
+        let mut samples = vec![0.; 25_000];
+        for cue in [Cue::Join, Cue::Leave] {
+            tx.send(Tone {
+                notes: cue.notes(),
+                volume: 0.42,
+            })
+            .unwrap();
+        }
+        for chunk in samples.chunks_mut(512) {
+            playback.fill(chunk, 1, 48000., &rx, |x| x);
+        }
+        for (n, cue) in [Cue::Join, Cue::Leave].into_iter().enumerate() {
+            let tone = Tone {
+                notes: cue.notes(),
+                volume: 0.42,
+            };
+            for i in 0..11520 {
+                assert_eq!(samples[n * 11520 + i], tone.sample(i as f32 / 48000.));
+            }
+        }
+        assert!(samples[23040..].iter().all(|v| *v == 0.));
+    }
+
     #[test]
     fn notification_volume_drag_covers_each_percent_and_clamps_outside() {
         for value in 0..=100u8 {

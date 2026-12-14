@@ -75,6 +75,9 @@ unsafe extern "system" fn process(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     };
     if let Some(notice) = notice {
         if matches!(notice, Notice::Lock(true) | Notice::Suspend(true)) {
+            // Invalidate queued starts and wake the publisher before Windows
+            // can suspend the shell thread, even inside a nested menu loop.
+            crate::broadcast::set_session_blocked(true);
             // TrackPopupMenu owns a nested message loop. Don't let an open
             // tray menu delay the lock/sleep safety mute until the next click.
             unsafe {
@@ -571,12 +574,18 @@ pub(super) fn run(shared: Shared, guard: Guard, events: Sender<Event>) {
                     shell.hide_overlay()
                 }
                 Notice::Lock(_) | Notice::Suspend(_) => {
+                    let was_blocked = guard.session_blocked();
                     match msg {
                         Notice::Lock(b) => guard.locked.store(b, Ordering::Release),
                         Notice::Suspend(b) => guard.suspended.store(b, Ordering::Release),
                         _ => {}
                     }
-                    if guard.blocked() {
+                    let blocked = guard.session_blocked();
+                    if blocked == was_blocked {
+                        continue;
+                    }
+                    crate::broadcast::set_session_blocked(blocked);
+                    if blocked {
                         if let Ok(state) = shared.lock()
                             && let Some(keys) = state.keys.as_ref()
                         {
@@ -584,6 +593,7 @@ pub(super) fn run(shared: Shared, guard: Guard, events: Sender<Event>) {
                         }
                         shell.hide_overlay();
                         last_scene = None;
+                        let _ = events.try_send(Event::SessionBlocked);
                     } else {
                         let _ = events.try_send(Event::Wake);
                     }

@@ -54,9 +54,16 @@ impl Desktop {
         p.icon = "audio-lines";
         p.width = 580.;
         p.choices = json!({"muted":false,"upload":false});
-        if self.catalog["grants"].get("soundboardPlus").is_some() {
-            p.add("audio-name", self.tr("Sound name"), "", false, w, cx)
-        }
+        p.add("audio-name", self.tr("Sound name"), "", false, w, cx);
+        p.add(
+            "clip-filter",
+            self.tr("Find a sound or category"),
+            "",
+            false,
+            w,
+            cx,
+        );
+        self.refresh_catalog();
     }
     fn can_play_clip(&self, data: &Value) -> bool {
         let now = vault::now();
@@ -152,7 +159,10 @@ impl Desktop {
         );
         cx.notify()
     }
-    fn mute_sender(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn sender_muted(&self, id: &str) -> bool {
+        self.activity.preferences.muted_clips.contains(id)
+    }
+    pub(crate) fn mute_sender(&mut self, id: &str, cx: &mut Context<Self>) {
         if !safe_key(id) || id == self.snapshot.me.id {
             return;
         }
@@ -247,12 +257,75 @@ impl Desktop {
                 .on_click(cx.listener(move|v,_,_,cx|{
                     if v.activity_in_room(){v.panel_request("act-soundboard","PUT",format!("/features/soundboard/{}",v.rt.call.channel),Some(json!({"enabled":!enabled,"requestId":uuid::Uuid::new_v4().to_string()})),cx)}
                 })))));
+        let server = self.activity_server();
+        if p.data["manageSounds"] == true && p.data["serverId"] == server && !server.is_empty() {
+            let custom: Vec<_> = items(&self.catalog["catalog"])
+                .iter()
+                .filter(|c| {
+                    room_clip(c, server) && c["serverId"] == server && c["serverCustom"] == true
+                })
+                .collect();
+            let count = custom.len();
+            d = d.child(p.toggle(
+                "manage-clips",
+                format!("Server sounds   ·   {count}/16"),
+                cx,
+            ));
+            if p.choices["manage-clips"] == true {
+                for clip in custom {
+                    let id = text(clip, "id").to_owned();
+                    let confirm = p.choices["remove-clip"] == id;
+                    let path = format!("/features/servers/{server}/sounds/{id}");
+                    d = d.child(
+                        row()
+                            .child(
+                                label(text(clip, "label").to_owned())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(
+                                chip(
+                                    format!("remove-{id}"),
+                                    if confirm { "Confirm removal" } else { "Remove" },
+                                    confirm,
+                                )
+                                .on_click(cx.listener(
+                                    move |v, _, _, cx| {
+                                        if confirm && v.activity_in_room() {
+                                            v.panel_request(
+                                                "act-clip-remove",
+                                                "DELETE",
+                                                path.clone(),
+                                                None,
+                                                cx,
+                                            )
+                                        } else {
+                                            v.panel.choices["remove-clip"] = json!(id);
+                                            cx.notify()
+                                        }
+                                    },
+                                )),
+                            ),
+                    );
+                }
+                if count < 16 {
+                    d=d.child(muted("Members can play this sound. Only upload audio you may share publicly."))
+                       .child(self.activity_file_form(true,cx));
+                }
+            }
+        }
+        d = d.child(p.input("clip-filter", self.tr("Find a sound or category")));
+        let filter = p.value("clip-filter", cx).to_lowercase();
         let mut groups = BTreeMap::<&str, Vec<&Value>>::new();
         for clip in items(&self.catalog["catalog"])
             .iter()
             .filter(|c| room_clip(c, self.activity_server()))
         {
             let pack = text(clip, "pack");
+            if !matches_filter(pack, text(clip, "label"), &filter) {
+                continue;
+            }
             groups
                 .entry(if pack.is_empty() {
                     self.tr("Other sounds")
@@ -263,7 +336,11 @@ impl Desktop {
                 .push(clip);
         }
         if groups.is_empty() {
-            d = d.child(muted("No sounds have been published here yet."))
+            d = d.child(muted(if filter.is_empty() {
+                "No sounds have been published here yet."
+            } else {
+                self.tr("No matching sounds")
+            }))
         }
         for (pack, mut clips) in groups {
             clips.sort_by_key(|c| c["freeSlot"].as_i64().filter(|v| *v > 0).unwrap_or(99));
@@ -329,7 +406,9 @@ impl Desktop {
         if p.choices["muted"] == true {
             d = d.child(self.clip_mutes(cx))
         }
-        if self.catalog["grants"].get("soundboardPlus").is_some() {
+        if self.catalog["grants"].get("soundboardPlus").is_some()
+            && p.choices["manage-clips"] != true
+        {
             d = d.child(p.toggle("upload", "Submit a sound", cx));
             if p.choices["upload"] == true {
                 d = d.child(self.activity_file_form(true, cx))
@@ -338,8 +417,19 @@ impl Desktop {
         d
     }
 }
+fn matches_filter(pack: &str, label: &str, filter: &str) -> bool {
+    filter.is_empty()
+        || label.to_lowercase().contains(filter)
+        || pack.to_lowercase().contains(filter)
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_matches_clip_or_pack() {
+        assert!(super::matches_filter("Team signals", "Over here", "signal"));
+        assert!(super::matches_filter("Server sounds", "سلام", "سلام"));
+        assert!(!super::matches_filter("Arcade", "Coin", "nope"));
+    }
     #[test]
     fn mandatory_exact_public_digest_path() {
         let id = "e83187b9-7abf-45a8-9771-2683fc412ca2";

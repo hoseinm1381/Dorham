@@ -124,7 +124,10 @@ export function Soundboard({ socket, channelId, serverId, moderate, canSpeak, vo
   socket: RefObject<Socket | null>; channelId: string; serverId?: string; moderate: boolean; canSpeak: boolean;
   volume: number; change: (value: number) => void; error: (err: unknown) => void;
 }) {
-  const { catalog, grants } = useFeatures();
+  const { catalog, grants, refresh } = useFeatures();
+  const [manage, setManage] = useState(false);
+  const [removing, setRemoving] = useState('');
+  const [filter, setFilter] = useState('');
   const [roomEnabled, setRoomEnabled] = useState(true);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
@@ -135,17 +138,40 @@ export function Soundboard({ socket, channelId, serverId, moderate, canSpeak, vo
       if (value.channelId === channelId) setRoomEnabled(value.enabled);
     };
     instance?.on('soundboard:changed', update);
-    void request<{ enabled: boolean }>(`/features/soundboard/${channelId}`, undefined, 'GET', true, { signal: controller.signal }).then(value => setRoomEnabled(value.enabled)).catch(() => {});
+    void request<{ enabled: boolean; manageSounds?: boolean; serverId?: string }>(`/features/soundboard/${channelId}`, undefined, 'GET', true, { signal: controller.signal }).then(value => { setRoomEnabled(value.enabled); setManage(Boolean(value.manageSounds && serverId && value.serverId === serverId)); }).catch(() => {});
     return () => { controller.abort(); instance?.off('soundboard:changed', update); };
-  }, [socket, channelId]);
+  }, [socket, channelId, serverId]);
   const clips = catalog.filter(item => isRoomSound(item, serverId));
+  const custom = clips.filter(clip => clip.serverCustom && clip.serverId === serverId);
   const groups = new Map<string, typeof clips>();
   for (const clip of clips.sort((a, b) => (a.freeSlot ?? 99) - (b.freeSlot ?? 99))) {
     const name = clip.pack || 'Other sounds';
+    if (filter && ![name, t(name), clip.label, t(clip.label)].some(value => value.toLocaleLowerCase().includes(filter.toLocaleLowerCase()))) continue;
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name)!.push(clip);
   }
   return <div className="soundboard-panel">
+    <input type="search" value={filter} placeholder={t('Find a sound or category')} aria-label={t('Find a sound or category')} onChange={e => setFilter(e.target.value)}/>
+    {manage && serverId && <details className="server-sounds">
+      <summary>{t('Server sounds')} · {custom.length}/16</summary>
+      {custom.map(clip => <div key={clip.id} className="soundboard-actions"><span>{clip.label}</span><button type="button" className="secondary" disabled={pending} onClick={() => {
+        if (removing !== clip.id) { setRemoving(clip.id); return; }
+        setPending(true);
+        void request(`/features/servers/${serverId}/sounds/${clip.id}`, undefined, 'DELETE').then(() => { setRemoving(''); refresh(); }).catch(error).finally(() => setPending(false));
+      }}>{t(removing === clip.id ? 'Confirm removal' : 'Remove')}</button></div>)}
+      {custom.length < 16 && <form className="soundboard-actions" onSubmit={e => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        setPending(true);
+        void request(`/features/servers/${serverId}/sounds`, new FormData(form)).then(() => { form.reset(); refresh(); setNotice(t('Sound added to server')); }).catch(error).finally(() => setPending(false));
+      }}>
+        <input name="label" required maxLength={60} placeholder={t('Sound name')} aria-label={t('Sound name')}/>
+        <input name="file" type="file" required accept=".wav" aria-label={t('WAV sound')}/>
+        <small>{t('Mono 16-bit PCM WAV, up to 3 seconds and 64 KiB.')} {t('Only upload audio you may share publicly.')}</small>
+        <button disabled={pending}>{t('Add to server')}</button>
+      </form>}
+    </details>}
+    {filter && !groups.size && <small>{t('No matching sounds')}</small>}
     <div className="soundboard-actions">
       {Array.from(groups, ([pack, items]) => <section className="soundboard-pack" key={pack}><strong>{t(pack)}</strong><div className="soundboard-actions">{items.map(clip => <button className="secondary" key={clip.id} disabled={!clip.usable || !roomEnabled || !canSpeak || pending} aria-label={clip.usable ? undefined : `${t(clip.label)} · ${t('Locked')}`} onClick={() => {
         if (!clip.usable || !socket.current?.connected) return;

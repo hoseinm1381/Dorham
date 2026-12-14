@@ -16,6 +16,22 @@ type defaultSound struct {
 	Slot                          int
 }
 
+func factorySound(id string) bool {
+	raw, err := defaultSounds.ReadFile("soundboard_defaults/manifest.json")
+	if err != nil {
+		panic(err)
+	}
+	var sounds []defaultSound
+	if err = json.Unmarshal(raw, &sounds); err != nil {
+		panic(err)
+	}
+	for _, s := range sounds {
+		if s.ID == id {
+			return true
+		}
+	}
+	return false
+}
 func (a *App) seedSoundboard() {
 	raw, err := defaultSounds.ReadFile("soundboard_defaults/manifest.json")
 	if err != nil {

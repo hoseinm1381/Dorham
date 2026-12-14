@@ -3,6 +3,8 @@
 use super::arcade::{move_button, turn_label};
 use super::*;
 
+const CREDITS: &str = include_str!("../../../web/public/licenses/quick-games.txt");
+
 const FACES: [&str; 12] = ["●", "▲", "■", "◆", "★", "♥", "☾", "✚", "ϟ", "✿", "∩", "⚑"];
 const COLORS: [u32; 4] = [0xff8b92, 0x78baff, 0x9de8ad, 0xffd77b];
 const OPTIONS: [(&str, &[&str]); 3] = [
@@ -266,31 +268,48 @@ impl Desktop {
                 GOLD,
             ))
         }
+        let credits = p.choices["credits"] == true;
         d = d.child(
-            top.child(div().flex_1()).child(
-                chip(
-                    "quick-music",
-                    if p.choices["music"] == true {
-                        "Music on"
-                    } else {
-                        "Music off"
-                    },
-                    p.choices["music"] == true,
+            top.child(div().flex_1())
+                .child(
+                    chip("quick-credits", self.tr("Game asset credits"), credits).on_click(
+                        cx.listener(move |v, _, _, cx| {
+                            v.panel.choices["credits"] = json!(!credits);
+                            cx.notify()
+                        }),
+                    ),
                 )
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.panel.choices["music"] = json!(v.panel.choices["music"] != true);
-                    if v.panel.choices["music"] == true {
-                        v.activity.preferences.game_enabled = true;
-                        if v.activity.preferences.game_volume == 0 {
-                            v.activity.preferences.game_volume = 60
+                .child(
+                    chip(
+                        "quick-music",
+                        if p.choices["music"] == true {
+                            self.tr("Music on")
+                        } else {
+                            self.tr("Music off")
+                        },
+                        p.choices["music"] == true,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.panel.choices["music"] = json!(v.panel.choices["music"] != true);
+                        if v.panel.choices["music"] == true {
+                            v.activity.preferences.game_enabled = true;
+                            if v.activity.preferences.game_volume == 0 {
+                                v.activity.preferences.game_volume = 60
+                            }
+                            v.save_local(cx)
                         }
-                        v.save_local(cx)
-                    }
-                    v.sound_tick();
-                    cx.notify()
-                })),
-            ),
+                        v.sound_tick();
+                        cx.notify()
+                    })),
+                ),
         );
+        if credits {
+            d = d.child(
+                pane()
+                    .child(heading(self.tr("Game asset credits")))
+                    .child(div().text_sm().child(CREDITS)),
+            );
+        }
         match kind {
             "number-hunt" => {
                 let last = &s["last"];
@@ -429,6 +448,17 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quick_game_attribution_is_bundled_for_offline_use() {
+        for credit in [
+            "OpenGames contributors",
+            "MIT License",
+            "Dorham",
+            "Kenney Casino Audio",
+        ] {
+            assert!(super::CREDITS.contains(credit));
+        }
+    }
     #[test]
     fn token_is_round_specific() {
         assert_eq!(

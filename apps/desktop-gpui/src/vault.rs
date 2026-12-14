@@ -261,6 +261,7 @@ impl Vault {
             .flatten()
     }
     pub fn save_history(&self, s: &Session, id: &str, h: &History) -> Result<()> {
+        let _lock = HISTORY_LOCK.lock().map_err(|_| "Cache unavailable.")?;
         self.save(&self.key(&["chat", &s.origin, &s.account, id]), h)
     }
     pub fn load_scoped<T: DeserializeOwned>(
@@ -478,83 +479,233 @@ mod installed {
     }
 }
 
-// Disposable artwork and file thumbnails live outside the credential, outbox
-// and message namespace. The budget can only evict a recognized cache file.
+// Cached previews have one-way hashed paths. The index contains source IDs,
+// never filesystem paths. Unrecognized or unowned files are left untouched.
+static CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static HISTORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// A newer client may add data to these documents that is not disposable.
+// Be stricter when deleting a document than when opening a conversation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachedHistory {
+    messages: Vec<crate::model::Message>,
+    #[serde(rename = "sequence")]
+    _sequence: u64,
+    #[serde(rename = "hasMore")]
+    _has_more: bool,
+}
+pub const DEFAULT_CACHE_MIB: u64 = 96;
+pub const CACHE_LIMITS: [u64; 5] = [25, 50, 100, 250, 500];
+pub fn cache_limit(mib: u64) -> u64 {
+    if CACHE_LIMITS.contains(&mib) {
+        mib
+    } else {
+        DEFAULT_CACHE_MIB
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct PreviewIndex {
+    limit: u64,
+    sources: Vec<(String, u64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CacheAction {
+    Measure,
+    ClearMessages,
+    ClearImages,
+    SetLimit(u64),
+}
+
+#[derive(Default)]
+pub struct CacheUsage {
+    pub messages: u64,
+    pub images: u64,
+    pub incomplete: bool,
+}
+
+fn regular_size(p: &Path) -> Option<u64> {
+    use std::os::windows::fs::MetadataExt;
+    let m = fs::symlink_metadata(p).ok()?;
+    (m.is_file() && m.file_attributes() & 0x400 == 0).then_some(m.len())
+}
+
 impl Vault {
-    fn cached_images(&self) -> impl Iterator<Item = (PathBuf, u64)> {
-        fs::read_dir(&self.root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let p = e.path();
-                let m = e.metadata().ok()?;
-                (m.file_type().is_file()
-                    && p.extension()?.to_str()? == "image"
-                    && p.file_stem()?.to_str()?.len() == 64
-                    && p.file_stem()?
-                        .to_str()?
-                        .bytes()
-                        .all(|c| c.is_ascii_hexdigit()))
-                .then_some((p, m.len()))
-            })
+    fn preview_path(&self, server: &str, owner: &str, source: &str) -> PathBuf {
+        self.key(&["picture", server, owner, source])
+            .with_extension("image")
     }
-    pub fn cache_size(&self) -> u64 {
-        self.cached_images().map(|(_, n)| n).sum()
+
+    fn preview_index(&self, server: &str, owner: &str) -> Result<PreviewIndex> {
+        Ok(self
+            .load_scoped(server, owner, "preview-index")?
+            .unwrap_or_default())
     }
-    pub fn clear_images(&self) {
-        for (p, _) in self.cached_images() {
-            let _ = fs::remove_file(p);
-        }
+
+    fn evict_previews(
+        &self,
+        server: &str,
+        owner: &str,
+        index: &mut PreviewIndex,
+        clear: bool,
+    ) -> Result<()> {
+        let budget = cache_limit(index.limit) * 1024 * 1024;
+        let mut total = 0u64;
+        index.sources.retain(|(source, size)| {
+            if clear || total.saturating_add(*size) > budget {
+                let path = self.preview_path(server, owner, source);
+                // Refuse to remove unreadable or substituted documents.
+                if regular_size(&path) == Some(*size)
+                    && *size <= 2_100_000
+                    && fs::read(&path)
+                        .ok()
+                        .is_some_and(|data| dpapi(&data, false).is_ok())
+                    && fs::remove_file(&path).is_ok()
+                {
+                    return false;
+                }
+            }
+            total = total.saturating_add(*size);
+            true
+        });
+        self.save_scoped(server, owner, "preview-index", index)
     }
-    pub fn prune_images(&self) {
-        let Ok(items) = fs::read_dir(&self.root) else {
+
+    fn remember_preview(&self, server: &str, owner: &str, source: &str, size: u64) {
+        let Ok(mut index) = self.preview_index(server, owner) else {
             return;
         };
-        let mut files = vec![];
-        for item in items.flatten() {
-            let p = item.path();
-            let kind = p.extension().and_then(|s| s.to_str()).unwrap_or_default();
-            if !matches!(kind, "image" | "clip")
-                || !p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-            {
+        if index
+            .sources
+            .iter()
+            .any(|(id, n)| id == source && *n == size)
+        {
+            return;
+        }
+        index.sources.retain(|(id, _)| id != source);
+        index.sources.insert(0, (source.into(), size));
+        let _ = self.evict_previews(server, owner, &mut index, false);
+    }
+
+    pub fn prune_images(&self, server: &str, owner: &str) {
+        if origin(server).as_deref() != Ok(server) || !crate::widgets::safe_key(owner) {
+            return;
+        }
+        let Ok(_lock) = CACHE_LOCK.lock() else { return };
+        for scope in [owner, ""] {
+            let Ok(mut index) = self.preview_index(server, scope) else {
+                continue;
+            };
+            if index.sources.is_empty() {
                 continue;
             }
-            let Ok(m) = item.metadata() else { continue };
-            if !m.file_type().is_file() {
-                continue;
-            }
-            let Ok(date) = m.modified() else { continue };
-            let age = date.elapsed().unwrap_or_default().as_secs();
-            if kind == "clip" {
-                if age > 8 * 86400 {
-                    let _ = fs::remove_file(p);
+            index.sources.retain_mut(|(source, size)| {
+                let p = self.preview_path(server, scope, source);
+                let Some(actual) = regular_size(&p) else {
+                    return false;
+                };
+                if fs::metadata(&p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .is_some_and(|t| t.elapsed().unwrap_or_default().as_secs() > 30 * 86400)
+                    && actual <= 2_100_000
+                    && fs::read(&p)
+                        .ok()
+                        .is_some_and(|data| dpapi(&data, false).is_ok())
+                    && fs::remove_file(&p).is_ok()
+                {
+                    return false;
                 }
-            } else {
-                files.push((date, m.len(), p))
+                *size = actual;
+                true
+            });
+            let _ = self.evict_previews(server, scope, &mut index, false);
+        }
+    }
+
+    pub fn cache_usage(
+        &self,
+        server: &str,
+        owner: &str,
+        rooms: &[String],
+        action: CacheAction,
+    ) -> Result<CacheUsage> {
+        if origin(server).as_deref() != Ok(server) || !crate::widgets::safe_key(owner) {
+            return Err("Invalid cache owner.".into());
+        }
+        let mut usage = CacheUsage::default();
+        let mut attachments = std::collections::BTreeSet::new();
+        for room in rooms.iter().collect::<std::collections::BTreeSet<_>>() {
+            if !crate::widgets::safe_key(room) {
+                continue;
+            }
+            let p = self.key(&["chat", server, owner, room]);
+            let Ok(_lock) = HISTORY_LOCK.lock() else {
+                return Err("Cache unavailable.".into());
+            };
+            let Some(size) = regular_size(&p) else {
+                continue;
+            };
+            let Ok(Some(history)) = self.load::<CachedHistory>(&p) else {
+                usage.incomplete = true;
+                continue;
+            };
+            if history.messages.iter().any(|m| m.conversation_id != *room) {
+                usage.incomplete = true;
+                continue;
+            }
+            for file in history.messages.iter().flat_map(|m| &m.attachments) {
+                if let Some(id) = file["id"].as_str().filter(|s| crate::widgets::safe_key(s)) {
+                    attachments.insert(id.to_owned());
+                }
+            }
+            if action != CacheAction::ClearMessages || fs::remove_file(&p).is_err() {
+                usage.messages += size;
             }
         }
-        files.sort_unstable_by_key(|(stamp, _, _)| std::cmp::Reverse(*stamp));
-        let mut used = 0;
-        for (stamp, size, p) in files {
-            used += size;
-            if used > 96 * 1024 * 1024 || stamp.elapsed().unwrap_or_default().as_secs() > 30 * 86400
-            {
-                let _ = fs::remove_file(p);
+        let _lock = CACHE_LOCK.lock().map_err(|_| "Cache unavailable.")?;
+        let mut index = self.preview_index(server, owner)?;
+        let mut known = std::collections::HashSet::new();
+        for (source, _) in &index.sources {
+            known.insert(source.clone());
+        }
+        for source in attachments {
+            if known.insert(source.clone()) {
+                index.sources.push((source, 0));
             }
         }
+        index.sources.retain_mut(|(source, size)| {
+            let Some(n) = regular_size(&self.preview_path(server, owner, source)) else {
+                return false;
+            };
+            *size = n;
+            true
+        });
+        match action {
+            CacheAction::SetLimit(limit) => {
+                index.limit = cache_limit(limit);
+                self.evict_previews(server, owner, &mut index, false)?;
+            }
+            CacheAction::ClearImages => self.evict_previews(server, owner, &mut index, true)?,
+            CacheAction::Measure | CacheAction::ClearMessages => {}
+        }
+        usage.images = index.sources.iter().map(|(_, size)| *size).sum();
+        Ok(usage)
     }
     pub fn thumbnail(&self, origin: &str, account: &str, source: &str) -> Option<Vec<u8>> {
         let p = self
             .key(&["picture", origin, account, source])
             .with_extension("image");
-        if fs::metadata(&p).ok()?.len() > 2_100_000 {
+        let _lock = CACHE_LOCK.lock().ok()?;
+        let size = regular_size(&p)?;
+        if size > 2_100_000 {
             return None;
         }
-        dpapi(&fs::read(p).ok()?, false).ok()
+        let bytes = dpapi(&fs::read(p).ok()?, false).ok()?;
+        self.remember_preview(origin, account, source, size);
+        Some(bytes)
     }
     pub fn store_thumbnail(&self, origin: &str, account: &str, source: &str, bytes: &[u8]) {
         if bytes.len() <= 2_097_152
@@ -563,7 +714,10 @@ impl Vault {
             let path = self
                 .key(&["picture", origin, account, source])
                 .with_extension("image");
-            let _ = Self::atomic(&path, &cipher);
+            let Ok(_lock) = CACHE_LOCK.lock() else { return };
+            if Self::atomic(&path, &cipher).is_ok() {
+                self.remember_preview(origin, account, source, cipher.len() as u64);
+            }
         }
     }
     pub fn paste(&self, key: &str, bytes: &[u8]) -> Result<PathBuf> {
@@ -590,6 +744,125 @@ impl Vault {
         )?))
     }
 }
+#[test]
+fn history_clear_is_scoped_to_validated_rooms_and_preserves_every_other_document() {
+    let root = std::env::temp_dir().join(format!("DorhamTest-{}", Uuid::new_v4()));
+    let v = Vault::at(root.clone()).unwrap();
+    let server = "https://example.test";
+    let peer = "https://other.test";
+    let rooms = vec![
+        "a".to_string(),
+        "a".into(),
+        "corrupt".into(),
+        "unknown".into(),
+    ];
+    let history = History {
+        messages: vec![],
+        sequence: 12,
+        has_more: false,
+    };
+    for (host, account, room) in [
+        (server, "one", "a"),
+        (peer, "one", "a"),
+        (server, "two", "a"),
+        (server, "one", "not-listed"),
+    ] {
+        v.save(&v.key(&["chat", host, account, room]), &history)
+            .unwrap();
+    }
+    let corrupt = v.key(&["chat", server, "one", "corrupt"]);
+    fs::write(&corrupt, b"not readable").unwrap();
+    v.save(
+        &v.key(&["chat", server, "one", "unknown"]),
+        &serde_json::json!({
+            "messages":[], "sequence":12, "hasMore":false, "queue":["draft"]
+        }),
+    )
+    .unwrap();
+    v.save_scoped(
+        server,
+        "one",
+        "account",
+        &serde_json::json!({"pending":true,"queue":["draft"]}),
+    )
+    .unwrap();
+    v.save_scoped(server, "one", "snapshot", &"preserve")
+        .unwrap();
+    v.store_thumbnail(server, "one", "preview", b"cached image");
+    v.paste("draft", b"pending image").unwrap();
+    let target = v.key(&["chat", server, "one", "a"]);
+    let before = || {
+        fs::read_dir(&root)
+            .unwrap()
+            .map(|item| {
+                let p = item.unwrap().path();
+                let bytes = fs::read(&p).unwrap();
+                (p, bytes)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let mut expected = before();
+    let usage = v
+        .cache_usage(server, "one", &rooms, CacheAction::Measure)
+        .unwrap();
+    assert_eq!(usage.messages, regular_size(&target).unwrap());
+    assert!(usage.incomplete);
+    assert!(before() == expected);
+    assert!(
+        v.cache_usage(server, "", &rooms, CacheAction::ClearMessages)
+            .is_err()
+    );
+    let after = v
+        .cache_usage(server, "one", &rooms, CacheAction::ClearMessages)
+        .unwrap();
+    assert!(after.incomplete && after.messages == 0);
+    expected.remove(&target);
+    assert!(before() == expected);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn preview_limit_and_clear_protect_other_accounts_origins_and_shared_artwork() {
+    let root = std::env::temp_dir().join(format!("DorhamTest-{}", Uuid::new_v4()));
+    let v = Vault::at(root.clone()).unwrap();
+    let server = "https://example.test";
+    let peer = "https://other.test";
+    assert_eq!(cache_limit(0), 96);
+    for n in CACHE_LIMITS {
+        assert_eq!(cache_limit(n), n);
+    }
+    for (host, owner) in [(server, "two"), (peer, "one"), (server, "")] {
+        v.store_thumbnail(host, owner, "picture", b"preserve");
+    }
+    let opaque = v.preview_path(server, "one", "opaque");
+    fs::write(&opaque, b"unknown contents").unwrap();
+    v.cache_usage(server, "one", &[], CacheAction::SetLimit(25))
+        .unwrap();
+    let block = vec![12; 2_097_152];
+    for i in 0..13 {
+        v.store_thumbnail(server, "one", &format!("image-{i}"), &block);
+    }
+    let usage = v
+        .cache_usage(server, "one", &[], CacheAction::Measure)
+        .unwrap();
+    assert!(usage.images > 0 && usage.images <= 25 * 1024 * 1024);
+    assert!(v.thumbnail(server, "one", "image-0").is_none());
+    assert!(v.thumbnail(server, "one", "image-12").is_some());
+    let v = Vault::at(root.clone()).unwrap();
+    assert_eq!(v.preview_index(server, "one").unwrap().limit, 25);
+    assert_eq!(
+        v.cache_usage(server, "one", &[], CacheAction::ClearImages)
+            .unwrap()
+            .images,
+        0
+    );
+    for (host, owner) in [(server, "two"), (peer, "one"), (server, "")] {
+        assert_eq!(v.thumbnail(host, owner, "picture").unwrap(), b"preserve");
+    }
+    assert_eq!(fs::read(opaque).unwrap(), b"unknown contents");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn profile_cache_budget_cannot_remove_session_or_offline_queue() {
     let root = std::env::temp_dir().join(format!("DorhamTest-{}", Uuid::new_v4()));
@@ -635,7 +908,7 @@ fn profile_cache_budget_cannot_remove_session_or_offline_queue() {
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH)
         .unwrap();
-    v.prune_images();
+    v.prune_images("https://example.test", "one");
     assert!(!thumb.exists());
     assert!(p.exists());
     v.clear_paste("item");

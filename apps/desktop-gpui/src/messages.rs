@@ -6,6 +6,89 @@ use std::ops::Range;
 use visual::{icon, label};
 use widgets::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowAction {
+    Reply,
+    React,
+    Edit,
+    Reactions,
+    Copy,
+    Link,
+    Flag,
+    ClearFlag,
+    Pin,
+    Unpin,
+    Delete,
+}
+impl RowAction {
+    fn label(self) -> (&'static str, &'static str, &'static str) {
+        use RowAction::*;
+        match self {
+            Reply => ("reply", "reply", "Reply to message"),
+            React => ("reaction", "face-slightly-smiling-plus", "Add reaction"),
+            Edit => ("edit", "pencil", "Edit message"),
+            Reactions => ("reactors", "users", "Reactions"),
+            Copy => ("copy", "copy", "Copy message text"),
+            Link => ("copy-link", "link", "Copy message link"),
+            Flag => ("flag", "bookmark", "Mark unread"),
+            ClearFlag => ("flag", "bookmark", "Clear unread marker"),
+            Pin => ("pin", "pin", "Pin message"),
+            Unpin => ("pin", "pin-off", "Unpin"),
+            Delete => ("remove", "trash", "Delete message"),
+        }
+    }
+    fn group(self) -> u8 {
+        match self {
+            Self::Reply | Self::React | Self::Edit | Self::Reactions => 0,
+            Self::Delete => 2,
+            _ => 1,
+        }
+    }
+}
+#[derive(Default)]
+struct RowOptions {
+    writable: bool,
+    own: bool,
+    moderate: bool,
+    direct: bool,
+    text: bool,
+    linked: bool,
+    reactions: bool,
+    flagged: bool,
+    pinned: bool,
+}
+impl RowOptions {
+    fn actions(&self) -> Vec<RowAction> {
+        use RowAction::*;
+        let mut rows = Vec::new();
+        if self.writable {
+            rows.extend([Reply, React]);
+            if self.own && self.text {
+                rows.push(Edit);
+            }
+        }
+        if self.reactions {
+            rows.push(Reactions);
+        }
+        if self.text {
+            rows.push(Copy);
+        }
+        if self.linked {
+            rows.push(Link);
+        }
+        rows.push(if self.flagged { ClearFlag } else { Flag });
+        if self.writable {
+            if self.direct || self.moderate {
+                rows.push(if self.pinned { Unpin } else { Pin });
+            }
+            if self.own || self.moderate {
+                rows.push(Delete);
+            }
+        }
+        rows
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
     Message(String, String),
@@ -582,7 +665,7 @@ impl Desktop {
             .find(|u| u.id == m.author.id)
             .unwrap_or(&m.author)
     }
-    fn message_for_action(&self, id: &str, write: bool) -> Option<&Message> {
+    pub(crate) fn message_for_action(&self, id: &str, write: bool) -> Option<&Message> {
         if !self
             .rooms
             .iter()
@@ -622,12 +705,19 @@ impl Desktop {
                 self.person_button(author, id, cx)
             }
         };
-        let highlighted = self
-            .chat
-            .browse
-            .highlighted
-            .as_ref()
-            .is_some_and(|(key, _)| key == &m.id);
+        let highlighted = (self.chat.browse.page == Some(View::Actions)
+            && self
+                .chat
+                .browse
+                .target
+                .as_ref()
+                .is_some_and(|t| t.id == m.id))
+            || self
+                .chat
+                .browse
+                .highlighted
+                .as_ref()
+                .is_some_and(|(key, _)| key == &m.id);
         let mention = !m.deleted
             && m.mentions
                 .iter()
@@ -782,10 +872,14 @@ impl Desktop {
         let edit = menu.clone();
         let copy = menu.clone();
         let copy_link = menu.clone();
+        // Grouped lines have no author header. Keep the toolbar opposite
+        // the start of the line, especially for short Persian replies.
+        let rtl = grouped && paragraph_rtl(m.content.lines().next().unwrap_or(""), 0, &[]);
         let controls = row()
             .absolute()
             .top_0()
-            .right_1()
+            .when(rtl, |d| d.left_1())
+            .when(!rtl, |d| d.right_1())
             .gap_0()
             .rounded_md()
             .border_1()
@@ -839,9 +933,11 @@ impl Desktop {
                     )
                 },
             )
-            .child(control("more", "ellipsis", "More actions", false).on_click(
-                cx.listener(move |v, _, w, cx| v.row_action(&more, View::Actions, w, cx)),
-            ));
+            .child(
+                control("more", "ellipsis", self.tr("More"), false).on_click(
+                    cx.listener(move |v, _, w, cx| v.row_action(&more, View::Actions, w, cx)),
+                ),
+            );
         row()
             .id(format!("message-{}", m.id))
             .group("message")
@@ -896,11 +992,154 @@ impl Desktop {
             })
             .child(msg)
             .when(!m.deleted, |d| {
-                d.child(controls).on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |v, _, w, cx| v.row_action(&menu, View::Actions, w, cx)),
-                )
+                d.when(self.chat.browse.page.is_none(), |d| d.child(controls))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, _, w, cx| {
+                            cx.stop_propagation();
+                            v.row_action(&menu, View::Actions, w, cx)
+                        }),
+                    )
             })
+    }
+    fn row_options(&self, m: &Message) -> RowOptions {
+        let browse = &self.chat.browse;
+        RowOptions {
+            writable: self
+                .rooms
+                .iter()
+                .any(|r| r.id == m.conversation_id && r.writable),
+            own: self.snapshot.me.id == m.author.id,
+            moderate: self.moderate_here(),
+            direct: self.server.is_empty(),
+            text: !m.content.is_empty(),
+            linked: shared_message_link(&self.origin, &m.conversation_id, &m.id).is_some(),
+            reactions: !m.reactions.is_empty(),
+            flagged: browse.flagged.get(&m.conversation_id) == Some(&m.id),
+            pinned: browse.pin_ids.contains(&m.id),
+        }
+    }
+    pub(super) fn can_delete_message(&self, id: &str) -> bool {
+        self.message_for_action(id, true)
+            .is_some_and(|m| m.author.id == self.snapshot.me.id || self.moderate_here())
+    }
+    // Read the current row on every render and dispatch. A deletion, edit,
+    // permission change or pin event can arrive while the menu is open.
+    fn menu_target(&self) -> Option<&Message> {
+        let m = self.chat.browse.target.as_ref()?;
+        if m.conversation_id != self.current {
+            return None;
+        }
+        self.message_for_action(&m.id, false)
+    }
+    pub(super) fn message_menu(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let s = &self.chat.browse;
+        let mut menu = column().id("message-menu");
+        if let Some(handle) = &s.overlay_focus {
+            menu = menu.track_focus(handle);
+        }
+        if !s.error.is_empty() {
+            menu = menu.child(muted(s.error.clone()).text_color(rgb(0xffc68a)));
+        }
+        if let Some(m) = self.menu_target() {
+            let mut last = None;
+            for action in self.row_options(m).actions() {
+                if last.is_some_and(|group| group != action.group()) {
+                    menu = menu.child(separator());
+                }
+                last = Some(action.group());
+                let (id, glyph, title) = action.label();
+                menu = menu.child(
+                    option(id, glyph, self.tr(title), s.menu_selection == Some(action))
+                        .py_1()
+                        .px_2()
+                        .min_h(px(29.))
+                        .when(action == RowAction::Delete, |d| d.text_color(rgb(0xff909c)))
+                        .on_click(
+                            cx.listener(move |v, _, w, cx| v.pick_message_action(action, w, cx)),
+                        ),
+                );
+            }
+        } else {
+            menu = menu.child(muted(self.tr("Message deleted")).p_2());
+        }
+        quick_menu("message-actions", s.menu_position, menu, cx, |v, w, cx| {
+            v.close_chat_view(w, cx)
+        })
+    }
+    pub(super) fn message_menu_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.chat.browse.page != Some(View::Actions)
+            || self.rt.prompt.is_some()
+            || self.picker_open()
+            || self.files.viewer.is_some()
+            || self.files.open
+            || self.panel.active()
+        {
+            return false;
+        }
+        let selected = self.chat.browse.menu_selection;
+        match ev.keystroke.key.as_str() {
+            "up" | "down" => {
+                let Some(m) = self.menu_target() else {
+                    return true;
+                };
+                let rows = self.row_options(m).actions();
+                let index = rows.iter().position(|a| Some(*a) == selected);
+                let next = if ev.keystroke.key == "up" {
+                    (index.unwrap_or(0) + rows.len() - 1) % rows.len()
+                } else {
+                    index.map_or(0, |i| (i + 1) % rows.len())
+                };
+                self.chat.browse.menu_selection = Some(rows[next]);
+                cx.notify();
+            }
+            "enter" => {
+                if let Some(action) = selected {
+                    self.pick_message_action(action, w, cx);
+                }
+            }
+            "escape" => self.close_chat_view(w, cx),
+            _ => return false,
+        }
+        true
+    }
+    fn pick_message_action(&mut self, action: RowAction, w: &mut Window, cx: &mut Context<Self>) {
+        use RowAction::*;
+        let Some(m) = self
+            .menu_target()
+            .filter(|m| self.row_options(m).actions().contains(&action))
+            .cloned()
+        else {
+            return self.close_chat_view(w, cx);
+        };
+        match action {
+            Reply | Edit => self.message_context(&m, action == Edit, w, cx),
+            React => self.chat_view(View::React, Some(m), w, cx),
+            Reactions => self.chat_view(View::Reactions, Some(m), w, cx),
+            Delete => self.chat_view(View::Delete, Some(m), w, cx),
+            Pin | Unpin => {
+                self.pin(&m, action == Pin);
+                self.close_chat_view(w, cx);
+            }
+            Flag | ClearFlag => {
+                if action == ClearFlag {
+                    self.chat.browse.flagged.remove(&m.conversation_id);
+                } else {
+                    self.chat.browse.flagged.insert(m.conversation_id, m.id);
+                }
+                self.save_local(cx);
+                self.close_chat_view(w, cx);
+            }
+            Copy | Link => {
+                self.copy_from_row(&m.id, action == Link, cx);
+                self.close_chat_view(w, cx);
+            }
+        }
     }
     fn row_action(&mut self, id: &str, kind: View, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(m) = self.message_for_action(id, kind == View::React).cloned() {
@@ -1078,6 +1317,60 @@ mod tests {
         Link, invitations, mention, mention_ranges, overlaps, paragraph_rtl, protected_ranges,
         replace_mention, search_name, shared_message_link, split_links,
     };
+
+    #[test]
+    fn context_menu_keeps_moderation_separate_and_respects_read_only_rooms() {
+        use super::{RowAction::*, RowOptions};
+        let mut o = RowOptions {
+            text: true,
+            linked: true,
+            own: true,
+            moderate: true,
+            ..Default::default()
+        };
+        assert_eq!(o.actions(), [Copy, Link, Flag]);
+        o.writable = true;
+        assert_eq!(
+            o.actions(),
+            [Reply, React, Edit, Copy, Link, Flag, Pin, Delete]
+        );
+        o.own = false;
+        o.pinned = true;
+        o.flagged = true;
+        o.text = false;
+        o.reactions = true;
+        assert_eq!(
+            o.actions(),
+            [Reply, React, Reactions, Link, ClearFlag, Unpin, Delete]
+        );
+        o.moderate = false;
+        assert_eq!(o.actions(), [Reply, React, Reactions, Link, ClearFlag]);
+        o.direct = true;
+        assert_eq!(
+            o.actions(),
+            [Reply, React, Reactions, Link, ClearFlag, Unpin]
+        );
+    }
+
+    #[test]
+    fn copied_channel_link_round_trips_to_the_native_channel_action() {
+        for origin in ["https://chat.test/", "http://127.0.0.1:38473"] {
+            let href = crate::spaces::channel_link(origin, "server_21", "voice-07");
+            let message = format!("ببین ({href})،");
+            let targets = split_links(&message, origin);
+            assert_eq!(targets.len(), 1);
+            assert_eq!(&message[targets[0].0.clone()], href);
+            assert_eq!(
+                targets[0].1,
+                Link::Channel("server_21".into(), "voice-07".into())
+            );
+            assert!(
+                !split_links(&message, "https://other.test")
+                    .iter()
+                    .any(|(_, link)| matches!(link, Link::Channel(..)))
+            );
+        }
+    }
 
     #[test]
     fn copied_link_round_trips_without_reusing_a_path_or_query() {

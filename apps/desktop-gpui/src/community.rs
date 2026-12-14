@@ -28,13 +28,30 @@ fn named(p: &mut Panel, title: &str, glyph: &'static str) {
     p.title = title.into();
     p.icon = glyph
 }
-fn permission_form(p: &Panel, cx: &Context<Desktop>, inherit: bool) -> Div {
-    let mut list = column().gap_1();
-    for (key, name) in PERMISSIONS {
-        if inherit {
-            let mut line = row().child(div().min_w_0().flex_1().child(name));
+fn role_access(role: &str, key: &str, choice: &Value) -> bool {
+    choice.as_bool().unwrap_or_else(|| match key {
+        "manageChannels" => role == "administrator",
+        "manageMembers" | "moderate" => matches!(role, "administrator" | "moderator"),
+        _ => true,
+    })
+}
+
+impl Desktop {
+    fn permission_form(&self, cx: &Context<Desktop>, channel: bool) -> Div {
+        let p = &self.panel;
+        let mut list = column().gap_1();
+        for (key, name) in PERMISSIONS {
+            let mut title = column().gap_0().flex_1().child(self.tr(name));
+            if channel {
+                let allowed = role_access(text(&p.choices, "role"), key, &p.choices[key]);
+                title = title.child(
+                    label(self.tr(if allowed { "Allowed" } else { "Denied" }))
+                        .text_color(rgb(if allowed { 0x76d7ac } else { 0xff9b9b })),
+                )
+            }
+            let mut line = row().child(title);
             for (ix, (name, value)) in [
-                ("Default", Value::Null),
+                ("Inherit", Value::Null),
                 ("Allow", json!(true)),
                 ("Deny", json!(false)),
             ]
@@ -42,27 +59,59 @@ fn permission_form(p: &Panel, cx: &Context<Desktop>, inherit: bool) -> Div {
             .enumerate()
             {
                 line = line.child(
-                    chip(format!("{key}-{ix}"), name, p.choices[key] == value).on_click(
-                        cx.listener(move |v, _, _, cx| {
-                            v.panel.choices[key] = value.clone();
-                            cx.notify()
-                        }),
-                    ),
+                    chip(
+                        format!("{key}-{ix}"),
+                        self.tr(name),
+                        p.choices[key] == value,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.panel.choices[key] = value.clone();
+                        cx.notify()
+                    })),
                 )
             }
             list = list.child(line)
-        } else {
-            list = list.child(p.toggle(key, name, cx))
         }
+        list
     }
-    list
 }
-fn validate_number(p: &Panel, id: &str, min: u64, max: u64, cx: &App) -> Result<u64, String> {
-    p.value(id, cx)
-        .parse::<u64>()
+impl Desktop {
+    fn validate_number(
+        &self,
+        p: &Panel,
+        id: &str,
+        min: u64,
+        max: u64,
+        cx: &App,
+    ) -> Result<u64, String> {
+        parse_count(&p.value(id, cx))
+            .filter(|n| (*n >= min) && (*n <= max))
+            .ok_or_else(|| {
+                self.tr("Enter a whole number from {min} to {max}.")
+                    .replace("{min}", &min.to_string())
+                    .replace("{max}", &max.to_string())
+            })
+    }
+}
+fn valid_public_id(value: &str) -> bool {
+    value.is_empty()
+        || ((3..=32).contains(&value.len())
+            && !value.starts_with('-')
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+}
+fn parse_count(value: &str) -> Option<u64> {
+    value
+        .chars()
+        .map(|c| match c {
+            '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
+            '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),
+            _ => c,
+        })
+        .collect::<String>()
+        .parse()
         .ok()
-        .filter(|n| (*n >= min) && (*n <= max))
-        .ok_or_else(|| format!("Enter a whole number from {min} to {max} for {id}."))
 }
 fn permissions(p: &Panel) -> Value {
     let mut out = json!({});
@@ -107,6 +156,14 @@ impl Desktop {
     pub fn can(&self, action: &str) -> bool {
         self.space().is_some_and(|s| s.permissions[action] == true)
     }
+    pub(crate) fn can_list_channels(&self) -> bool {
+        self.can("manageMembers")
+            && self
+                .snapshot
+                .channels
+                .iter()
+                .any(|c| c.server_id == self.server && c.permissions["manageChannels"] == true)
+    }
     pub fn channel(&self, id: &str) -> Option<&model::Channel> {
         self.snapshot.channels.iter().find(|c| c.id == id)
     }
@@ -129,25 +186,42 @@ impl Desktop {
         let server = &self.server;
         let kind = p.kind.clone();
         match kind.as_str() {
+            "folders" => {
+                named(p, self.tr("Server folders"), "folder");
+                p.add("name", self.tr("Folder name"), "", false, w, cx)
+            }
             "create" => {
-                named(p, "Add a server", "plus");
-                p.choices["mode"] = json!(if self.snapshot.me.guest {
+                named(p, self.tr("Add a server"), "plus");
+                p.choices["mode"] = json!(if self.snapshot.me.guest || target["join"] == true {
                     "join"
                 } else {
                     "create"
                 });
-                p.add("name", "Name your new server", "", false, w, cx);
-                p.add("code", "Invite link or code", "", false, w, cx)
+                p.add("name", self.tr("Name your new server"), "", false, w, cx);
+                p.add("code", self.tr("Invite link or code"), "", false, w, cx)
             }
             "discover" => {
-                named(p, "Discover public channels", "globe");
+                named(p, self.tr("Discover public channels"), "globe");
                 p.width = 520.;
-                p.add("query", "Channel name or public ID", "", false, w, cx);
+                p.add(
+                    "query",
+                    self.tr("Channel name or public ID"),
+                    "",
+                    false,
+                    w,
+                    cx,
+                );
                 self.start_load(p, "/discovery/channels".into())
             }
             "people" => {
-                named(p, "Direct messages", "messages-square");
-                p.add("query", "Find a person", "", false, w, cx)
+                named(
+                    p,
+                    self.tr(if self.legacy { "People" } else { "Friends" }),
+                    "messages-square",
+                );
+                p.width = 550.;
+                p.choices["tab"] = json!(target["tab"].as_str().unwrap_or("all"));
+                p.add("query", self.tr("Find a person"), "", false, w, cx)
             }
             "server" => {
                 let Some(s) = self.space() else { return false };
@@ -155,18 +229,23 @@ impl Desktop {
             }
             "server-edit" => {
                 let Some(s) = self.space() else { return false };
-                named(p, "Server settings", "settings");
-                p.add("name", "Server name", &s.name, false, w, cx);
+                named(p, self.tr("Server settings"), "settings");
+                p.add("name", self.tr("Server name"), &s.name, false, w, cx);
                 p.choices = json!({"allowGuests":s.allow_guests,"allowMemberInvites":s.allow_member_invites});
             }
             "invites" => {
-                named(p, "Invite people", "user-plus");
+                named(p, self.tr("Invite people"), "user-plus");
                 p.width = 518.;
-                let ch = self.channel(id).or_else(|| self.active_channel());
-                p.choices = json!({"destination":ch.map(|c|c.id.as_str()).unwrap_or(""),"hours":"24","uses":"10"});
+                let ch = self
+                    .channel(id)
+                    .or_else(|| self.active_channel())
+                    .filter(|c| c.server_id == *server);
+                p.add("uses", self.tr("Maximum uses"), "10", false, w, cx);
+                p.choices =
+                    json!({"destination":ch.map(|c|c.id.as_str()).unwrap_or(""),"hours":"24"});
                 p.add(
                     "public",
-                    "Public ID",
+                    self.tr("Public ID"),
                     ch.and_then(|c| c.public_id.as_deref()).unwrap_or(""),
                     false,
                     w,
@@ -181,19 +260,19 @@ impl Desktop {
                 named(
                     p,
                     match (category, id.is_empty()) {
-                        (true, true) => "Create category",
-                        (true, false) => "Edit category",
-                        (false, true) => "Create channel",
-                        _ => "Edit channel",
+                        (true, true) => self.tr("Create category"),
+                        (true, false) => self.tr("Edit category"),
+                        (false, true) => self.tr("Create channel"),
+                        _ => self.tr("Edit channel"),
                     },
                     if category { "folder" } else { "hash" },
                 );
                 p.add(
                     "name",
                     if category {
-                        "Category name"
+                        self.tr("Category name")
                     } else {
-                        "Channel name"
+                        self.tr("Channel name")
                     },
                     text(&target, "name"),
                     false,
@@ -202,7 +281,7 @@ impl Desktop {
                 );
                 p.add(
                     "position",
-                    "Position",
+                    self.tr("Position"),
                     &target["position"].as_u64().unwrap_or_default().to_string(),
                     false,
                     w,
@@ -211,17 +290,17 @@ impl Desktop {
                 p.choices = json!({"kind":target["kind"].as_str().unwrap_or("text"),"category":text(&target,"categoryId")})
             }
             "permissions" => {
-                named(p, "Channel permissions", "shield");
+                named(p, self.tr("Channel permissions"), "shield");
                 p.width = 490.;
                 let role = target["role"].as_str().unwrap_or("member");
                 p.choices["role"] = json!(role);
                 self.start_load(p, format!("/channels/{id}/overrides?role={role}"))
             }
             "voice-policy" => {
-                named(p, "Voice channel access", "radio");
+                named(p, self.tr("Voice channel access"), "radio");
                 p.add(
                     "limit",
-                    "Maximum people",
+                    self.tr("Maximum people"),
                     &target["userLimit"].as_u64().unwrap_or(16).to_string(),
                     false,
                     w,
@@ -232,9 +311,9 @@ impl Desktop {
             }
             "roles" | "tags" => {
                 if kind == "tags" {
-                    named(p, "Voice tags", "tag")
+                    named(p, self.tr("Voice tags"), "tag")
                 } else {
-                    named(p, "Custom roles", "shield")
+                    named(p, self.tr("Custom roles"), "shield")
                 }
                 self.start_load(p, format!("/servers/{server}/{kind}"))
             }
@@ -242,13 +321,13 @@ impl Desktop {
                 named(
                     p,
                     if kind == "tag" {
-                        "Voice tag"
+                        self.tr("Voice tag")
                     } else {
-                        "Custom role"
+                        self.tr("Custom role")
                     },
                     "tag",
                 );
-                p.add("name", "Name", text(&target, "name"), false, w, cx);
+                p.add("name", self.tr("Name"), text(&target, "name"), false, w, cx);
                 p.add(
                     "color",
                     "#5865F2",
@@ -267,6 +346,22 @@ impl Desktop {
         true
     }
     pub fn community_submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.kind == "invites" {
+            if self
+                .panel
+                .fields
+                .get("public")
+                .is_some_and(|e| e.read(cx).focus_handle(cx).is_focused(w))
+            {
+                self.save_public_id(cx)
+            } else {
+                self.create_invitation(cx)
+            }
+            return;
+        }
+        if self.panel.kind == "folders" {
+            return self.create_folder(w, cx);
+        }
         let s = &self.panel;
         let id = text(&s.target, "id").to_owned();
         let server = self.server.clone();
@@ -304,18 +399,6 @@ impl Desktop {
                     }
                     ("close", "PATCH", format!("/servers/{server}"), Some(body))
                 }
-                "invites" => {
-                    let mut body = json!({"hours":text(c,"hours").parse::<u64>().unwrap_or(24),"uses":text(c,"uses").parse::<u64>().unwrap_or(10)});
-                    if !text(c, "destination").is_empty() {
-                        body["channelId"] = c["destination"].clone()
-                    }
-                    (
-                        "created-invite",
-                        "POST",
-                        format!("/servers/{server}/invites"),
-                        Some(body),
-                    )
-                }
                 "channel" | "category" => {
                     let channel = s.kind == "channel";
                     let path = if channel { "channels" } else { "categories" };
@@ -338,13 +421,16 @@ impl Desktop {
                             Some(body),
                         )
                     } else {
-                        body["position"] = json!(validate_number(s, "position", 0, 1000, cx)?);
+                        body["position"] = json!(self.validate_number(s, "position", 0, 1000, cx)?);
                         ("close", "PATCH", format!("/{path}/{id}"), Some(body))
                     }
                 }
                 "permissions" => {
-                    if !s.data["revision"].is_number() {
-                        return Err("Reload the current permissions first.".into());
+                    if !s.data["revision"].is_number()
+                        || s.data["channelId"] != id
+                        || s.data["role"] != c["role"]
+                    {
+                        return Err(self.tr("Reload the current permissions first.").into());
                     }
                     (
                         "close",
@@ -360,7 +446,7 @@ impl Desktop {
                     "PATCH",
                     format!("/voice/{id}/policy"),
                     Some(
-                        json!({"locked":c["locked"],"userLimit":validate_number(s,"limit",1,self.snapshot.limits["voice"].as_u64().unwrap_or(16),cx)?,"requiredTags":c["tags"],"tagMode":c["mode"]}),
+                        json!({"locked":c["locked"],"userLimit":self.validate_number(s,"limit",1,self.snapshot.limits["voice"].as_u64().unwrap_or(16),cx)?,"requiredTags":c["tags"],"tagMode":c["mode"]}),
                     ),
                 ),
                 "role" | "tag" => {
@@ -378,7 +464,7 @@ impl Desktop {
                         Some(body),
                     )
                 }
-                "confirm" => return Err("Confirm the action with the red button.".into()),
+                "confirm" => return Err(self.tr("Confirm the action with the red button.").into()),
                 _ => return Err(String::new()),
             })
         };
@@ -387,13 +473,15 @@ impl Desktop {
             if let Ok(url) = url::Url::parse(&raw)
                 && url.origin().ascii_serialization() != self.origin
             {
-                self.panel.error = "That link belongs to a different Dorham server.".into();
+                self.panel.error = self
+                    .tr("That link belongs to a different Dorham server.")
+                    .into();
                 cx.notify();
                 return;
             }
             let code = auth::invite_code(&raw);
             if !safe_key(&code) || code.len() < 10 {
-                self.panel.error = "Enter an invitation link or code.".into();
+                self.panel.error = self.tr("Enter an invitation link or code.").into();
                 cx.notify();
                 return;
             }
@@ -432,16 +520,22 @@ impl Desktop {
                     cx,
                 )
             }
-            "revoked" => self.panel_request(
-                "load",
-                "GET",
-                format!("/servers/{}/invites", self.server),
-                None,
-                cx,
-            ),
+            "revoked" => {
+                self.panel.choices["new"] = Value::Null;
+                self.panel_request(
+                    "load",
+                    "GET",
+                    format!("/servers/{}/invites", self.server),
+                    None,
+                    cx,
+                )
+            }
             "listed" => {
-                self.panel.notice = "Public listing updated.".into();
+                self.panel.notice = self.tr("Public listing updated.").into();
                 let _ = self.tx.send(Command::Reload);
+            }
+            "quick-message" | "quick-sent" | "call-person" => {
+                self.contact_response(action, value, w, cx)
             }
             "dm" => {
                 self.navigate_after = Some(json!({"dm":value["id"]}));
@@ -454,7 +548,7 @@ impl Desktop {
     }
 
     fn category_choices(&self, s: &Panel, cx: &Context<Self>) -> Div {
-        let mut options = vec![("", "No category")];
+        let mut options = vec![("", self.tr("No category"))];
         for cat in self
             .snapshot
             .categories
@@ -475,27 +569,27 @@ impl Desktop {
                     d = d.child(p.select(
                         "mode",
                         &[
-                            ("create", "Create a server"),
-                            ("join", "Join with an invite"),
+                            ("create", self.tr("Create a server")),
+                            ("join", self.tr("Join with an invite")),
                         ],
                         cx,
                     ))
                 }
                 if p.choices["mode"] == "join" {
-                    d.child(p.input("code", "Invite link or code"))
-                        .child(p.submit("View invitation", cx))
+                    d.child(p.input("code", self.tr("Invite link or code")))
+                        .child(p.submit(self.tr("View invitation"), cx))
                 } else {
-                    d.child(p.input("name", "Server name"))
-                        .child(muted(
+                    d.child(p.input("name", self.tr("Server name")))
+                        .child(muted(self.tr(
                             "Your new server starts with a text channel and a voice lounge.",
-                        ))
-                        .child(p.submit("Create server", cx))
+                        )))
+                        .child(p.submit(self.tr("Create server"), cx))
                 }
                 .child(separator())
                 .child(link(
                     "discover",
                     "globe",
-                    "Explore public channels",
+                    self.tr("Explore public channels"),
                     Value::Null,
                     cx,
                 ))
@@ -504,14 +598,18 @@ impl Desktop {
                 d = d.child(
                     row()
                         .child(p.input("query", "").flex_1())
-                        .child(p.submit("Search", cx)),
+                        .child(p.submit(self.tr("Search"), cx)),
                 );
                 if !p.busy && items(&p.data).is_empty() && p.error.is_empty() {
-                    d = d.child(muted("No public channels found."))
+                    d = d.child(muted(self.tr("No public channels found.")))
                 }
                 for (i, c) in items(&p.data).iter().enumerate() {
                     let public = text(c, "publicId").to_string();
-                    let label = if c["joined"] == true { "Open" } else { "Join" };
+                    let label = if c["joined"] == true {
+                        self.tr("Open")
+                    } else {
+                        self.tr("Join")
+                    };
                     let mut line = row().id(("public", i)).bg(rgb(0x282b35)).p_2().rounded_md();
                     if let Some(pic) = self.art.get(c["serverIcon"].as_str()) {
                         line = line.child(
@@ -560,6 +658,7 @@ impl Desktop {
                 }
                 d
             }
+            "folders" => self.folders_view(d, cx),
             "server" => {
                 if let Some(space) = self.space() {
                     if let Some(image) = self.art.get(space.banner.as_deref()) {
@@ -574,61 +673,87 @@ impl Desktop {
                     d = d.child(label(format!(
                         "{}   ·   {}",
                         space.role,
-                        self.members.len().to_string() + " members"
+                        format!("{} {}", self.members.len(), self.tr("Members"))
                     )));
-                    if self.can("createInvites")
-                        || self.can("manageMembers") && self.can("manageChannels")
-                    {
+                    d = d.child(link(
+                        "folders",
+                        "folder",
+                        self.tr("Server folders"),
+                        json!({"id":space.id}),
+                        cx,
+                    ));
+                    if self.can("createInvites") || self.can_list_channels() {
                         d = d.child(link(
                             "invites",
                             "user-plus",
-                            "Invite people & public ID",
+                            self.tr("Invite people & public ID"),
                             Value::Null,
                             cx,
                         ));
                     }
-                    d = d.child(link("members", "users", "Members", Value::Null, cx));
+                    d = d.child(link(
+                        "members",
+                        "users",
+                        self.tr("Members"),
+                        Value::Null,
+                        cx,
+                    ));
                     if self.can("manageChannels") {
                         d = d
                             .child(separator())
                             .child(link(
                                 "server-edit",
                                 "settings",
-                                "Server settings",
+                                self.tr("Server settings"),
                                 Value::Null,
                                 cx,
                             ))
-                            .child(link("channel", "hash", "Create channel", Value::Null, cx))
+                            .child(link(
+                                "channel",
+                                "hash",
+                                self.tr("Create channel"),
+                                Value::Null,
+                                cx,
+                            ))
                             .child(link(
                                 "category",
                                 "folder-plus",
-                                "Create category",
+                                self.tr("Create category"),
                                 Value::Null,
                                 cx,
                             ))
-                            .child(link("tags", "tag", "Voice tags", Value::Null, cx));
-                        if matches!(space.role.as_str(), "administrator" | "owner") {
-                            d = d.child(link("roles", "shield", "Custom roles", Value::Null, cx));
-                        }
+                            .child(link("tags", "tag", self.tr("Voice tags"), Value::Null, cx));
+                    }
+                    if matches!(space.role.as_str(), "administrator" | "owner") {
+                        d = d.child(link(
+                            "roles",
+                            "shield",
+                            self.tr("Custom roles"),
+                            Value::Null,
+                            cx,
+                        ));
                     }
                     if self.can("manageMembers") {
                         d = d
-                            .child(link("bans", "ban", "Banned users", Value::Null, cx))
+                            .child(link(
+                                "bans",
+                                "ban",
+                                self.tr("Banned users"),
+                                Value::Null,
+                                cx,
+                            ))
                             .child(link(
                                 "moderation-log",
                                 "rotate-ccw-clock",
-                                "Moderation log",
+                                self.tr("Moderation log"),
                                 Value::Null,
                                 cx,
                             ))
                     }
                     if space.owner_id != self.snapshot.me.id && !self.snapshot.me.instance_admin {
                         d = d.child(separator()).child(confirmed(
-                            "Leave server",
-                            format!(
-                                "You will need an invitation or a public channel to return to {}.",
-                                space.name
-                            ),
+                            self.tr("Leave server"),
+                            self.tr("You will need an invitation or a public channel to return to {name}.").replace("{name}",&space.name),
                             "POST",
                             format!("/servers/{server}/leave"),
                             json!({}),
@@ -637,25 +762,28 @@ impl Desktop {
                     }
                 }
                 d.child(
-                    option("reload", "refresh-cw", "Refresh server", false).on_click(cx.listener(
-                        |v, _, w, cx| {
+                    option("reload", "refresh-cw", self.tr("Refresh server"), false).on_click(
+                        cx.listener(|v, _, w, cx| {
                             v.close_panel(w, cx);
                             let _ = v.tx.send(Command::Reload);
-                        },
-                    )),
+                        }),
+                    ),
                 )
             }
             "server-edit" => {
                 let Some(space) = self.space() else { return d };
-                d = d.child(p.input("name", "Server name"));
+                d = d.child(p.input("name", self.tr("Server name")));
+                d = d.child(p.toggle("allowGuests", self.tr("Allow guest accounts"), cx));
                 if space.role == "owner" {
-                    d = d
-                        .child(p.toggle("allowGuests", "Allow guest accounts", cx))
-                        .child(p.toggle("allowMemberInvites", "Allow member invitations", cx));
+                    d = d.child(p.toggle(
+                        "allowMemberInvites",
+                        self.tr("Allow member invitations"),
+                        cx,
+                    ));
                 }
-                d = d.child(p.submit("Save changes", cx));
+                d = d.child(p.submit(self.tr("Save changes"), cx));
                 d = d.child(
-                    option("upload-icon", "image", "Upload server icon", false).on_click(
+                    option("upload-icon", "image", self.tr("Upload server icon"), false).on_click(
                         cx.listener(|v, _, _, cx| {
                             v.choose_photo(format!("/servers/{}/icon", v.server), "close", cx)
                         }),
@@ -665,28 +793,26 @@ impl Desktop {
                     d = d.child(link(
                         "settings-banner",
                         "image",
-                        "Community branding",
+                        self.tr("Community branding"),
                         json!({"id":server}),
                         cx,
                     ))
                 }
                 if space.icon.is_some() {
                     d = d.child(confirmed(
-                        "Remove server icon",
-                        "Your server will show its initials.".into(),
+                        self.tr("Remove server icon"),
+                        self.tr("Your server will show its initials.").into(),
                         "DELETE",
                         format!("/servers/{server}/icon"),
                         json!({}),
                         cx,
                     ))
                 }
-                if space.owner_id == self.snapshot.me.id || self.snapshot.me.instance_admin {
+                if space.role == "owner" {
                     d = d.child(separator()).child(confirmed(
-                        "Delete server",
-                        format!(
-                            "Permanently remove {} and its channels for everyone.",
-                            space.name
-                        ),
+                        self.tr("Delete server"),
+                        self.tr("Permanently remove {name} and its channels for everyone.")
+                            .replace("{name}", &space.name),
                         "PATCH",
                         format!("/servers/{server}"),
                         json!({"delete":true}),
@@ -699,42 +825,56 @@ impl Desktop {
             "category" | "channel" => {
                 let is_channel = p.kind == "channel";
                 let new = id.is_empty();
-                d = d.child(p.input("name", "Name"));
+                d = d.child(p.input("name", self.tr("Name")));
                 if !new {
-                    d = d.child(p.input("position", "Position"))
+                    d = d.child(p.input("position", self.tr("Position")))
                 }
                 if is_channel {
                     if new {
-                        d = d.child(p.select("kind", &[("text", "Text"), ("voice", "Voice")], cx))
+                        d = d.child(p.select(
+                            "kind",
+                            &[("text", self.tr("Text")), ("voice", self.tr("Voice"))],
+                            cx,
+                        ))
                     }
                     d = d
-                        .child(label("Category"))
+                        .child(label(self.tr("Category")))
                         .child(self.category_choices(p, cx));
                 }
-                d = d.child(p.submit(if new { "Create" } else { "Save changes" }, cx));
+                d = d.child(p.submit(
+                    if new {
+                        self.tr("Create")
+                    } else {
+                        self.tr("Save changes")
+                    },
+                    cx,
+                ));
                 if !new {
                     d = d.child(separator());
                     if is_channel {
-                        d = d
-                            .child(link(
+                        if !options_for(self.server_role()).is_empty() {
+                            d = d.child(link(
                                 "permissions",
                                 "shield",
-                                "Role permissions",
+                                self.tr("Role permissions"),
                                 json!({"id":id}),
                                 cx,
                             ))
-                            .child(link(
+                        }
+                        if self.can("createInvites") || self.can("manageMembers") {
+                            d = d.child(link(
                                 "invites",
                                 "mail",
-                                "Invitations & public ID",
+                                self.tr("Invitations & public ID"),
                                 json!({"id":id}),
                                 cx,
                             ));
+                        }
                         if p.target["kind"] == "voice" {
                             d = d.child(link(
                                 "voice-policy",
                                 "lock",
-                                "Voice access & capacity",
+                                self.tr("Voice access & capacity"),
                                 p.target.clone(),
                                 cx,
                             ))
@@ -742,14 +882,14 @@ impl Desktop {
                     }
                     let (what, msg, path) = if is_channel {
                         (
-                            "Delete channel",
-                            "All messages in this channel will be removed.",
+                            self.tr("Delete channel"),
+                            self.tr("All messages in this channel will be removed."),
                             format!("/channels/{id}"),
                         )
                     } else {
                         (
-                            "Delete category",
-                            "The channels in this category will remain available.",
+                            self.tr("Delete category"),
+                            self.tr("The channels in this category will remain available."),
                             format!("/categories/{id}"),
                         )
                     };
@@ -768,31 +908,50 @@ impl Desktop {
                 let mut roles = row();
                 for &(role, title) in options_for(self.server_role()) {
                     let ch = id.to_string();
-                    roles = roles.child(chip(role, title, p.choices["role"] == role).on_click(
-                        cx.listener(move |v, _, w, cx| {
-                            v.open_panel("permissions", json!({"id":ch,"role":role}), w, cx)
-                        }),
-                    ))
+                    roles = roles.child(
+                        chip(role, self.tr(title), p.choices["role"] == role).on_click(
+                            cx.listener(move |v, _, w, cx| {
+                                v.open_panel("permissions", json!({"id":ch,"role":role}), w, cx)
+                            }),
+                        ),
+                    )
+                }
+                if let Some(ch) = self.channel(id) {
+                    d = d.child(heading(ch.name.clone()))
                 }
                 d = d.child(roles);
-                if p.data["revision"].is_number() {
+                if !p.busy && !p.error.is_empty() {
+                    let reload = json!({"id":id,"role":p.choices["role"]});
+                    d = d.child(
+                        button("reload", self.tr("Retry"), false).on_click(cx.listener(
+                            move |v, _, w, cx| v.open_panel("permissions", reload.clone(), w, cx),
+                        )),
+                    );
+                }
+                if p.data["revision"].is_number()
+                    && p.data["channelId"] == id
+                    && p.data["role"] == p.choices["role"]
+                {
                     d = d
                         .child(muted(
-                            "Default uses the server role. Changes only affect this channel.",
+                            self.tr("Access shown includes role defaults and channel overrides. Custom roles can also affect access."),
                         ))
-                        .child(permission_form(p, cx, true))
-                        .child(p.submit("Save permissions", cx))
+                        .child(self.permission_form(cx, true))
+                        .child(p.submit(self.tr("Save permissions"), cx))
                 }
                 d
             }
             "voice-policy" => {
                 d = d
-                    .child(p.input("limit", "Maximum people"))
-                    .child(p.toggle("locked", "Lock this voice channel", cx))
-                    .child(label("Required voice tags"))
+                    .child(p.input("limit", self.tr("Maximum people")))
+                    .child(p.toggle("locked", self.tr("Lock this voice channel"), cx))
+                    .child(label(self.tr("Required voice tags")))
                     .child(p.select(
                         "mode",
-                        &[("ANY", "Any matching tag"), ("ALL", "All selected tags")],
+                        &[
+                            ("ANY", self.tr("Any matching tag")),
+                            ("ALL", self.tr("All selected tags")),
+                        ],
                         cx,
                     ));
                 for (ix, t) in items(&p.data["tags"]).iter().enumerate() {
@@ -819,10 +978,10 @@ impl Desktop {
                 }
                 if items(&p.data["tags"]).is_empty() {
                     d = d.child(muted(
-                        "Create voice tags in server settings to restrict access.",
+                        self.tr("Create voice tags in server settings to restrict access."),
                     ))
                 }
-                d.child(p.submit("Save access", cx))
+                d.child(p.submit(self.tr("Save access"), cx))
             }
             "tags" | "roles" => {
                 let role = p.kind == "roles";
@@ -831,9 +990,9 @@ impl Desktop {
                     key,
                     "plus",
                     if role {
-                        "Create custom role"
+                        self.tr("Create custom role")
                     } else {
-                        "Create voice tag"
+                        self.tr("Create voice tag")
                     },
                     Value::Null,
                     cx,
@@ -856,28 +1015,31 @@ impl Desktop {
                 d
             }
             "tag" | "role" => {
-                d = d.child(p.input("name", "Name")).child(
-                    row().child(p.input("color", "Color").flex_1()).child(
-                        div()
-                            .size(px(32.))
-                            .rounded_full()
-                            .bg(rgb(color(&p.value("color", cx)))),
-                    ),
+                d = d.child(p.input("name", self.tr("Name"))).child(
+                    row()
+                        .child(p.input("color", self.tr("Color")).flex_1())
+                        .child(
+                            div()
+                                .size(px(32.))
+                                .rounded_full()
+                                .bg(rgb(color(&p.value("color", cx)))),
+                        ),
                 );
                 if p.kind == "role" {
-                    d = d.child(permission_form(p, cx, false))
+                    d = d.child(self.permission_form(cx, false))
                 }
-                d = d.child(p.submit("Save", cx));
+                d = d.child(p.submit(self.tr("Save"), cx));
                 if !id.is_empty() {
                     let mut b = json!({"delete":true});
                     b[format!("{}Id", p.kind)] = json!(id);
                     d = d.child(confirmed(
                         if p.kind == "role" {
-                            "Delete role"
+                            self.tr("Delete role")
                         } else {
-                            "Delete voice tag"
+                            self.tr("Delete voice tag")
                         },
-                        "This removes the assignment from every member.".into(),
+                        self.tr("This removes the assignment from every member.")
+                            .into(),
                         "POST",
                         format!("/servers/{server}/{}s", p.kind),
                         b,
@@ -890,11 +1052,11 @@ impl Desktop {
                 row()
                     .justify_end()
                     .child(
-                        button("cancel", "Cancel", false)
+                        button("cancel", self.tr("Cancel"), false)
                             .on_click(cx.listener(|v, _, w, cx| v.close_panel(w, cx))),
                     )
-                    .child(
-                        danger("execute", "Confirm").on_click(cx.listener(|v, _, _, cx| {
+                    .child(danger("execute", self.tr("Confirm")).on_click(cx.listener(
+                        |v, _, _, cx| {
                             let data = v.panel.target.clone();
                             v.panel_request(
                                 "close",
@@ -903,28 +1065,110 @@ impl Desktop {
                                 Some(data["body"].clone()),
                                 cx,
                             )
-                        })),
-                    ),
+                        },
+                    ))),
             ),
             _ => self.people_view(d, cx),
         }
+    }
+    fn create_invitation(&mut self, cx: &mut Context<Self>) {
+        if !self.can("createInvites") || self.panel.busy {
+            return;
+        }
+        let c = &self.panel.choices;
+        let uses = match self.validate_number(&self.panel, "uses", 1, 100, cx) {
+            Ok(uses) => uses,
+            Err(e) => {
+                self.panel.error = e;
+                cx.notify();
+                return;
+            }
+        };
+        let mut body = json!({"hours":text(c,"hours").parse::<u64>().unwrap_or(24),"uses":uses});
+        if !text(c, "destination").is_empty() {
+            body["channelId"] = c["destination"].clone()
+        }
+        self.panel_request(
+            "created-invite",
+            "POST",
+            format!("/servers/{}/invites", self.server),
+            Some(body),
+            cx,
+        )
+    }
+    fn save_public_id(&mut self, cx: &mut Context<Self>) {
+        let id = text(&self.panel.choices, "destination");
+        if !self.can("manageMembers")
+            || !self.channel(id).is_some_and(|c| {
+                c.server_id == self.server && c.permissions["manageChannels"] == true
+            })
+        {
+            return;
+        }
+        let public = self
+            .panel
+            .value("public", cx)
+            .trim_start_matches('@')
+            .to_lowercase();
+        if !valid_public_id(&public) {
+            self.panel.error = self
+                .tr("Use 3–32 letters (a–z), digits or hyphens. Start with a letter or digit.")
+                .into();
+            cx.notify();
+            return;
+        }
+        self.panel_request(
+            "listed",
+            "PATCH",
+            format!("/channels/{id}"),
+            Some(json!({"publicId":public})),
+            cx,
+        )
+    }
+    fn invite_destination(&mut self, channel: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.busy || self.panel.choices["destination"] == channel {
+            return;
+        }
+        self.panel.choices["new"] = Value::Null;
+        let public = self
+            .channel(channel)
+            .and_then(|c| c.public_id.clone())
+            .unwrap_or_default();
+        self.panel.choices["destination"] = json!(channel);
+        if let Some(e) = self.panel.fields.get("public") {
+            field(e, public, w, cx)
+        }
+        self.panel.error.clear();
+        self.panel.notice.clear();
+        cx.notify()
     }
     fn invites_view(&self, mut d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let s = &self.panel;
         let channel = text(&s.choices, "destination");
         let mut choices = row().flex_wrap();
+        if self.can("createInvites") {
+            choices = choices.child(
+                chip(
+                    "first-text",
+                    self.tr("First available text channel"),
+                    channel.is_empty(),
+                )
+                .on_click(cx.listener(|v, _, w, cx| v.invite_destination("", w, cx))),
+            );
+        }
         for r in self.rooms.iter().filter(|r| r.server == self.server) {
             let ch = r.channel.clone();
             choices = choices.child(
-                chip(format!("dest-{ch}"), r.title.clone(), ch == channel).on_click(
-                    cx.listener(move |v, _, w, cx| {
-                        v.open_panel("invites", json!({"id":ch}), w, cx)
-                    }),
-                ),
+                chip(format!("dest-{ch}"), r.title.clone(), ch == channel)
+                    .on_click(cx.listener(move |v, _, w, cx| v.invite_destination(&ch, w, cx))),
             );
         }
-        d = d.child(label("Invite to")).child(choices);
-        if self.can("manageChannels") && self.can("manageMembers") && !channel.is_empty() {
+        d = d.child(label(self.tr("Invite to"))).child(choices);
+        if self.can("manageMembers")
+            && self.channel(channel).is_some_and(|c| {
+                c.server_id == self.server && c.permissions["manageChannels"] == true
+            })
+        {
             let listed = self
                 .channel(channel)
                 .and_then(|c| c.public_id.as_ref())
@@ -940,68 +1184,67 @@ impl Desktop {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Public channel ID"),
+                                    .child(self.tr("Public channel ID")),
                             )
-                            .child(label(if listed { "LISTED" } else { "PRIVATE" })),
+                            .child(label(if listed {
+                                self.tr("LISTED")
+                            } else {
+                                self.tr("PRIVATE")
+                            })),
                     )
-                    .child(muted(
+                    .child(muted(self.tr(
                         "Choose a searchable ID or clear it to remove the listing.",
-                    ))
+                    )))
                     .child(
                         row()
                             .child(div().child("@"))
                             .child(s.input("public", "").flex_1())
-                            .child(button("list", "Save ID", false).on_click(cx.listener(
-                                |v, _, _, cx| {
-                                    let path = format!(
-                                        "/channels/{}",
-                                        text(&v.panel.choices, "destination")
-                                    );
-                                    let public = v
-                                        .panel
-                                        .value("public", cx)
-                                        .trim_start_matches('@')
-                                        .to_lowercase();
-                                    v.panel_request(
-                                        "listed",
-                                        "PATCH",
-                                        path,
-                                        Some(json!({"publicId":public})),
-                                        cx,
-                                    )
-                                },
-                            ))),
+                            .child(
+                                button("list", self.tr("Save ID"), false)
+                                    .on_click(cx.listener(|v, _, _, cx| v.save_public_id(cx))),
+                            ),
                     ),
             );
         }
         if self.can("createInvites") {
             d = d
-                .child(label("Link expires in"))
+                .child(label(self.tr("Link expires in")))
                 .child(s.select(
                     "hours",
                     &[
-                        ("1", "1 hour"),
-                        ("6", "6 hours"),
-                        ("24", "1 day"),
-                        ("72", "3 days"),
-                        ("168", "7 days"),
+                        ("1", self.tr("1 hour")),
+                        ("6", self.tr("6 hours")),
+                        ("24", self.tr("1 day")),
+                        ("72", self.tr("3 days")),
+                        ("168", self.tr("7 days")),
                     ],
                     cx,
                 ))
-                .child(label("Maximum uses"))
-                .child(s.select(
-                    "uses",
-                    &[
-                        ("1", "1"),
-                        ("5", "5"),
-                        ("10", "10"),
-                        ("25", "25"),
-                        ("50", "50"),
-                        ("100", "100"),
-                    ],
-                    cx,
-                ))
-                .child(s.submit("Create invite link", cx));
+                .child(s.input("uses", self.tr("Maximum uses")))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .children([1, 5, 10, 25, 50, 100].into_iter().map(|n| {
+                            let uses = n.to_string();
+                            chip(
+                                format!("uses-{n}"),
+                                uses.clone(),
+                                s.value("uses", cx) == uses,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, w, cx| {
+                                    if let Some(e) = v.panel.fields.get("uses") {
+                                        field(e, uses.clone(), w, cx)
+                                    }
+                                    cx.notify()
+                                },
+                            ))
+                        })),
+                )
+                .child(
+                    button("create-invite", self.tr("Create invite link"), true)
+                        .on_click(cx.listener(|v, _, _, cx| v.create_invitation(cx))),
+                );
             if let Some(url) = s.choices["new"].as_str() {
                 let url = url.to_owned();
                 d = d.child(
@@ -1010,19 +1253,17 @@ impl Desktop {
                         .rounded_md()
                         .bg(rgb(0x282b35))
                         .child(div().min_w_0().flex_1().truncate().child(url.clone()))
-                        .child(
-                            button("copy-link", "Copy link", false).on_click(cx.listener(
-                                move |v, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                                    v.panel.notice = "Link copied".into();
-                                    cx.notify()
-                                },
-                            )),
-                        ),
+                        .child(button("copy-link", self.tr("Copy link"), false).on_click(
+                            cx.listener(move |v, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                v.panel.notice = v.tr("Link copied").into();
+                                cx.notify()
+                            }),
+                        )),
                 )
             }
             if !items(&s.data["invites"]).is_empty() {
-                d = d.child(separator()).child(label("Active invites"))
+                d = d.child(separator()).child(label(self.tr("Active invites")))
             }
             for (ix, item) in items(&s.data["invites"]).iter().enumerate() {
                 let url = text(item, "url").to_owned();
@@ -1030,44 +1271,82 @@ impl Desktop {
                 let expires = time_label(item["expiresAt"].as_i64().unwrap_or_default());
                 let name = self
                     .channel(text(item, "channelId"))
-                    .map_or("Server", |c| c.name.as_str());
-                d =
-                    d.child(
-                        row()
-                            .id(("invite", ix))
-                            .child(
-                                column()
-                                    .flex_1()
-                                    .gap_1()
-                                    .child(div().truncate().child(name.to_string()))
-                                    .child(label(format!(
-                                        "{} uses left  ·  Expires {expires}",
-                                        item["remaining"]
-                                    ))),
-                            )
-                            .child(control("copy", "copy", "Copy invite", false).on_click(
+                    .map_or(self.tr("Server"), |c| c.name.as_str());
+                d = d.child(
+                    row()
+                        .id(("invite", ix))
+                        .child(
+                            column()
+                                .flex_1()
+                                .gap_1()
+                                .child(div().truncate().child(name.to_string()))
+                                .child(label(format!(
+                                    "{} {} · {} {expires}",
+                                    item["remaining"],
+                                    self.tr("joins remaining"),
+                                    self.tr("Expires")
+                                ))),
+                        )
+                        .child(
+                            control("copy", "copy", self.tr("Copy invite"), false).on_click(
                                 cx.listener(move |v, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                                    v.panel.notice = "Link copied".into();
+                                    v.panel.notice = v.tr("Link copied").into();
                                     cx.notify()
                                 }),
-                            ))
-                            .child(
-                                control("revoke", "x", "Revoke this invitation", true).on_click(
-                                    cx.listener(move |v, _, _, cx| {
-                                        v.panel_request(
-                                            "revoked",
-                                            "DELETE",
-                                            path.clone(),
-                                            Some(json!({})),
-                                            cx,
-                                        )
-                                    }),
-                                ),
                             ),
-                    )
+                        )
+                        .child(
+                            control("revoke", "x", self.tr("Revoke this invitation"), true)
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.panel_request(
+                                        "revoked",
+                                        "DELETE",
+                                        path.clone(),
+                                        Some(json!({})),
+                                        cx,
+                                    )
+                                })),
+                        ),
+                )
             }
         }
         d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Panel, Value, json, parse_count, permissions, role_access, valid_public_id};
+    #[test]
+    fn public_channel_ids_allow_unlisting_but_reject_invalid_names() {
+        assert!(valid_public_id(""));
+        assert!(valid_public_id("board-games-2"));
+        assert!(!valid_public_id("-game"));
+        assert!(!valid_public_id("ab"));
+        assert!(!valid_public_id("two words"));
+        assert!(!valid_public_id(&"x".repeat(33)));
+    }
+    #[test]
+    fn invite_count_accepts_persian_arabic_and_ascii_digits() {
+        assert_eq!(parse_count("۴۲"), Some(42));
+        assert_eq!(parse_count("٨"), Some(8));
+        assert_eq!(parse_count("17"), Some(17));
+        assert_eq!(parse_count("1.5"), None);
+    }
+    #[test]
+    fn permission_inheritance_preserves_explicit_denies_and_allows() {
+        let mut p = Panel::default();
+        p.choices = json!({"role":"moderator","write":false,"share":null,"manageChannels":true});
+        assert_eq!(
+            permissions(&p),
+            json!({"write":false,"manageChannels":true})
+        );
+        assert!(!role_access("moderator", "write", &p.choices["write"]));
+        assert!(role_access("moderator", "share", &p.choices["share"]));
+        assert!(!role_access("member", "moderate", &Value::Null));
+        assert!(role_access("moderator", "moderate", &Value::Null));
+        assert!(!role_access("moderator", "manageChannels", &Value::Null));
+        assert!(role_access("administrator", "manageChannels", &Value::Null));
     }
 }

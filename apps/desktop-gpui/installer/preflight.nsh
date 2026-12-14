@@ -2,7 +2,6 @@
 # electron-builder includes this before its uninstaller and installer sections.
 !include "LogicLib.nsh"
 !include "WordFunc.nsh"
-!define DORHAM_RECOVERY_DIR "$LOCALAPPDATA\com.dorham.chat\recovery"
 
 !macro dorhamStop why
     MessageBox MB_OK|MB_ICONSTOP "${why}" /SD IDOK
@@ -78,20 +77,6 @@
         !insertmacro dorhamStop "The existing installation could not be verified. No changes were made to it."
     ${EndIf}
 
-    # Store a complete offline recovery installer outside the runtime. Never
-    # copy the profile or its credentials. Failure here precedes uninstall.
-    ClearErrors
-    SetOutPath "${DORHAM_RECOVERY_DIR}"
-    ${If} ${Errors}
-        !insertmacro dorhamStop "Windows could not create the Dorham recovery folder."
-    ${EndIf}
-    SetOverwrite try
-    File "/oname=${DORHAM_RECOVERY_FILE}" "${BUILD_RESOURCES_DIR}\rollback.exe"
-    SetOverwrite on
-    ${StdUtils.HashFile} $R0 "SHA2-256" "${DORHAM_RECOVERY_DIR}\${DORHAM_RECOVERY_FILE}"
-    ${If} $R0 != "${DORHAM_RECOVERY_HASH}"
-        !insertmacro dorhamStop "The offline recovery installer could not be verified. The previous app is unchanged."
-    ${EndIf}
     # Keep the working directory outside the old runtime while the previous
     # uninstaller runs. installSection sets $INSTDIR after that step.
     InitPluginsDir
@@ -101,7 +86,7 @@
 !macro dorhamCheckFile relative expected
     ${StdUtils.HashFile} $R0 "SHA2-256" "$INSTDIR\${relative}"
     ${If} $R0 != "${expected}"
-        !insertmacro dorhamStop "Windows could not verify the installed files. To recover, run ${DORHAM_RECOVERY_DIR}\${DORHAM_RECOVERY_FILE}."
+        !insertmacro dorhamStop "Windows could not verify the installed files. Download the Windows installer again from dorhamapp.ir and retry."
     ${EndIf}
 !macroend
 

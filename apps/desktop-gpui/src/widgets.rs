@@ -48,6 +48,41 @@ pub fn overlay(id: &'static str) -> Stateful<Div> {
         .items_center()
         .justify_center()
 }
+
+pub fn quick_menu(
+    id: &'static str,
+    position: Point<Pixels>,
+    content: Stateful<Div>,
+    cx: &Context<Desktop>,
+    close: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static,
+) -> Stateful<Div> {
+    div().id(id).absolute().inset_0().occlude().child(
+        anchored()
+            .position(position)
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                content
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(6.))
+                    .w(px(262.))
+                    .max_h(px(390.))
+                    .overflow_y_scroll()
+                    .text_size(px(13.))
+                    .text_color(rgb(0xf1f2fa))
+                    .rounded_lg()
+                    .bg(rgb(0x191a21))
+                    .shadow_xl()
+                    .border_1()
+                    .border_color(rgb(0x383a45))
+                    .on_mouse_down_out(cx.listener(move |v, _, w, cx| {
+                        cx.stop_propagation();
+                        close(v, w, cx)
+                    })),
+            ),
+    )
+}
 pub fn sheet(
     title: impl Into<SharedString>,
     symbol: &'static str,

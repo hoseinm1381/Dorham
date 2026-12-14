@@ -552,6 +552,12 @@ impl Desktop {
                 self.music_result(action, value, w, cx)
             }
             "act-soundboard" => self.reload_activity(cx),
+            "act-server-upload" | "act-clip-remove" => {
+                self.clear_activity_upload(w, cx);
+                self.panel.choices["remove-clip"] = Value::Null;
+                self.refresh_catalog();
+                self.reload_activity(cx)
+            }
             "act-clip-upload" => {
                 self.panel.notice = "Sent for administrator approval.".into();
                 self.clear_activity_upload(w, cx)
@@ -662,7 +668,7 @@ impl Desktop {
             && data["channelId"] == self.rt.call.channel
             && self.panel.kind == "activity-soundboard"
         {
-            self.panel.data = data.clone();
+            self.panel.data["enabled"] = data["enabled"].clone();
             cx.notify();
             return;
         }

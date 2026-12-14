@@ -8,8 +8,10 @@ use cpal::{
 use livekit::webrtc::{
     audio_frame::AudioFrame,
     audio_source::{AudioSourceOptions, native::NativeAudioSource},
-    native::apm::AudioProcessingModule,
 };
+pub mod check;
+mod processing;
+use processing::{Controls, Processor};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -20,7 +22,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
@@ -29,6 +31,10 @@ pub struct Settings {
     pub output: String,
     pub gain: u16,
     pub volume: u16,
+    pub mic_boost: bool,
+    pub playback_boost: bool,
+    pub clarity: bool,
+    pub strong: bool,
     pub echo: bool,
     pub suppress: bool,
     pub automatic: bool,
@@ -43,6 +49,10 @@ impl Default for Settings {
             output: String::new(),
             gain: 100,
             volume: 100,
+            mic_boost: false,
+            playback_boost: false,
+            clarity: false,
+            strong: false,
             echo: true,
             suppress: true,
             automatic: true,
@@ -50,6 +60,31 @@ impl Default for Settings {
             gate: false,
             levels: Default::default(),
         }
+    }
+}
+impl Settings {
+    // Keep percentages compatible with earlier profiles. +45 dB = 100 * 10^(45/20).
+    pub const MAX_GAIN: u16 = 17_783;
+    pub fn gain_limit(&self) -> u16 {
+        if self.mic_boost { Self::MAX_GAIN } else { 250 }
+    }
+    pub fn volume_limit(&self) -> u16 {
+        if self.playback_boost { 400 } else { 200 }
+    }
+    pub fn normalize(&mut self) {
+        self.gain = self.gain.min(self.gain_limit());
+        let max = self.volume_limit();
+        self.volume = self.volume.min(max);
+        for (id, value) in &mut self.levels {
+            *value = (*value).min(if id == "dorham-music" { 200 } else { max });
+        }
+        self.sensitivity = self.sensitivity.min(100);
+        if !self.suppress {
+            self.strong = false;
+        }
+    }
+    pub fn requires_capture_restart(&self, next: &Self) -> bool {
+        self.input != next.input
     }
 }
 #[derive(Default, Clone)]
@@ -170,7 +205,7 @@ impl Mix {
                     .get(&q.key)
                     .copied()
                     .unwrap_or(if q.key == "dorham-music" { 30 } else { 100 }))
-                .min(200) as f32
+                .min(self.settings.volume_limit()) as f32
                     / 100.;
                 v[0] += frame[0] * level;
                 v[1] += frame[1] * level;
@@ -178,8 +213,9 @@ impl Mix {
         }
         while let Some(clip) = self.speech.front_mut() {
             if let Some(x) = clip.next() {
-                let level =
-                    (*self.settings.levels.get(&clip.user).unwrap_or(&100)).min(200) as f32 / 100.;
+                let level = (*self.settings.levels.get(&clip.user).unwrap_or(&100))
+                    .min(self.settings.volume_limit()) as f32
+                    / 100.;
                 v[0] += x * level;
                 v[1] += x * level;
                 break;
@@ -190,7 +226,8 @@ impl Mix {
         v[0] += act;
         v[1] += act;
         for x in &mut v {
-            *x = (*x * self.settings.volume.min(200) as f32 / 100.).clamp(-1., 1.)
+            *x = (*x * self.settings.volume.min(self.settings.volume_limit()) as f32 / 100.)
+                .clamp(-1., 1.)
         }
         if self.reverse.len() >= 9600 {
             self.reverse.drain(..480);
@@ -202,6 +239,7 @@ impl Mix {
 #[derive(Clone)]
 pub struct Mixer {
     mix: Arc<Mutex<Mix>>,
+    private: bool,
     pub deaf: Arc<AtomicBool>,
     #[cfg(any(test, feature = "loopback-test"))]
     pub received: Arc<AtomicU32>,
@@ -210,6 +248,7 @@ impl Mixer {
     pub fn new(settings: Settings) -> Self {
         Self {
             mix: Arc::new(Mutex::new(Mix::new(settings))),
+            private: false,
             deaf: Arc::new(AtomicBool::new(false)),
             #[cfg(any(test, feature = "loopback-test"))]
             received: Arc::new(AtomicU32::new(0)),
@@ -221,7 +260,7 @@ impl Mixer {
         }
     }
     pub fn push(&self, track: &str, key: &str, frame: &AudioFrame<'_>) {
-        if self.deaf.load(Ordering::Acquire) {
+        if self.deaf.load(Ordering::Acquire) || (!self.private && check::active()) {
             return;
         }
         if let Ok(mut mix) = self.mix.lock() {
@@ -273,6 +312,15 @@ impl Mixer {
         let Ok(mut m) = self.mix.try_lock() else {
             return;
         };
+        if !self.private && check::active() {
+            // Discard call audio during a local check rather than replaying stale conversation.
+            m.inputs.clear();
+            m.speech.clear();
+            m.activity = Default::default();
+            m.reverse.clear();
+            m.current = [0.; 2];
+            return;
+        }
         for dest in output.chunks_exact_mut(channels) {
             m.phase += 48000;
             while m.phase >= rate as u64 {
@@ -439,8 +487,19 @@ pub struct Mic {
     pub source: NativeAudioSource,
     pub mute: Arc<AtomicBool>,
     pub level: Arc<AtomicU32>,
+    controls: watch::Sender<Controls>,
     _stream: Option<Stream>,
     pump: JoinHandle<()>,
+}
+fn scale_input(pcm: &mut [i16], gain: u16) -> u32 {
+    // Sample the slider once per 10 ms frame, without republishing the track.
+    let percent = gain.min(Settings::MAX_GAIN) as f32;
+    let mut peak = 0u32;
+    for sample in pcm {
+        *sample = (*sample as f32 * percent / 100.) as i16;
+        peak = peak.max(sample.unsigned_abs() as u32);
+    }
+    peak
 }
 impl Drop for Mic {
     fn drop(&mut self) {
@@ -449,6 +508,10 @@ impl Drop for Mic {
     }
 }
 impl Mic {
+    pub fn configure(&self, settings: &Settings) {
+        self.controls.send_replace(Controls::from(settings));
+    }
+
     pub fn start(
         settings: Settings,
         mixer: Mixer,
@@ -458,6 +521,7 @@ impl Mic {
     ) -> Result<Self> {
         let mute = Arc::new(AtomicBool::new(true));
         let level = Arc::new(AtomicU32::new(0));
+        let (controls, parameters) = watch::channel(Controls::from(&settings));
         let source = NativeAudioSource::new(
             AudioSourceOptions {
                 echo_cancellation: false,
@@ -498,45 +562,26 @@ impl Mic {
             (Some(s), r)
         };
         let pump = tokio::spawn(async move {
-            let mut processor = AudioProcessingModule::new(
-                settings.echo,
-                settings.automatic,
-                true,
-                settings.suppress,
-            );
-            let _ = processor.set_stream_delay_ms(40);
-            let mut tail = 0;
+            let mut processor = None;
             while let Some(mut pcm) = rx.recv().await {
-                if gate.load(Ordering::Acquire) || cutoff.active() {
+                if gate.load(Ordering::Acquire) || cutoff.active() || check::active() {
                     meter.store(0, Ordering::Relaxed);
+                    processor = None;
                     continue;
                 }
-                if test_tone.is_none() {
-                    if settings.echo {
-                        let mut reference = mixer.reverse();
-                        let _ = processor.process_reverse_stream(&mut reference, 48000, 1);
-                    }
-                    let _ = processor.process_stream(&mut pcm, 48000, 1);
-                }
-                let mut peak = 0u32;
-                for s in &mut pcm {
-                    *s = (*s as f32 * settings.gain.min(500) as f32 / 100.) as i16;
-                    peak = peak.max(s.unsigned_abs() as u32);
-                }
+                let params = *parameters.borrow();
+                let peak = processor
+                    .get_or_insert_with(|| Processor::new(params))
+                    .process(&mut pcm, params, test_tone.is_none(), Some(&mixer));
                 meter.store(peak, Ordering::Relaxed);
-                if settings.gate {
-                    if peak >= settings.sensitivity as u32 * 327 {
-                        tail = 24
-                    }
-                    if tail == 0 { pcm.fill(0) } else { tail -= 1 }
-                }
                 let frame = AudioFrame {
                     data: Cow::Borrowed(&pcm),
                     sample_rate: 48000,
                     num_channels: 1,
                     samples_per_channel: 480,
                 };
-                if gate.load(Ordering::Acquire) || cutoff.active() {
+                if gate.load(Ordering::Acquire) || cutoff.active() || check::active() {
+                    processor = None;
                     continue;
                 }
                 if src.capture_frame(&frame).await.is_err() {
@@ -551,6 +596,7 @@ impl Mic {
             source,
             mute,
             level,
+            controls,
             _stream: stream,
             pump,
         })
@@ -559,6 +605,28 @@ impl Mic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gain_is_live_and_does_not_replace_the_capture_device() {
+        let before = Settings::default();
+        let mut next = before.clone();
+        next.gain = 50;
+        next.volume = 0;
+        next.levels.insert("guest".into(), 90);
+        assert!(!before.requires_capture_restart(&next));
+        next.input = "new device".into();
+        assert!(before.requires_capture_restart(&next));
+        next.input.clear();
+        next.echo = false;
+        assert!(!before.requires_capture_restart(&next));
+        let mut frame = [1200, -1800];
+        assert_eq!(scale_input(&mut frame, 50), 900);
+        assert_eq!(frame, [600, -900]);
+        let mut frame = [20_000, -20_000];
+        assert_eq!(scale_input(&mut frame, 200), 32768);
+        assert_eq!(frame, [i16::MAX, i16::MIN]);
+        assert_eq!(scale_input(&mut frame, 0), 0);
+        assert_eq!(frame, [0, 0]);
+    }
     #[test]
     fn capture_is_exact_and_muting_discards_partial_input() {
         let (tx, mut rx) = mpsc::channel(8);

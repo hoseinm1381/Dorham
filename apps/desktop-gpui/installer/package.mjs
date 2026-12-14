@@ -129,11 +129,9 @@ const checked = await runtimeFiles(payload);
 validatePayload(checked, version, publicHex);
 const hashes = Object.fromEntries([...checked].map(([name,bytes]) => [name,sha256(bytes)]));
 const defines = {
-  DORHAM_RECOVERY_FILE: fileName(previous.version), DORHAM_RECOVERY_HASH: previous.sha256,
   DORHAM_CLIENT_HASH: hashes['Dorham.exe'], DORHAM_VIDEO_HASH: hashes[helpers[0]], DORHAM_AUDIO_HASH: hashes[helpers[1]]
 };
 const header = Object.entries(defines).map(([k,v]) => '!define ' + k + ' "' + v + '"').join('\n') + '\n';
-await writeFile(path.join(resources, 'rollback.exe'), previousBytes, {flag:'wx'});
 await writeFile(path.join(resources, 'preflight.nsh'), header + await readFile(path.join(home, 'preflight.nsh'),'utf8'), {flag:'wx'});
 
 // electron-builder uses NSIS only. Its temporary uninstaller generator runs

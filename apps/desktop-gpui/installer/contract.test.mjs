@@ -102,7 +102,7 @@ test('rollback requires the prior authenticated Windows installer', () => {
   rollbackPackage(bytes,previous,'2.5.0',keys.publicHex,sha256(bytes));
 });
 
-test('existing identity, offline recovery and profile preservation are explicit', async()=>{
+test('existing identity, current-only packaging and profile preservation are explicit', async()=>{
   const text=file=>readFile(new URL(file,import.meta.url),'utf8');
   const current=await text('./electron-builder.yml');
   const previous=await text('../../windows-rust/installer/electron-builder.yml');
@@ -111,11 +111,16 @@ test('existing identity, offline recovery and profile preservation are explicit'
     assert.ok(current.includes(line)&&previous.includes(line));
   }
   const hook=await text('./preflight.nsh');
-  assert.match(hook,/macro customInit[\s\S]*StdUtils.HashFile[\s\S]*DORHAM_RECOVERY_HASH/);
+  assert.doesNotMatch(hook, /DORHAM_RECOVERY|rollback\.exe/i);
+  assert.match(hook, /StdUtils\.HashFile/);
+  for (const hash of ['CLIENT', 'VIDEO', 'AUDIO']) {
+    assert.ok(hook.includes('DORHAM_' + hash + '_HASH'));
+  }
   assert.match(hook,/resources\\app\.asar/);
   assert.doesNotMatch(hook,/KillProcess|Stop-Process|taskkill|Webview2Setup|--delete-app-data/i);
   const packageSource=await text('./package.mjs');
   assert.match(packageSource,/'--publish', 'never'/);
   assert.match(packageSource,/rollbackPackage\(/);
+  assert.doesNotMatch(packageSource, /rollback\.exe|DORHAM_RECOVERY|writeFile\([^;]*previousBytes/i);
   assert.match(packageSource,/signCandidate\(/);
 });

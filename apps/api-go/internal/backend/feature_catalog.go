@@ -48,6 +48,8 @@ func catalogUsable(tx *DB, uid string, item M, server string) bool {
 		return false
 	}
 	switch Str(item, "access") {
+	case "serverSound":
+		return scope != "" && Str(item, "kind") == "sound"
 	case "free":
 		return true
 	case "awarded":
@@ -74,8 +76,8 @@ func featureCatalogView(tx *DB, uid string, grants M, communities, memberships m
 			continue
 		}
 		_, entitled := grants[access]
-		usable := active && (access == "free" || entitled && access != "communityPlus" || access == "communityPlus" && communities[scope])
-		items = append(items, M{"id": row["id"], "kind": kind, "label": row["label"], "pack": row["pack"], "url": catalogURL(row), "serverId": scope, "active": active, "usable": usable, "freeSlot": row["free_slot"]})
+		usable := active && (access == "serverSound" && scope != "" && kind == "sound" || access == "free" || entitled && access != "communityPlus" || access == "communityPlus" && communities[scope])
+		items = append(items, M{"serverCustom": access == "serverSound", "id": row["id"], "kind": kind, "label": row["label"], "pack": row["pack"], "url": catalogURL(row), "serverId": scope, "active": active, "usable": usable, "freeSlot": row["free_slot"]})
 	}
 	return items
 }
@@ -159,11 +161,20 @@ func (a *App) registerCatalog() {
 		result := featureAdmin(r, func(tx *DB) any {
 			item := tx.One("SELECT free_slot,owner_id,active,kind,access,server_id FROM feature_catalog WHERE id=?", id)
 			Check(item != nil, 404, "NOT_FOUND", "Catalog item not found.")
+			if active && !Bool(item, "active") && Str(item, "access") == "serverSound" {
+				Check(soundSlots(tx, Str(item, "server_id")) < serverSoundSlots, 409, "LIMIT", "This server has 16 sounds.")
+			}
 			if owner := Str(item, "owner_id"); active && !Bool(item, "active") && owner != "" {
 				Check(N(tx.One("SELECT COUNT(*) AS count FROM feature_catalog WHERE owner_id=? AND active=1", owner)["count"]) < 12, 409, "LIMIT", "This account already has twelve active custom sounds.")
 			}
-			if active && !Bool(item, "active") && Str(item, "kind") == "sound" && Str(item, "access") == "free" && Str(item, "server_id") == "" && N(item["free_slot"]) == 0 {
-				Check(N(tx.One("SELECT COUNT(*) AS count FROM feature_catalog WHERE kind='sound' AND access='free' AND server_id IS NULL AND free_slot IS NULL AND active=1")["count"]) < 12, 409, "LIMIT", "There are already twelve active free bonus sounds.")
+			if active && !Bool(item, "active") && Str(item, "kind") == "sound" && Str(item, "access") == "free" && Str(item, "server_id") == "" && N(item["free_slot"]) == 0 && !factorySound(id) {
+				bonus := 0
+				for _, b := range tx.All("SELECT id FROM feature_catalog WHERE kind='sound' AND access='free' AND server_id IS NULL AND free_slot IS NULL AND active=1") {
+					if !factorySound(Str(b, "id")) {
+						bonus++
+					}
+				}
+				Check(bonus < 12, 409, "LIMIT", "There are already twelve active free bonus sounds.")
 			}
 			if active && N(item["free_slot"]) > 0 {
 				tx.Run("UPDATE feature_catalog SET active=0 WHERE free_slot=? AND id<>?", item["free_slot"], id)
@@ -214,8 +225,11 @@ func (a *App) registerCatalog() {
 }
 
 func (a *App) uploadCatalog(r *Request, admin bool) any {
+	shared := r.R.PathValue("server")
 	if admin {
 		Administrator(a.DB, r.UID())
+	} else if shared != "" {
+		shared = VID(shared)
 	} else {
 		Check(featureAvailable(a.DB, r.UID(), "soundboardPlus"), 403, "FEATURE_REQUIRED", "Soundboard Plus is required.")
 	}
@@ -238,8 +252,14 @@ func (a *App) uploadCatalog(r *Request, admin bool) any {
 		Check(serviceIn(kind, catalogKinds...) && serviceIn(access, catalogAccess...), 400, "VALIDATION", "Invalid catalog item.")
 		Check((access != "communityPlus" || scope != "") && (access != "awarded" || kind == "badge"), 400, "VALIDATION", "Invalid catalog access.")
 	}
+	if shared != "" {
+		scope, access = shared, "serverSound"
+	}
 	label := VString(M{"label": form("label")}, "label", 1, 60, true)
 	pack := VString(M{"pack": form("pack")}, "pack", 0, 40, true)
+	if shared != "" {
+		pack = "Server sounds"
+	}
 	Check(kind != "sound" || access != "free" || scope != "" || slot > 0 || pack != "", 400, "VALIDATION", "Give a free bonus sound a pack name.")
 	file, _, err := r.R.FormFile("file")
 	Check(err == nil, 400, "VALIDATION", "Choose a file.")
@@ -259,12 +279,16 @@ func (a *App) uploadCatalog(r *Request, admin bool) any {
 		requireLiveSession(tx, r)
 		if admin {
 			Administrator(tx, r.UID())
+		} else if shared != "" {
+			Check(a.soundManager(tx, r.UID(), shared), 403, "FORBIDDEN", "Only server owners and administrators can manage sounds.")
+			Check(soundSlots(tx, shared) < serverSoundSlots, 409, "LIMIT", "Remove a server sound before adding another (16/16).")
+			Check(tx.One("SELECT id FROM feature_catalog WHERE server_id=? AND access='serverSound' AND active=1 AND (digest=? OR lower(label)=lower(?))", shared, digest, label) == nil, 409, "DUPLICATE", "This sound or name already exists.")
 		} else {
 			Check(featureAvailable(tx, r.UID(), "soundboardPlus"), 403, "FEATURE_REQUIRED", "Soundboard Plus is required.")
 			Check(N(tx.One("SELECT COUNT(*) AS count FROM feature_catalog WHERE owner_id=? AND active=0 AND published=0", r.UID())["count"]) < 3, 409, "LIMIT", "You already have three pending sounds.")
 		}
-		stats := tx.One("SELECT COUNT(*) AS count,COALESCE(SUM(bytes),0) AS bytes FROM feature_catalog")
-		Check(N(stats["count"]) < 512 && N(stats["bytes"])+int64(len(data)) <= 32*1024*1024, 409, "LIMIT", "The catalog has reached its storage budget.")
+		stats := tx.One("SELECT COUNT(*) AS count,COALESCE(SUM(bytes),0) AS bytes FROM feature_catalog WHERE access!='serverSound'")
+		Check(shared != "" || N(stats["count"]) < 512 && N(stats["bytes"])+int64(len(data)) <= 32*1024*1024, 409, "LIMIT", "The catalog has reached its storage budget.")
 		var server, freeSlot any
 		if scope != "" {
 			Check(tx.One("SELECT id FROM servers WHERE id=?", VID(scope)) != nil, 404, "NOT_FOUND", "Community not found.")
@@ -285,10 +309,16 @@ func (a *App) uploadCatalog(r *Request, admin bool) any {
 		catalogPutFile(filepath.Join(a.C.DataDir, "catalog"), digest, data)
 		id := ID()
 		var owner any
-		if !admin {
+		if !admin && shared == "" {
 			owner = r.UID()
 		}
 		tx.Run("INSERT INTO feature_catalog(id,kind,label,pack,digest,mime,bytes,access,server_id,free_slot,owner_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)", id, kind, label, pack, digest, mime, len(data), access, server, freeSlot, owner)
+		if shared != "" {
+			tx.Run("UPDATE feature_catalog SET active=1,published=1 WHERE id=?", id)
+			writeFeatureSetting(tx, "catalogRevision", M{})
+			Audit(tx, r.UID(), "server.sound.add", id, M{"serverId": shared})
+			return M{"id": id, "active": true}
+		}
 		Audit(tx, r.UID(), "feature.catalog.upload", id, M{"kind": kind, "label": label})
 		return M{"id": id, "active": false}
 	})

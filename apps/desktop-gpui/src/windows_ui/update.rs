@@ -692,6 +692,67 @@ mod tests {
     use serde_json::json;
     use sha2::{Digest, Sha256};
     use std::fs;
+    // Explicit release checks only. These paths never use the installed profile
+    // or launch the installer. verify.mjs excludes them during isolated tests.
+    #[test]
+    #[ignore = "set DORHAM_CHECK_CANDIDATE to a signed Windows candidate directory"]
+    fn check_signed_candidate() {
+        let Some(dir) = std::env::var_os("DORHAM_CHECK_CANDIDATE") else {
+            return;
+        };
+        assert!(option_env!("DORHAM_WINDOWS_MANIFEST_P256").is_some());
+        let dir = std::path::Path::new(&dir);
+        let bytes = fs::read(dir.join("windows.json")).unwrap();
+        let release = parse_manifest(&bytes).unwrap();
+        assert_eq!(release.version, super::CURRENT);
+        let previous =
+            parse_manifest(&fs::read(dir.join("previous-windows.json")).unwrap()).unwrap();
+        assert!(version(&previous.version).unwrap() < version(&release.version).unwrap());
+        let exe = dir
+            .join("windows")
+            .join(format!("Dorham-{}-Windows-x64.exe", release.version));
+        verified(&exe, &release).unwrap();
+        let mut modified: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        modified["windows"]["size"] = json!(release.size + 1);
+        assert!(parse_manifest(&serde_json::to_vec(&modified).unwrap()).is_err());
+        println!(
+            "Accepted {} -> {} and rejected altered metadata",
+            previous.version, release.version
+        );
+    }
+
+    #[test]
+    #[ignore = "set DORHAM_CHECK_PUBLIC_FEED to direct or backup"]
+    fn check_public_feed() {
+        let backup = match std::env::var("DORHAM_CHECK_PUBLIC_FEED").as_deref() {
+            Ok("direct") => false,
+            Ok("backup") => true,
+            _ => return,
+        };
+        assert!(option_env!("DORHAM_WINDOWS_MANIFEST_P256").is_some());
+        let api = crate::api::Api::connect(super::ORIGIN, backup).unwrap();
+        assert!(api.store.is_none() && api.session.access.is_empty());
+        let client = super::client().unwrap();
+        let release = super::latest(&client).unwrap();
+        let reply = client
+            .get(&release.url)
+            .header(reqwest::header::RANGE, "bytes=0-4095")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send()
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            reply.headers()[reqwest::header::CONTENT_RANGE],
+            format!("bytes 0-4095/{}", release.size)
+        );
+        let data = reply.bytes().unwrap();
+        assert_eq!(data.len(), 4096);
+        assert!(data.starts_with(b"MZ"));
+        println!(
+            "Verified Windows feed {} / {} bytes / {}",
+            release.version, release.size, release.sha256
+        );
+    }
     #[test]
     fn no_installs_from_preview_or_test() {
         assert!(!allowed());

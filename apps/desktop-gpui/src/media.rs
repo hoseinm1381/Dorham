@@ -200,13 +200,10 @@ impl Media {
             self.output = Some(sound::speaker(&s, self.mixer.clone(), self.fail.clone())?);
         }
         self.mixer.configure(&s);
-        let restart = s.input != self.settings.input
-            || s.echo != self.settings.echo
-            || s.suppress != self.settings.suppress
-            || s.automatic != self.settings.automatic
-            || s.gain != self.settings.gain
-            || s.gate != self.settings.gate
-            || s.sensitivity != self.settings.sensitivity;
+        let restart = self.settings.requires_capture_restart(&s);
+        if !restart && let Some(mic) = &self.mic {
+            mic.configure(&s);
+        }
         self.settings = s;
         if restart {
             self.discard_mic().await;

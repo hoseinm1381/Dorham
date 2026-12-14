@@ -49,7 +49,7 @@ impl Settings {
         Self {
             width: if height == 480 { 854 } else { height * 16 / 9 },
             height,
-            fps: fps.clamp(1, if height == 480 { 15 } else { 30 }),
+            fps: fps.clamp(1, 30),
         }
     }
     fn packet(self) -> [u8; 12] {
@@ -323,7 +323,8 @@ mod tests {
         data.extend(2u32.to_le_bytes());
         data.extend([128; 12]);
         let low = Settings::quality(480, 30);
-        assert_eq!((low.width, low.height, low.fps), (854, 480, 15));
+        assert_eq!((low.width, low.height, low.fps), (854, 480, 30));
+        assert_eq!(Settings::quality(480, 15).fps, 15);
         let s = Settings::quality(1080, 30);
         assert!(read_frame(&mut data.as_slice(), &s, false, vec![]).is_err());
         let (buf, w, h) = read_frame(&mut data.as_slice(), &s, true, vec![]).unwrap();

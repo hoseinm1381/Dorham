@@ -6,6 +6,70 @@ use std::{
     time::{Duration, Instant},
 };
 use voice::{Action, Signal};
+use worker::GuestLanding;
+
+// Resolve only against rooms the snapshot exposes to this guest. A server
+// invite has no channel id and should prefer text, regardless of rail order.
+fn guest_destination<'a>(landing: &GuestLanding, rooms: &'a [Room]) -> (Option<&'a Room>, bool) {
+    if landing.server_id.is_empty() {
+        return (None, true);
+    }
+    let mut visible = rooms.iter().filter(|r| r.server == landing.server_id);
+    if let Some(channel) = landing.channel_id.as_deref()
+        && let Some(target) = visible.clone().find(|r| r.channel == channel)
+    {
+        return (Some(target), false);
+    }
+    let fallback = visible
+        .clone()
+        .find(|r| !r.voice)
+        .or_else(|| visible.next());
+    (fallback, landing.channel_id.is_some() || fallback.is_none())
+}
+
+#[cfg(test)]
+mod guest_tests {
+    use super::{GuestLanding, Snapshot, guest_destination, json};
+
+    #[test]
+    fn guest_prefers_invited_conversation_and_never_uses_another_servers_room() {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "servers":[{"id":"other"},{"id":"invited"}],
+            "channels":[
+                {"serverId":"other","id":"outside","kind":"text","conversationId":"other-chat"},
+                {"serverId":"invited","id":"voice","kind":"voice","conversationId":"voice-chat"},
+                {"serverId":"invited","id":"hidden","kind":"text","conversationId":"hidden-chat",
+                    "permissions":{"view":false}},
+                {"serverId":"invited","id":"general","kind":"text","conversationId":"text-chat"},
+                {"serverId":"invited","id":"special","kind":"text","conversationId":"selected-chat"}
+            ]
+        }))
+        .unwrap();
+        let rooms = snapshot.rooms();
+        let resolve = |server: &str, channel: Option<&str>| {
+            let landing = GuestLanding {
+                server_id: server.into(),
+                channel_id: channel.map(str::to_owned),
+            };
+            let (target, unavailable) = guest_destination(&landing, &rooms);
+            (target.map(|r| r.id.as_str()), unavailable)
+        };
+        assert_eq!(
+            resolve("invited", Some("voice")),
+            (Some("voice-chat"), false)
+        );
+        assert_eq!(
+            resolve("invited", Some("special")),
+            (Some("selected-chat"), false)
+        );
+        assert_eq!(resolve("invited", None), (Some("text-chat"), false));
+        for missing in ["outside", "hidden", "deleted"] {
+            assert_eq!(resolve("invited", Some(missing)), (Some("text-chat"), true));
+        }
+        assert_eq!(resolve("missing", Some("outside")), (None, true));
+        assert_eq!(resolve("", None), (None, true));
+    }
+}
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Saved {
@@ -15,6 +79,7 @@ struct Saved {
     flagged: HashMap<String, String>,
     recent: Vec<String>,
     collapsed: HashSet<String>,
+    folders: Vec<spaces::Folder>,
     drafts: HashMap<String, String>,
     pending: Option<Pending>,
     queue: Vec<Pending>,
@@ -27,10 +92,12 @@ struct Saved {
     folder: Option<std::path::PathBuf>,
     hide_still: bool,
     quality: Option<(u32, u32)>,
+    bandwidth: Option<u64>,
 }
 #[derive(Default)]
 pub struct Local {
     pub collapsed: HashSet<String>,
+    pub folders: Vec<spaces::Folder>,
     pub profile_issue: Option<String>,
     pub vault: Option<vault::Vault>,
     pub restoring: bool,
@@ -65,7 +132,10 @@ pub struct Realtime {
     pub latencies: Value,
     pub directory: Vec<Value>,
     pub call: voice::Call,
+    session_cue: voice::SessionCue,
     pub settings: sound::Settings,
+    pub audio_check: sound::check::Check,
+    pub audio_list: Option<bool>,
     pub transfer: Value,
     pub sending: Option<broadcast::State>,
     pub stage: bool,
@@ -104,6 +174,7 @@ impl Desktop {
             activity: self.activity.preferences.clone(),
             preferences: self.preferences.clone(),
             collapsed: self.local.collapsed.clone(),
+            folders: self.local.folders.clone(),
             drafts,
             pending: None,
             queue: self.chat.queue.clone(),
@@ -116,6 +187,7 @@ impl Desktop {
             folder: self.files.folder.clone(),
             hide_still: self.screens.hide_still,
             quality: self.screens.quality.map(|q| (q.height, q.fps)),
+            bandwidth: self.screens.bandwidth,
         };
         if let Err(e) = v.save_scoped(&self.origin, &me.id, "account", &saved) {
             self.error = e;
@@ -177,7 +249,13 @@ impl Desktop {
         })
         .detach();
     }
-    pub fn accept_snapshot(&mut self, s: Snapshot, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn accept_snapshot(
+        &mut self,
+        s: Snapshot,
+        landing: Option<GuestLanding>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let first = self.me.as_ref().is_none_or(|u| u.id != s.me.id);
         self.busy = false;
         self.local.restoring = false;
@@ -216,6 +294,7 @@ impl Desktop {
                 self.activity.preferences = state.activity;
                 self.preferences = state.preferences;
                 self.local.collapsed = state.collapsed;
+                self.local.folders = state.folders;
                 self.drafts = state.drafts;
                 self.show_members = !state.hidden_members;
                 self.chat.queue = state
@@ -227,10 +306,12 @@ impl Desktop {
                 self.chat.replies = state.replies;
                 self.chat.edits = state.edits;
                 self.rt.settings = state.audio;
+                self.rt.settings.normalize();
                 self.files.folder = state.folder;
                 self.files.restore(state.transfers);
                 self.screens.hide_still = state.hide_still;
                 self.screens.quality = state.quality.map(|(h, f)| capture::Settings::quality(h, f));
+                self.screens.bandwidth = state.bandwidth;
                 if self.rooms.iter().any(|r| r.id == state.room) {
                     self.current = state.room
                 }
@@ -240,6 +321,40 @@ impl Desktop {
         self.snapshot = s;
         self.drafts
             .retain(|id, _| self.rooms.iter().any(|r| &r.id == id));
+        if let Some(invite) = landing {
+            self.navigate_after = None;
+            let (room, unavailable) = guest_destination(&invite, &self.rooms);
+            let next = room.map(|r| r.id.clone()).unwrap_or_default();
+            if first {
+                self.current.clear();
+            }
+            // Opening a voice channel's conversation never activates the mic.
+            self.open(next, w, cx);
+            if self.current.is_empty()
+                && self
+                    .snapshot
+                    .servers
+                    .iter()
+                    .any(|s| s.id == invite.server_id)
+            {
+                self.server = invite.server_id;
+                let _ = self.tx.send(Command::Members(self.server.clone()));
+            }
+            if unavailable {
+                // A history response clears the ordinary chat error, so put
+                // recovery guidance in the server or join sheet instead.
+                if self.server.is_empty() {
+                    self.open_panel("create", json!({"join":true}), w, cx);
+                    self.panel.error = self
+                        .tr("The invited server is unavailable. Try another invitation.")
+                        .into();
+                } else {
+                    self.open_panel("server", Value::Null, w, cx);
+                    self.panel.error = self.tr("The invited channel is unavailable. Choose another channel or ask for a new invite.").into();
+                }
+            }
+            return;
+        }
         let next = self
             .rooms
             .iter()
@@ -268,6 +383,17 @@ impl Desktop {
         } else if !self.server.is_empty() {
             let _ = self.tx.send(Command::Members(self.server.clone()));
         }
+    }
+    pub(crate) fn refresh_catalog(&self) {
+        self.request(
+            "features",
+            "GET",
+            concat!(
+                "/features?platform=windows&version=",
+                env!("CARGO_PKG_VERSION")
+            ),
+            None,
+        )
     }
     pub fn request(
         &self,
@@ -306,7 +432,7 @@ impl Desktop {
             return;
         }
         if let Some(id) = tag.strip_prefix("loss/") {
-            if id == self.panel.id && self.panel.kind == "connection" && self.rt.call.connected {
+            if self.panel.kind == "connection" && self.rt.call.connected && id == self.stats_tag() {
                 self.panel.data = r.unwrap_or_default();
                 _cx.notify()
             }
@@ -334,8 +460,10 @@ impl Desktop {
         let v = match r {
             Ok(v) => v,
             Err(e) => {
-                if !matches!(tag, "typing" | "voice-state" | "transfer" | "presence")
-                    && !tag.starts_with("heartbeat/")
+                if !matches!(
+                    tag,
+                    "typing" | "voice-state" | "transfer" | "presence" | "recovery-status"
+                ) && !tag.starts_with("heartbeat/")
                 {
                     self.error = e
                 }
@@ -345,6 +473,7 @@ impl Desktop {
         match tag {
             "allowance" => self.files.usage = v,
             "features" => self.catalog = v,
+            "recovery-status" => self.access.recovery.receive(v["prompt"] == true),
             "presence" => {
                 self.rt.online = v["online"]
                     .as_array()
@@ -411,9 +540,12 @@ impl Desktop {
                     self.screens.busy = false;
                     self.screens.preview = false;
                 }
-                if call.connected != self.rt.call.connected {
-                    self.sound_cue(if call.connected { "join" } else { "leave" })
-                } else if call.connected && call.muted() != self.rt.call.muted() {
+                if let Some(cue) = self.rt.session_cue.update(&call) {
+                    self.sound_cue(cue)
+                } else if call.connected
+                    && self.rt.call.connected
+                    && call.muted() != self.rt.call.muted()
+                {
                     self.sound_cue(if call.muted() { "mute" } else { "unmute" })
                 }
                 let refresh_activity = self.rt.call.deaf() != call.deaf()
@@ -438,6 +570,7 @@ impl Desktop {
             }
             Signal::Reply(tag, r) => self.result(&tag, r, w, cx),
             Signal::Push(name, data) => match name.as_str() {
+                "features:changed" => self.refresh_catalog(),
                 tag if ["game:", "chess:", "music:", "soundboard:"]
                     .iter()
                     .any(|prefix| tag.starts_with(prefix)) =>

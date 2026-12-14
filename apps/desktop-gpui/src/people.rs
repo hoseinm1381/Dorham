@@ -1,4 +1,7 @@
 use super::*;
+mod contacts;
+mod menu;
+mod moves;
 use call_ui::control;
 use community::color;
 use panels::{Panel, items, link, text};
@@ -7,32 +10,81 @@ use visual::label;
 use widgets::*;
 
 impl Desktop {
+    pub(crate) fn rank_label(&self, u: &User) -> Option<Div> {
+        let (rank, color) = match u.rank_badge.as_deref()? {
+            "plus" => ("Plus", 0x7991ff),
+            "pro" => ("Pro", 0x20bbab),
+            "ultra" => ("Ultra", 0xcd8cfa),
+            "max" => ("Max", 0xf4bd62),
+            _ => return None,
+        };
+        Some(
+            label(rank)
+                .rounded_md()
+                .px_1()
+                .bg(rgb(0x282b35))
+                .text_color(rgb(color))
+                .flex_none(),
+        )
+    }
+    fn can_moderate_member(&self, id: &str) -> bool {
+        id != self.snapshot.me.id
+            && (self.can("moderate")
+                || self.can("manageMembers")
+                || self.moderated_voice(id).is_some())
+    }
+    fn assignment_options(&self, m: &Member) -> (bool, bool) {
+        let actor = self.server_role();
+        let lower = community::options_for(actor)
+            .iter()
+            .any(|(role, _)| *role == m.role);
+        let roles = !m.user.guest && (actor == "owner" || actor == "administrator" && lower);
+        let tags = self.can("manageChannels")
+            && (lower || self.snapshot.me.instance_admin || self.snapshot.me.id == m.user.id);
+        (roles, tags)
+    }
     pub fn setup_people(&self, p: &mut Panel, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let id = text(&p.target, "id").to_string();
         let server = &self.server;
         p.icon = "users";
         p.title = match p.kind.as_str() {
             "members" => {
-                p.add("query", "Name or username", "", false, w, cx);
+                p.add("query", self.tr("Name or username"), "", false, w, cx);
                 let _ = self.tx.send(Command::Members(server.clone()));
-                "Members"
+                self.tr("Members")
             }
+            "person-menu" => self.tr("Member"),
             "person" => {
+                p.width = 420.;
+                if !id.is_empty()
+                    && id != self.snapshot.me.id
+                    && p.target["deleted"] != true
+                    && !self.snapshot.blocked_users.iter().any(|b| b.id == id)
+                    && !self
+                        .snapshot
+                        .dms
+                        .iter()
+                        .any(|m| m.user.id == id && m.blocked)
+                {
+                    p.add("quick", self.tr("Write a message"), "", false, w, cx)
+                }
+                self.tr("Profile")
+            }
+            "manage-person" => {
                 if !server.is_empty()
                     && self.members.iter().any(|m| m.user.id == id)
-                    && self.snapshot.me.id != id
-                    && (self.can("moderate") || self.can("manageMembers"))
+                    && self.can_moderate_member(&id)
                 {
                     self.start_load(p, format!("/servers/{server}/members/{id}/moderation"))
                 }
-                "Profile"
+                self.tr("Manage member")
             }
             "moderation-log" | "bans" => {
                 self.start_load(p, format!("/servers/{server}/{}", p.kind));
                 if p.kind == "bans" {
-                    "Banned users"
+                    self.tr("Banned users")
                 } else {
-                    "Moderation log"
+                    self.tr("Moderation log")
                 }
             }
             "member-roles" | "member-tags" => {
@@ -40,20 +92,20 @@ impl Desktop {
                 let path = if role { "roles" } else { "tags" };
                 self.start_load(p, format!("/servers/{server}/{path}"));
                 if role {
-                    "Assign roles"
+                    self.tr("Assign roles")
                 } else {
-                    "Assign voice tags"
+                    self.tr("Assign voice tags")
                 }
             }
             "moderate" => {
-                p.add("reason", "Optional reason", "", false, w, cx);
+                p.add("reason", self.tr("Optional reason"), "", false, w, cx);
                 p.choices["seconds"] = json!("600");
                 match text(&p.target, "action") {
-                    "timeout" => "Time out member",
-                    "untimeout" => "Remove timeout",
-                    "ban" => "Ban member",
-                    "unban" => "Remove ban",
-                    _ => "Remove member",
+                    "timeout" => self.tr("Time out member"),
+                    "untimeout" => self.tr("Remove timeout"),
+                    "ban" => self.tr("Ban member"),
+                    "unban" => self.tr("Remove ban"),
+                    _ => self.tr("Remove member"),
                 }
             }
             _ => return false,
@@ -63,6 +115,10 @@ impl Desktop {
     }
     pub fn people_submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let s = &self.panel;
+        if s.kind == "person" {
+            self.quick_message(cx);
+            return;
+        }
         if s.kind == "moderate" {
             let action = text(&s.target, "action");
             let mut body = json!({"action":action,"reason":s.value("reason",cx)});
@@ -75,18 +131,14 @@ impl Desktop {
                 text(&s.target, "id")
             );
             self.panel_request("close", "POST", path, Some(body), cx);
-        } else if matches!(s.kind.as_str(), "members" | "people") {
+        } else if matches!(s.kind.as_str(), "members" | "people") && s.choices["tab"] != "active" {
             let q = norm(&s.value("query", cx));
             if q.is_empty() {
                 return;
             }
-            if let Some(person) = self
-                .snapshot
-                .users
-                .iter()
-                .find(|u| norm(&u.username) == q.trim_start_matches('@'))
-                .cloned()
-            {
+            let matches = |u: &&User| norm(&u.username) == q.trim_start_matches('@');
+            let found = self.people_list().into_iter().find(matches);
+            if let Some(person) = found.cloned() {
                 self.profile(&person, w, cx)
             }
         }
@@ -106,13 +158,7 @@ impl Desktop {
             .id(id)
             .cursor_pointer()
             .on_click(cx.listener(move |v, _, w, cx| v.profile(&target, w, cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |v, _, w, cx| {
-                    cx.stop_propagation();
-                    v.profile(&other, w, cx)
-                }),
-            )
+            .on_mouse_down(MouseButton::Right, Self::member_listener(other, cx))
     }
     fn person_view(&self, mut d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let p = &self.panel;
@@ -125,16 +171,9 @@ impl Desktop {
             .unwrap_or(&target);
         let mine = self.snapshot.me.id == id;
         let online = self.rt.online.contains(id) || mine && self.rt.socket;
-        let status = if !online {
-            "Offline"
-        } else {
-            match u.status.as_str() {
-                "away" => "Away",
-                "busy" => "Do not disturb",
-                _ => "Online",
-            }
-        };
-        if let Some(b) = self.art.get(u.profile_banner.as_deref()) {
+        let status = self.person_status(u);
+        let manage = p.kind == "manage-person";
+        if !manage && let Some(b) = self.art.get(u.profile_banner.as_deref()) {
             d = d.child(
                 img(b)
                     .rounded_lg()
@@ -151,20 +190,36 @@ impl Desktop {
                     .child(heading(u.display_name.clone()).text_color(rgb(
                         u.profile_accent.as_deref().map(color).unwrap_or(0xeceefa),
                     )))
-                    .child(muted(format!("@{}  ·  {status}", u.username)))
+                    .child(muted(format!("@{}  ·  {}", u.username, status)))
+                    .when(online && self.rt.socket, |d| {
+                        d.child(self.member_latency(id))
+                    })
+                    .when_some(self.rank_label(u), |d, b| d.child(b))
                     .when(u.instance_admin, |x| {
-                        x.child(label("Instance administrator").text_color(rgb(0x9ea8ff)))
+                        x.child(label(self.tr("Instance administrator")).text_color(rgb(0x9ea8ff)))
                     }),
             ),
         );
-        if !u.bio.is_empty() {
+        if !manage && !u.bio.is_empty() {
             d = d.child(div().child(u.bio.clone()))
         }
-        if let Some(m) = member {
-            let mut badges = row()
-                .flex_wrap()
-                .child(label(m.role.clone()).text_color(rgb(0xc9caea)));
-            for item in items(&m.details["customRoles"]).iter().chain(&u.tags) {
+        if member.is_some() || !u.tags.is_empty() {
+            let mut badges = row().flex_wrap();
+            if let Some(m) = member {
+                let role = match m.role.as_str() {
+                    "owner" => self.tr("owner"),
+                    "administrator" => self.tr("administrator"),
+                    "moderator" => self.tr("moderator"),
+                    "member" => self.tr("member"),
+                    other => other,
+                };
+                badges = badges.child(label(role.to_owned()).text_color(rgb(0xc9caea)));
+            }
+            for item in member
+                .into_iter()
+                .flat_map(|m| items(&m.details["customRoles"]))
+                .chain(&u.tags)
+            {
                 badges = badges.child(
                     label(text(item, "name").to_owned())
                         .bg(rgb(0x282b35))
@@ -177,15 +232,56 @@ impl Desktop {
             d = d.child(badges)
         }
         let dm = self.snapshot.dms.iter().find(|m| m.user.id == id);
-        if !mine && !u.deleted {
-            let blocked = self.snapshot.blocked_users.iter().any(|b| b.id == id);
+        if !manage && !mine && !u.deleted {
+            let blocked = dm.is_some_and(|d| d.blocked_by_me)
+                || self.snapshot.blocked_users.iter().any(|b| b.id == id);
             if !blocked && dm.is_none_or(|m| !m.blocked) {
                 let uid = id.to_owned();
-                d = d.child(button("open-dm", "Message", true).on_click(cx.listener(
-                    move |v, _, _, cx| {
-                        v.panel_request("dm", "POST", "/dms", Some(json!({"userId":uid})), cx)
-                    },
-                )))
+                d = d.child(
+                    row()
+                        .child(
+                            button("open-dm", self.tr("Message"), true)
+                                .flex_1()
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.panel_request(
+                                        "dm",
+                                        "POST",
+                                        "/dms",
+                                        Some(json!({"userId":uid})),
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .when(self.callable_person(u), |d| {
+                            d.child(self.call_person(u, cx))
+                        }),
+                );
+                if p.fields.contains_key("quick") {
+                    d = d.child(
+                        row()
+                            .when(!p.busy, |d| d.child(p.input("quick", "").flex_1()))
+                            .when(!p.value("quick", cx).is_empty(), |d| {
+                                d.child(p.submit(self.tr("Send message"), cx))
+                            }),
+                    )
+                }
+            }
+            if self.catalog["soundboard"] != false && u.kind.as_deref() != Some("music") {
+                let uid = id.to_owned();
+                let silent = self.sender_muted(id);
+                d = d.child(
+                    option(
+                        "clip-mute",
+                        if silent { "volume-2" } else { "volume-x" },
+                        self.tr(if silent {
+                            "Unmute their soundboard"
+                        } else {
+                            "Mute their soundboard"
+                        }),
+                        silent,
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| v.mute_sender(&uid, cx))),
+                )
             }
             if self.rt.call.active()
                 && self
@@ -194,11 +290,11 @@ impl Desktop {
                     .any(|(u, _)| u.id == id)
             {
                 d = d
-                    .child(label("Voice volume"))
+                    .child(label(self.tr("Voice volume")))
                     .child(self.level_controls(id.to_owned(), cx));
                 if self.rt.call.watching.contains(id) {
                     d = d
-                        .child(label("Stream volume"))
+                        .child(label(self.tr("Stream volume")))
                         .child(self.level_controls(format!("stream:{id}"), cx))
                 }
             }
@@ -208,9 +304,9 @@ impl Desktop {
                     "block",
                     if blocked { "check" } else { "ban" },
                     if blocked {
-                        "Unblock"
+                        self.tr("Unblock")
                     } else {
-                        "Block direct messages"
+                        self.tr("Block direct messages")
                     },
                     false,
                 )
@@ -227,8 +323,8 @@ impl Desktop {
             if let Some(dm) = dm {
                 let target = dm.id.clone();
                 d = d.child(
-                    option("close-dm", "x", "Close direct message", false).on_click(cx.listener(
-                        move |v, _, _, cx| {
+                    option("close-dm", "x", self.tr("Close direct message"), false).on_click(
+                        cx.listener(move |v, _, _, cx| {
                             v.panel_request(
                                 "close",
                                 "POST",
@@ -236,10 +332,31 @@ impl Desktop {
                                 Some(json!({})),
                                 cx,
                             )
-                        },
-                    )),
+                        }),
+                    ),
                 );
             }
+        }
+        if !manage {
+            if mine {
+                d = d.child(link(
+                    "settings-profile",
+                    "settings",
+                    self.tr("Edit profile"),
+                    json!({}),
+                    cx,
+                ));
+            }
+            if self.can_manage_person(u) {
+                d = d.child(separator()).child(link(
+                    "manage-person",
+                    "shield",
+                    self.tr("Manage member"),
+                    json!(u),
+                    cx,
+                ))
+            }
+            return d;
         }
         if let Some(m) = member {
             let info = &p.data;
@@ -254,9 +371,9 @@ impl Desktop {
                         "hide",
                         "eye-off",
                         if hidden {
-                            "Show in member list"
+                            self.tr("Show in member list")
                         } else {
-                            "Hide from member list"
+                            self.tr("Hide from member list")
                         },
                         false,
                     )
@@ -271,20 +388,21 @@ impl Desktop {
                     })),
                 );
             }
-            if self.can("manageChannels") && !u.guest {
-                if matches!(self.server_role(), "owner" | "administrator") {
-                    d = d.child(link(
-                        "member-roles",
-                        "shield",
-                        "Assign custom roles",
-                        json!(u),
-                        cx,
-                    ))
-                }
+            let (roles, tags) = self.assignment_options(m);
+            if roles {
+                d = d.child(link(
+                    "member-roles",
+                    "shield",
+                    self.tr("Assign custom roles"),
+                    json!(u),
+                    cx,
+                ))
+            }
+            if tags {
                 d = d.child(link(
                     "member-tags",
                     "tag",
-                    "Assign voice tags",
+                    self.tr("Assign voice tags"),
                     json!(u),
                     cx,
                 ));
@@ -292,10 +410,16 @@ impl Desktop {
             let powers = &info["actions"];
             if powers["kick"] == true && !u.guest {
                 let mut roles = row().flex_wrap();
-                for &(role, title) in community::options_for(self.server_role()) {
+                let authority = self
+                    .members
+                    .iter()
+                    .find(|m| m.user.id == self.snapshot.me.id)
+                    .and_then(|m| m.authority.as_deref())
+                    .unwrap_or_else(|| self.server_role());
+                for &(role, title) in community::options_for(authority) {
                     let uid = id.to_string();
-                    roles = roles.child(chip(role, title, m.role == role).on_click(cx.listener(
-                        move |v, _, _, cx| {
+                    roles = roles.child(chip(role, self.tr(title), m.role == role).on_click(
+                        cx.listener(move |v, _, _, cx| {
                             v.panel_request(
                                 "close",
                                 "PATCH",
@@ -303,29 +427,55 @@ impl Desktop {
                                 Some(json!({"role":role})),
                                 cx,
                             )
-                        },
-                    )))
+                        }),
+                    ))
                 }
-                d = d.child(label("Server role")).child(roles)
+                d = d.child(label(self.tr("Server role"))).child(roles)
             }
             if !mine && info["voice"].is_object() {
                 let voice = &info["voice"];
                 let ch = text(voice, "channelId");
                 if powers["voice"] == true {
-                    d = d.child(separator()).child(label("Voice moderation"));
+                    d = d
+                        .child(separator())
+                        .child(label(self.tr("Voice moderation · affects everyone")));
                     let mut controls = row().flex_wrap();
                     for (key, yes, no, positive, negative) in [
-                        ("serverMuted", "unmute", "mute", "Unmute", "Mute"),
-                        ("serverDeafened", "undeafen", "deafen", "Undeafen", "Deafen"),
+                        (
+                            "serverMuted",
+                            "unmute",
+                            "mute",
+                            self.tr("Unmute"),
+                            self.tr("Mute"),
+                        ),
+                        (
+                            "serverDeafened",
+                            "undeafen",
+                            "deafen",
+                            self.tr("Undeafen"),
+                            self.tr("Deafen"),
+                        ),
                         (
                             "sharingAllowed",
                             "denyShare",
                             "allowShare",
-                            "Disable sharing",
-                            "Allow sharing",
+                            self.tr("Disable sharing"),
+                            self.tr("Allow sharing"),
                         ),
-                        ("", "stopShare", "stopShare", "Stop stream", "Stop stream"),
-                        ("", "kick", "kick", "Disconnect", "Disconnect"),
+                        (
+                            "",
+                            "stopShare",
+                            "stopShare",
+                            self.tr("Stop stream"),
+                            self.tr("Stop stream"),
+                        ),
+                        (
+                            "",
+                            "kick",
+                            "kick",
+                            self.tr("Disconnect"),
+                            self.tr("Disconnect"),
+                        ),
                     ] {
                         let state = voice[key] == true;
                         let action = if state { yes } else { no };
@@ -349,10 +499,11 @@ impl Desktop {
                 }
                 if powers["move"] == true {
                     let mut moves = row().flex_wrap();
-                    for c in
-                        self.snapshot.channels.iter().filter(|c| {
-                            c.server_id == self.server && c.kind == "voice" && c.id != ch
-                        })
+                    for c in self
+                        .snapshot
+                        .channels
+                        .iter()
+                        .filter(|c| moves::destination(c, &self.server, ch))
                     {
                         let uid = id.to_owned();
                         let src = ch.to_owned();
@@ -371,20 +522,23 @@ impl Desktop {
                             ),
                         )
                     }
-                    d = d.child(label("Move to")).child(moves)
+                    d = d
+                        .child(label(self.tr("Move to voice channel")))
+                        .child(moves)
                 }
             }
             for (key, action, title) in [
-                ("timeout", "timeout", "Time out"),
-                ("timeout", "untimeout", "Remove timeout"),
-                ("kick", "kick", "Remove from server"),
-                ("ban", "ban", "Ban from server"),
+                ("timeout", "timeout", self.tr("Time out")),
+                ("timeout", "untimeout", self.tr("Remove timeout")),
+                ("kick", "kick", self.tr("Remove from server")),
+                ("ban", "ban", self.tr("Ban from server")),
             ] {
                 if powers[key] != true {
                     continue;
                 }
-                if action == "untimeout"
-                    && info["timeoutUntil"].as_i64().unwrap_or_default() <= vault::now()
+                if key == "timeout"
+                    && (action == "untimeout")
+                        != (info["timeoutUntil"].as_i64().unwrap_or_default() > vault::now())
                 {
                     continue;
                 }
@@ -403,20 +557,44 @@ impl Desktop {
     pub fn people_view(&self, mut d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let p = &self.panel;
         match p.kind.as_str() {
-            "person" => self.person_view(d, cx),
+            "person" | "manage-person" => self.person_view(d, cx),
             "members" | "people" => {
                 let q = norm(&p.value("query", cx));
                 let all = p.kind == "people";
+                if all {
+                    let online = format!(
+                        "{} · {}",
+                        self.tr("Online"),
+                        self.snapshot
+                            .users
+                            .iter()
+                            .filter(|u| u.id != self.snapshot.me.id
+                                && !u.deleted
+                                && self.rt.online.contains(&u.id)
+                                && !self.snapshot.blocked_users.iter().any(|b| b.id == u.id))
+                            .count()
+                    );
+                    let blocked = format!(
+                        "{} · {}",
+                        self.tr("Blocked"),
+                        self.snapshot.blocked_users.len()
+                    );
+                    d = d.child(p.select(
+                        "tab",
+                        &[
+                            ("online", &online),
+                            ("all", self.tr("All")),
+                            ("blocked", &blocked),
+                            ("active", self.tr("Active Now")),
+                        ],
+                        cx,
+                    ))
+                }
+                if all && p.choices["tab"] == "active" {
+                    return self.activity_rooms(d, cx);
+                }
                 d = d.child(p.input("query", ""));
-                let users = if all {
-                    self.snapshot
-                        .users
-                        .iter()
-                        .filter(|u| u.id != self.snapshot.me.id)
-                        .collect::<Vec<_>>()
-                } else {
-                    self.members.iter().map(|m| &m.user).collect::<Vec<_>>()
-                };
+                let users = self.people_list();
                 let mut shown = 0;
                 for u in users {
                     if !q.is_empty()
@@ -425,6 +603,10 @@ impl Desktop {
                         continue;
                     }
                     let id = u.id.clone();
+                    let direct = self.snapshot.dms.iter().find(|m| m.user.id == id);
+                    let chatted = all
+                        && p.choices["tab"] != "blocked"
+                        && direct.is_some_and(|dm| dm.last_message_at.unwrap_or_default() > 0);
                     shown += 1;
                     d = d.child(
                         self.person_button(u, format!("person-{id}"), cx)
@@ -440,17 +622,49 @@ impl Desktop {
                                     .gap_0()
                                     .flex_1()
                                     .child(div().truncate().child(u.display_name.clone()))
-                                    .child(label(format!("@{}", u.username))),
+                                    .child(
+                                        label(format!(
+                                            "@{} · {}",
+                                            u.username,
+                                            if p.choices["tab"] == "blocked" {
+                                                self.tr("Blocked")
+                                            } else {
+                                                self.person_status(u)
+                                            }
+                                        ))
+                                        .truncate(),
+                                    ),
                             )
+                            .when(chatted, |d| d.child(label(self.tr("Already chatted"))))
+                            .when(self.callable_person(u), |d| {
+                                d.child(self.call_person(u, cx))
+                            })
+                            .when(all && p.choices["tab"] == "blocked", |d| {
+                                let uid = u.id.clone();
+                                d.child(button("unblock", self.tr("Unblock"), false).on_click(
+                                    cx.listener(move |v, _, _, cx| {
+                                        cx.stop_propagation();
+                                        v.panel_request(
+                                            "close",
+                                            "POST",
+                                            format!("/users/{uid}/block"),
+                                            Some(json!({"blocked":false})),
+                                            cx,
+                                        )
+                                    }),
+                                ))
+                            })
                             .when(
                                 id != self.snapshot.me.id
+                                    && !u.deleted
+                                    && direct.is_none_or(|m| !m.blocked)
                                     && !self.snapshot.blocked_users.iter().any(|b| b.id == id),
                                 |d| {
                                     d.child(
                                         control(
                                             "dm",
                                             "message-circle",
-                                            "Send a direct message",
+                                            self.tr("Send a direct message"),
                                             false,
                                         )
                                         .on_click(
@@ -471,7 +685,17 @@ impl Desktop {
                     );
                 }
                 if shown == 0 {
-                    d = d.child(muted("No matching people."))
+                    let empty = match text(&p.choices, "tab") {
+                        "online" if q.is_empty() => "No one is online right now",
+                        "blocked" if q.is_empty() => "No blocked accounts",
+                        _ => "No matching people.",
+                    };
+                    d = d.child(muted(self.tr(empty)));
+                    if all && q.is_empty() {
+                        d = d.child(muted(self.tr(
+                            "Start a direct message or join a server to connect with your people.",
+                        )))
+                    }
                 }
                 d
             }
@@ -512,7 +736,7 @@ impl Desktop {
                         );
                     }
                     if !p.busy && items(&p.data[path]).is_empty() {
-                        d = d.child(muted("Create one in server settings first."))
+                        d = d.child(muted(self.tr("Create one in server settings first.")))
                     }
                 }
                 d
@@ -521,22 +745,33 @@ impl Desktop {
                 let timeout = p.target["action"] == "timeout";
                 d = d
                     .child(heading(text(&p.target, "name").to_owned()))
-                    .child(p.input("reason", "Reason"));
+                    .child(muted(self.tr(match text(&p.target, "action") {
+                        "kick" => {
+                            "They will leave this server and voice. An invite lets them rejoin."
+                        }
+                        "ban" => "They cannot rejoin this server until unbanned.",
+                        "timeout" => {
+                            "Temporarily blocks messages, reactions and voice in this server."
+                        }
+                        "untimeout" => "Restore this member’s access now.",
+                        _ => "They can join this server again.",
+                    })))
+                    .child(p.input("reason", self.tr("Reason (optional)")));
                 if timeout {
                     d = d.child(p.select(
                         "seconds",
                         &[
-                            ("60", "1 min"),
-                            ("600", "10 min"),
-                            ("3600", "1 hour"),
-                            ("86400", "1 day"),
-                            ("604800", "7 days"),
+                            ("60", self.tr("1 min")),
+                            ("600", self.tr("10 min")),
+                            ("3600", self.tr("1 hour")),
+                            ("86400", self.tr("1 day")),
+                            ("604800", self.tr("7 days")),
                         ],
                         cx,
                     ))
                 }
                 d.child(
-                    danger("moderate", "Confirm")
+                    danger("moderate", self.tr("Confirm"))
                         .on_click(cx.listener(|v, _, w, cx| v.submit_panel(w, cx))),
                 )
             }
@@ -544,7 +779,7 @@ impl Desktop {
                 let bans = p.kind == "bans";
                 let records = items(&p.data[if bans { "bans" } else { "events" }]);
                 if !p.busy && records.is_empty() {
-                    d = d.child(muted("Nothing to show."))
+                    d = d.child(muted(self.tr("Nothing to show.")))
                 }
                 for (i, e) in records.iter().enumerate() {
                     let target = json!({"id":e["userId"],"action":"unban","name":e["displayName"]});
@@ -571,11 +806,11 @@ impl Desktop {
                                     .child(muted(text(e, "reason").to_owned())),
                             )
                             .when(bans && e["canUnban"] == true, |d| {
-                                d.child(button("unban", "Unban", false).on_click(cx.listener(
-                                    move |v, _, w, cx| {
+                                d.child(button("unban", self.tr("Unban"), false).on_click(
+                                    cx.listener(move |v, _, w, cx| {
                                         v.panel_go("moderate", target.clone(), w, cx)
-                                    },
-                                )))
+                                    }),
+                                ))
                             }),
                     )
                 }

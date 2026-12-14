@@ -20,6 +20,7 @@ export type CatalogItem = {
   usable: boolean;
   active: boolean;
   freeSlot?: number | null;
+  serverCustom?: boolean;
 };
 type FeatureState = {
   grants: Record<string, number>;

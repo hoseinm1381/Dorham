@@ -8,6 +8,50 @@ use std::collections::{HashSet, VecDeque};
 use visual::{icon, label};
 use widgets::*;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Destination {
+    Room(String),
+    Server(String),
+    Person(String),
+    Settings,
+    Diagnostics,
+}
+
+pub(crate) struct Entry {
+    pub target: Destination,
+    title: String,
+    glyph: &'static str,
+    image: Option<String>,
+}
+
+fn switch_matches(query: &str, text: &str) -> bool {
+    let text = norm(text);
+    query.split_whitespace().all(|word| text.contains(word))
+}
+
+fn switch_people<'a>(snapshot: &'a Snapshot, query: &str) -> impl Iterator<Item = Entry> + 'a {
+    let excluded: HashSet<_> = snapshot
+        .blocked_users
+        .iter()
+        .map(|u| u.id.as_str())
+        .chain(snapshot.dms.iter().map(|d| d.user.id.as_str()))
+        .chain([snapshot.me.id.as_str()])
+        .collect();
+    let query = query.to_string();
+    snapshot.users.iter().filter_map(move |u| {
+        if u.deleted || u.id.is_empty() || excluded.contains(u.id.as_str()) {
+            return None;
+        }
+        let title = format!("{} · @{}", u.display_name, u.username);
+        switch_matches(&query, &title).then(|| Entry {
+            target: Destination::Person(u.id.clone()),
+            title,
+            glyph: "user-round",
+            image: u.avatar.clone(),
+        })
+    })
+}
+
 #[derive(Default)]
 pub struct Inbox {
     pending: VecDeque<Page>,
@@ -381,10 +425,134 @@ impl Desktop {
                 ),
             )
     }
+    pub(crate) fn switch_entries(&self, cx: &App) -> Vec<Entry> {
+        let query = norm(&self.nav_query(cx));
+        let direct: HashMap<_, _> = self
+            .snapshot
+            .dms
+            .iter()
+            .map(|dm| (&dm.id, &dm.user.username))
+            .collect();
+        let mut entries = Vec::new();
+        for r in &self.rooms {
+            let group = if r.server.is_empty() {
+                self.tr("Direct messages")
+            } else {
+                &r.group
+            };
+            let title = format!(
+                "{} · {}",
+                r.title.trim_start_matches(['#', '◖', ' ']),
+                group
+            );
+            let username = direct
+                .get(&r.id)
+                .map(|name| format!("@{name}"))
+                .unwrap_or_default();
+            if switch_matches(&query, &format!("{} {} {username}", r.title, group)) {
+                entries.push(Entry {
+                    target: Destination::Room(r.id.clone()),
+                    title,
+                    glyph: if r.server.is_empty() {
+                        "message-circle"
+                    } else if r.voice {
+                        "radio"
+                    } else {
+                        "hash"
+                    },
+                    image: r.icon.clone(),
+                });
+            }
+        }
+        entries.sort_by_key(|e| match &e.target {
+            Destination::Room(id) => self
+                .chat
+                .browse
+                .recent
+                .iter()
+                .position(|k| k == id)
+                .unwrap_or(usize::MAX),
+            _ => usize::MAX,
+        });
+        for s in &self.snapshot.servers {
+            let title = format!("{} · {}", s.name, self.tr("Server"));
+            if switch_matches(&query, &title) {
+                entries.push(Entry {
+                    target: Destination::Server(s.id.clone()),
+                    title,
+                    glyph: "server",
+                    image: s.icon.clone(),
+                });
+            }
+        }
+        entries.extend(switch_people(&self.snapshot, &query));
+        for (target, glyph, name, subtitle) in [
+            (
+                Destination::Settings,
+                "settings",
+                "Account settings",
+                "Search settings",
+            ),
+            (
+                Destination::Diagnostics,
+                "radio",
+                "Voice & connection",
+                "Connection diagnostics",
+            ),
+        ] {
+            let title = format!("{} · {}", self.tr(name), self.tr(subtitle));
+            if switch_matches(&query, &title) {
+                entries.push(Entry {
+                    target,
+                    title,
+                    glyph,
+                    image: None,
+                });
+            }
+        }
+        entries
+    }
+
+    pub(crate) fn visit_destination(
+        &mut self,
+        target: &Destination,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_chat_view(w, cx);
+        match target {
+            Destination::Room(id) if self.rooms.iter().any(|r| r.id == *id) => {
+                self.open(id.clone(), w, cx)
+            }
+            Destination::Server(id) if self.snapshot.servers.iter().any(|s| s.id == *id) => {
+                self.select_space(id, w, cx)
+            }
+            Destination::Person(id) => {
+                if let Some(user) = self
+                    .snapshot
+                    .users
+                    .iter()
+                    .find(|u| {
+                        u.id == *id
+                            && !u.deleted
+                            && u.id != self.snapshot.me.id
+                            && !self.snapshot.blocked_users.iter().any(|b| b.id == *id)
+                    })
+                    .cloned()
+                {
+                    self.profile(&user, w, cx);
+                }
+            }
+            Destination::Settings => self.open_panel("settings-profile", Value::Null, w, cx),
+            Destination::Diagnostics => self.open_panel("connection", Value::Null, w, cx),
+            _ => {}
+        }
+    }
+
     pub fn switch_overview(&self, mut d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        let rooms = self.match_rooms(cx);
-        if rooms.is_empty() {
-            d = d.child(muted(self.tr("No matching conversations.")))
+        let entries = self.switch_entries(cx);
+        if entries.is_empty() {
+            d = d.child(muted(self.tr("No results")))
         }
         let mut list = column()
             .id("switch-scroller")
@@ -392,33 +560,29 @@ impl Desktop {
             .gap_1()
             .overflow_y_scroll()
             .track_scroll(&self.chat.browse.inbox.scroll);
-        for (i, r) in rooms.iter().enumerate() {
-            let id = r.id.clone();
-            let draft = if id == self.current {
-                !self.composer.read(cx).value().trim().is_empty()
+        for (i, entry) in entries.into_iter().enumerate() {
+            let (draft, marked, has) = if let Destination::Room(id) = &entry.target {
+                let draft = if *id == self.current {
+                    !self.composer.read(cx).value().trim().is_empty()
+                } else {
+                    self.drafts.get(id).is_some_and(|s| !s.trim().is_empty())
+                };
+                (
+                    draft,
+                    self.chat.browse.flagged.contains_key(id),
+                    self.unread(id) > 0,
+                )
             } else {
-                self.drafts.get(&id).is_some_and(|s| !s.trim().is_empty())
+                (false, false, false)
             };
-            let marked = self.chat.browse.flagged.contains_key(&r.id);
-            let has = self.unread(&r.id) > 0;
             list = list.child(
                 option(
                     ("destination", i),
-                    if r.server.is_empty() {
-                        "message-circle"
-                    } else if r.voice {
-                        "radio"
-                    } else {
-                        "hash"
-                    },
-                    format!(
-                        "{} · {}",
-                        r.title.trim_start_matches(['#', '◖', ' ']),
-                        r.group
-                    ),
+                    entry.glyph,
+                    entry.title,
                     self.chat.browse.inbox.cursor == i,
                 )
-                .when_some(self.art.get(r.icon.as_deref()), |x, image| {
+                .when_some(self.art.get(entry.image.as_deref()), |x, image| {
                     x.child(
                         img(image)
                             .size(px(23.))
@@ -433,7 +597,9 @@ impl Desktop {
                 .when(draft, |x| {
                     x.child(label(self.tr("Draft")).text_color(rgb(0x71d9b8)))
                 })
-                .on_click(cx.listener(move |v, _, w, cx| v.nav_open(id.clone(), w, cx))),
+                .on_click(
+                    cx.listener(move |v, _, w, cx| v.visit_destination(&entry.target, w, cx)),
+                ),
             )
         }
         d.child(list)
@@ -446,6 +612,23 @@ mod tests {
     use super::{Page, matches_filter};
     use crate::model::Message;
     use serde_json::json;
+    #[test]
+    fn switch_finds_new_contacts_once_and_respects_blocks_and_deletion() {
+        let snapshot: crate::Snapshot = serde_json::from_value(json!({
+            "me":{"id":"me"}, "users":[
+                {"id":"me"}, {"id":"blocked"}, {"id":"old","deleted":true},
+                {"id":"existing"}, {"id":"new","username":"sara","displayName":"سارا کیان"}
+            ],"blockedUsers":[{"id":"blocked"}],
+            "dms":[{"id":"dm","user":{"id":"existing"}}]
+        }))
+        .unwrap();
+        for query in ["", "@sara", "كيان @sa"] {
+            let entries =
+                super::switch_people(&snapshot, &crate::widgets::norm(query)).collect::<Vec<_>>();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].target, super::Destination::Person("new".into()));
+        }
+    }
     #[test]
     fn inbox_cursor_stops_on_stale_results_and_honors_saved_markers() {
         let mut p = Page {

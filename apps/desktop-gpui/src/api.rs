@@ -52,7 +52,7 @@ impl Api {
     pub fn connect(origin: &str, relay: bool) -> Result<Self> {
         let mut builder = Client::builder()
             .no_proxy()
-            .user_agent("Dorham Native Windows/2.5 alpha")
+            .user_agent(concat!("Dorham Native Windows/", env!("CARGO_PKG_VERSION")))
             .timeout(ROUTE_WINDOW)
             .redirect(reqwest::redirect::Policy::none());
         if !relay && route::backup() {

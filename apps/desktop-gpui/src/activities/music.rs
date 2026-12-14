@@ -183,6 +183,51 @@ pub(super) fn track_row(t: &Value, subtitle: &str) -> Div {
 pub(super) fn can_request(d: &Value) -> bool {
     d["canRequest"] == true && d["state"]["policy"]["disabled"] != true
 }
+// Fold only for library comparisons, keeping the server's titles and IDs intact.
+fn library_key(value: &str) -> String {
+    use icu_normalizer::DecomposingNormalizer;
+    use icu_properties::{
+        CodePointMapData,
+        props::{GeneralCategory, GeneralCategoryGroup},
+    };
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    DecomposingNormalizer::new_nfkd()
+        .normalize_iter(value.chars())
+        .flat_map(char::to_lowercase)
+        .filter(|&c| {
+            !c.is_whitespace()
+                && !matches!(c, 'ـ' | '\u{200c}' | '\u{200d}')
+                && !GeneralCategoryGroup::Mark.contains(categories.get(c))
+        })
+        .map(|c| match c {
+            'ي' | 'ى' => 'ی',
+            'ك' => 'ک',
+            '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
+            '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),
+            _ => c,
+        })
+        .collect()
+}
+
+fn track_matches(t: &Value, key: &str, raw: &str) -> bool {
+    key.is_empty()
+        || text(t, "id").eq_ignore_ascii_case(raw.trim())
+        || library_key(&format!(
+            "{} {} {}",
+            text(t, "title"),
+            text(t, "artist"),
+            text(t, "album")
+        ))
+        .contains(key)
+}
+
+fn album_tracks(library: &[Value], key: &str) -> Vec<Value> {
+    library
+        .iter()
+        .filter(|t| !key.is_empty() && library_key(text(t, "album")) == key)
+        .map(|t| t["id"].clone())
+        .collect()
+}
 pub(super) fn dj(d: &Value) -> bool {
     d["canDJ"] == true && d["state"]["policy"]["disabled"] != true
 }
@@ -210,7 +255,7 @@ impl Desktop {
         p.choices = json!({"tab":"library","filter":"all","selected":[],"shared":false,"collaborative":false,"public":false,"queue":true});
         for (key, hint) in [
             ("link", "Paste an audio or playlist link"),
-            ("query", "Search songs, artists and albums"),
+            ("query", self.tr("Search by title, artist, or album")),
             ("name", "Name your playlist"),
             ("party", "Listening party title"),
             ("when", "YYYY-MM-DD HH:MM"),
@@ -710,7 +755,8 @@ impl Desktop {
         let data = &p.data;
         let c = &p.choices;
         let s = &data["state"];
-        let query = widgets::norm(&p.value("query", cx));
+        let raw = p.value("query", cx);
+        let query = library_key(&raw);
         let prefs = &self.activity.preferences;
         let allowed = can_request(data);
         d = d.child(
@@ -728,9 +774,11 @@ impl Desktop {
                     cx,
                 )),
         );
-        if let Some(list) = items(&s["playlists"])
-            .iter()
-            .find(|l| l["original"] == true)
+        if query.is_empty()
+            && c["filter"] == "all"
+            && let Some(list) = items(&s["playlists"])
+                .iter()
+                .find(|l| l["original"] == true)
         {
             d = d.child(
                 row()
@@ -743,7 +791,7 @@ impl Desktop {
                             .child(div().truncate().child(text(list, "name").to_owned()))
                             .child(label(self.tr("Official playlist"))),
                     )
-                    .when(allowed, |r| {
+                    .when(allowed && !items(&list["tracks"]).is_empty(), |r| {
                         r.child(cmd(
                             "import-official",
                             self.tr("Play playlist"),
@@ -761,35 +809,38 @@ impl Desktop {
                     "radio" => t["live"] == true,
                     _ => true,
                 };
-                ok && ["artist", "title", "album"]
-                    .iter()
-                    .any(|k| widgets::norm(text(t, k)).contains(&query))
+                ok && track_matches(t, &query, &raw)
             })
             .collect::<Vec<_>>();
-        if tracks.is_empty() {
-            return d.child(muted("No matching tracks."));
-        }
-        if allowed && !query.is_empty() && tracks.len() > 1 {
-            let ids = tracks
-                .iter()
-                .filter(|t| widgets::norm(text(t, "album")) == query)
-                .map(|t| t["id"].clone())
-                .take(100)
-                .collect::<Vec<_>>();
+        if allowed && !query.is_empty() {
+            let mut ids = album_tracks(items(&data["library"]), &query);
             if ids.len() > 1 {
+                let title = if ids.len() > 100 {
+                    "Add first 100 tracks"
+                } else {
+                    "Add album"
+                };
+                ids.truncate(100);
                 d = d.child(cmd(
                     "album",
-                    self.tr("Add album"),
+                    self.tr(title),
                     json!({"action":"import","tracks":ids}),
                     cx,
                 ))
             }
         }
+        if tracks.is_empty() {
+            return d.child(muted(self.tr(if query.is_empty() {
+                "There are no tracks here yet."
+            } else {
+                "No tracks match your search."
+            })));
+        }
         for (i, t) in tracks.into_iter().enumerate() {
             let id = text(t, "id").to_owned();
             let fav = prefs.favorites.contains(&id);
             let mut line = track_row(t, "").child(control_favorite(i, fav, id, cx));
-            if dj(data) {
+            if allowed && dj(data) && s["current"].is_object() {
                 line = line.child(small(
                     ("request-next", i),
                     "list-plus",
@@ -1154,6 +1205,24 @@ fn control_favorite(ix: usize, fav: bool, id: String, cx: &Context<Desktop>) -> 
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn music_search_folds_accents_persian_and_combined_fields_without_changing_ids() {
+        use super::{album_tracks, json, library_key, track_matches};
+        let library = [
+            json!({"id":"TR-8","title":"Café","artist":"كِيان ۲","album":"Aéro"}),
+            json!({"id":"TR-9","album":"Aero"}),
+            json!({"id":"TR-10","album":"Other"}),
+        ];
+        for raw in [" tr-8 ", "cafe کیان 2", "كـيان۲ aero", "Café"] {
+            assert!(track_matches(&library[0], &library_key(raw), raw));
+        }
+        assert!(!track_matches(&library[0], "tr-", "tr-"));
+        assert_eq!(
+            album_tracks(&library, "aero"),
+            vec![json!("TR-8"), json!("TR-9")]
+        );
+        assert!(album_tracks(&library, "").is_empty());
+    }
     #[test]
     fn listening_gain() {
         assert_eq!(super::amount(30, "light", false), 30);

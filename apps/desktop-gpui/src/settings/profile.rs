@@ -68,9 +68,11 @@ fn accepted(u: &mut User, owner: &str, pending: &Value, reply: &Value) -> bool {
     true
 }
 impl Desktop {
-    pub(super) fn profile_draft(&self, cx: &App) -> Value {
+    pub(crate) fn profile_draft(&self, cx: &App) -> Value {
         let p = &self.panel;
-        if !p.kind.starts_with("settings") || p.choices["account"] != self.snapshot.me.id {
+        if !(p.kind.starts_with("settings") || p.kind == "windows")
+            || p.choices["account"] != self.snapshot.me.id
+        {
             return Value::Null;
         }
         if !matches!(p.kind.as_str(), "settings" | "settings-profile") {

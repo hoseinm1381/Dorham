@@ -355,7 +355,10 @@ impl Desktop {
                 .members
                 .iter()
                 .filter(|m| {
-                    m.details["hiddenFromMemberList"] != true
+                    (m.details["hiddenFromMemberList"] != true
+                        || self
+                            .space()
+                            .is_some_and(|s| s.owner_id == self.snapshot.me.id))
                         && (m.user.status != "offline" && self.rt.online.contains(&m.user.id))
                             == online
                 })
@@ -372,54 +375,72 @@ impl Desktop {
             );
             for m in rows {
                 panel = panel.child(
-                    self.person_button(&m.user, format!("roster-{}", m.user.id), cx)
-                        .rounded_md()
-                        .hover(move |d| {
-                            d.bg(rgb(if palette.light {
-                                palette.active
-                            } else {
-                                0x282931
-                            }))
-                        })
-                        .flex()
-                        .py_2()
-                        .items_center()
-                        .gap_3()
-                        .child(self.portrait(&m.user, 32., online))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().truncate().child(m.user.display_name.clone()))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_1()
-                                        .items_center()
-                                        .min_w_0()
-                                        .child(
-                                            label(
-                                                match m.role.as_str() {
-                                                    "owner" => self.tr("owner"),
-                                                    "administrator" => self.tr("administrator"),
-                                                    "moderator" => self.tr("moderator"),
-                                                    "member" => self.tr("member"),
-                                                    "guest" => self.tr("guest"),
-                                                    custom => custom,
-                                                }
-                                                .to_owned(),
-                                            )
-                                            .text_color(rgb(secondary))
-                                            .flex_1()
+                    self.draggable_member(
+                        self.person_button(&m.user, format!("roster-{}", m.user.id), cx),
+                        &m.user,
+                    )
+                    .rounded_md()
+                    .hover(move |d| {
+                        d.bg(rgb(if palette.light {
+                            palette.active
+                        } else {
+                            0x282931
+                        }))
+                    })
+                    .flex()
+                    .py_2()
+                    .items_center()
+                    .gap_3()
+                    .child(self.portrait(&m.user, 32., online))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        div()
                                             .min_w_0()
-                                            .truncate(),
+                                            .truncate()
+                                            .child(m.user.display_name.clone()),
+                                    )
+                                    .when_some(self.rank_label(&m.user), |d, badge| d.child(badge))
+                                    .when(m.details["hiddenFromMemberList"] == true, |d| {
+                                        d.child(icon("eye-off", 14., secondary))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .min_w_0()
+                                    .child(
+                                        label(
+                                            match m.role.as_str() {
+                                                "owner" => self.tr("owner"),
+                                                "administrator" => self.tr("administrator"),
+                                                "moderator" => self.tr("moderator"),
+                                                "member" => self.tr("member"),
+                                                "guest" => self.tr("guest"),
+                                                custom => custom,
+                                            }
+                                            .to_owned(),
                                         )
-                                        .when(
-                                            online && self.rt.socket && self.route != "Offline",
-                                            |row| row.child(self.member_latency(&m.user.id)),
-                                        ),
-                                ),
-                        ),
+                                        .text_color(rgb(secondary))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate(),
+                                    )
+                                    .when(
+                                        online && self.rt.socket && self.route != "Offline",
+                                        |row| row.child(self.member_latency(&m.user.id)),
+                                    ),
+                            ),
+                    ),
                 );
             }
         }
@@ -556,10 +577,10 @@ impl Desktop {
                 div()
                     .text_size(px(26.))
                     .font_weight(FontWeight::BOLD)
-                    .child(
-                        self.tr("Welcome to {channel}")
-                            .replace("{channel}", &room.title.replace("#  ", "#")),
-                    ),
+                    .child(self.tr("Welcome to {channel}").replace(
+                        "{channel}",
+                        &room.title.trim_start_matches("◖  ").replace("#  ", "#"),
+                    )),
             )
             .child(
                 div().child(

@@ -1,0 +1,271 @@
+//! The live microphone and the local playback check share this 48 kHz mono chain.
+//! Only a device change needs a different input stream or LiveKit publication.
+use super::{Mixer, Pcm, Settings, scale_input};
+use livekit::webrtc::native::apm::AudioProcessingModule;
+use nnnoiseless::DenoiseState;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Controls {
+    gain: u16,
+    echo: bool,
+    automatic: bool,
+    suppress: bool,
+    strong: bool,
+    clarity: bool,
+    sensitivity: Option<u16>,
+}
+impl From<&Settings> for Controls {
+    fn from(s: &Settings) -> Self {
+        Self {
+            gain: s.gain.min(s.gain_limit()),
+            echo: s.echo,
+            automatic: s.automatic,
+            suppress: s.suppress,
+            strong: s.suppress && s.strong,
+            clarity: s.clarity,
+            sensitivity: s.gate.then_some(s.sensitivity.min(100)),
+        }
+    }
+}
+
+struct Filter {
+    b: [f32; 3],
+    a: [f32; 2],
+    z: [f32; 2],
+}
+impl Filter {
+    fn new(b: [f32; 3], a: [f32; 3]) -> Self {
+        Self {
+            b: b.map(|x| x / a[0]),
+            a: [a[1] / a[0], a[2] / a[0]],
+            z: [0.; 2],
+        }
+    }
+    fn step(&mut self, x: f32) -> f32 {
+        let y = self.b[0] * x + self.z[0];
+        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+// Same 80 Hz roll-off and 2 dB speech presence at 2.5 kHz as voice-clarity.ts.
+fn clarity() -> [Filter; 2] {
+    let (sin, cos) = (std::f32::consts::TAU * 80. / 48000.).sin_cos();
+    let alpha = sin * std::f32::consts::FRAC_1_SQRT_2;
+    let h = (1. + cos) / 2.;
+    let high = Filter::new([h, -2. * h, h], [1. + alpha, -2. * cos, 1. - alpha]);
+    let (sin, cos) = (std::f32::consts::TAU * 2500. / 48000.).sin_cos();
+    let alpha = sin / (2. * 0.8);
+    let g = 10f32.powf(2. / 40.);
+    let presence = Filter::new(
+        [1. + alpha * g, -2. * cos, 1. - alpha * g],
+        [1. + alpha / g, -2. * cos, 1. - alpha / g],
+    );
+    [high, presence]
+}
+pub(super) struct Processor {
+    params: Controls,
+    apm: AudioProcessingModule,
+    denoiser: Option<Box<DenoiseState<'static>>>,
+    eq: [Filter; 2],
+    quiet: f32,
+    tail: u8,
+}
+
+impl Processor {
+    pub fn new(params: Controls) -> Self {
+        let mut apm =
+            AudioProcessingModule::new(params.echo, params.automatic, true, params.suppress);
+        let _ = apm.set_stream_delay_ms(40);
+        Self {
+            params,
+            apm,
+            denoiser: params.strong.then(DenoiseState::new),
+            eq: clarity(),
+            quiet: 0.,
+            tail: 0,
+        }
+    }
+    pub fn process(
+        &mut self,
+        pcm: &mut Pcm,
+        next: Controls,
+        real: bool,
+        mixer: Option<&Mixer>,
+    ) -> u32 {
+        let old = self.params;
+        if old.echo != next.echo || old.automatic != next.automatic || old.suppress != next.suppress
+        {
+            *self = Self::new(next);
+        } else {
+            if old.clarity != next.clarity {
+                self.eq = clarity();
+            }
+            if old.strong != next.strong {
+                self.denoiser = next.strong.then(DenoiseState::new);
+            }
+            if old.sensitivity != next.sensitivity {
+                self.tail = 0;
+            }
+            self.params = next;
+        }
+        if real {
+            if next.echo
+                && let Some(mixer) = mixer
+            {
+                let _ = self
+                    .apm
+                    .process_reverse_stream(&mut mixer.reverse(), 48000, 1);
+            }
+            let _ = self.apm.process_stream(pcm, 48000, 1);
+            if next.clarity {
+                let [low, presence] = &mut self.eq;
+                for sample in pcm.iter_mut() {
+                    *sample = presence.step(low.step(*sample as f32)).round() as i16;
+                }
+            }
+            if let Some(model) = &mut self.denoiser {
+                // Help the model detect faint voices before boosting. Keep its input
+                // inside the PCM range and compensate before applying final gain.
+                let gain = (next.gain as f32 / 100.).max(1.);
+                let input = pcm.map(|x| (x as f32 * gain).clamp(-32768., 32767.));
+                let mut out = [0f32; 480];
+                model.process_frame(&mut out, &input);
+                for (s, x) in pcm.iter_mut().zip(out) {
+                    *s = (x / gain).round() as i16;
+                }
+            } else if next.suppress && next.gain > 1000 {
+                // Smooth expander for the noise floor on a highly boosted input.
+                for s in pcm.iter_mut() {
+                    self.quiet += 0.0016 * (s.unsigned_abs() as f32 - self.quiet);
+                    let x = ((self.quiet / 10.36 - 0.25) * 2.).clamp(0., 1.);
+                    *s = (*s as f32 * (0.01 + 0.99 * x * x * (3. - 2. * x))).round() as i16;
+                }
+            }
+        }
+        let peak = scale_input(pcm, next.gain);
+        if let Some(n) = next.sensitivity {
+            if peak >= n as u32 * 327 {
+                self.tail = 24;
+            }
+            if self.tail == 0 {
+                pcm.fill(0);
+            } else {
+                self.tail -= 1;
+            }
+        }
+        peak
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_profiles_never_opt_into_boost_and_disabling_it_discards_excess() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"gain":175,"volume":180,"levels":{"user":0,"stream:user":200}}"#,
+        )
+        .unwrap();
+        assert!(!settings.mic_boost && !settings.playback_boost);
+        settings.normalize();
+        assert_eq!((settings.gain, settings.volume), (175, 180));
+        assert_eq!(settings.levels["user"], 0);
+        settings.gain = 65535;
+        settings.volume = 999;
+        settings.levels.insert("stream:user".into(), 390);
+        assert_eq!(Controls::from(&settings).gain, 250);
+        settings.mic_boost = true;
+        settings.playback_boost = true;
+        settings.normalize();
+        let blob = serde_json::to_string(&settings).unwrap();
+        let mut settings: Settings = serde_json::from_str(&blob).unwrap();
+        assert_eq!((settings.gain, settings.volume), (17783, 400));
+        assert_eq!(settings.levels["stream:user"], 390);
+        settings.mic_boost = false;
+        settings.playback_boost = false;
+        settings.normalize();
+        assert_eq!((settings.gain, settings.volume), (250, 200));
+        assert_eq!(settings.levels["stream:user"], 200);
+        assert_eq!(settings.levels["user"], 0);
+    }
+    #[test]
+    fn live_boost_gate_and_reset_control_actual_pcm() {
+        let mut s = Settings::default();
+        let mut p = Processor::new(Controls::from(&s));
+        for (boost, value, expected) in [
+            (false, 700, 250),
+            (true, 700, 700),
+            (true, 17783, 17783),
+            (true, 0, 0),
+        ] {
+            s.gain = value;
+            s.mic_boost = boost;
+            let mut pcm = [100; 480];
+            assert_eq!(
+                p.process(&mut pcm, Controls::from(&s), false, None),
+                expected
+            );
+            assert_eq!(pcm[70], expected as i16);
+        }
+        s.gain = 100;
+        s.gate = true;
+        let mut pcm = [100; 480];
+        p.process(&mut pcm, Controls::from(&s), false, None);
+        assert_eq!(pcm, [0; 480]);
+        s.gate = false;
+        let mut pcm = [100; 480];
+        p.process(&mut pcm, Controls::from(&s), false, None);
+        assert_eq!(pcm, [100; 480]);
+    }
+    #[test]
+    fn clarity_removes_rumble_and_preserves_speech_band() {
+        let energy = |hz: f32| {
+            let [mut low, mut pres] = clarity();
+            (0..4800)
+                .map(|i| {
+                    pres.step(low.step((i as f32 * std::f32::consts::TAU * hz / 48000.).sin()))
+                        .powi(2)
+                })
+                .skip(2400)
+                .sum::<f32>()
+        };
+        assert!(energy(20.) < 10.);
+        assert!((1700.0..2000.).contains(&energy(2500.)));
+    }
+    #[test]
+    fn strong_noise_processing_handles_real_frames_and_remains_mutable() {
+        let mut settings = Settings {
+            strong: true,
+            clarity: true,
+            ..Default::default()
+        };
+        let mut p = Processor::new(Controls::from(&settings));
+        for n in 0..50 {
+            let mut pcm =
+                std::array::from_fn(|i| (((n * 480 + i) as f32 * 0.034).sin() * 4400.) as i16);
+            p.process(&mut pcm, Controls::from(&settings), true, None);
+            assert!(p.denoiser.is_some());
+        }
+        settings.suppress = false;
+        settings.gain = 0;
+        let mut pcm = [32000; 480];
+        p.process(&mut pcm, Controls::from(&settings), true, None);
+        assert!(p.denoiser.is_none());
+        assert_eq!(pcm, [0; 480]);
+    }
+    #[test]
+    fn playback_boost_reaches_the_mixer_with_a_hard_clip_limit() {
+        let mut s = Settings {
+            playback_boost: true,
+            ..Default::default()
+        };
+        s.levels.insert("p".into(), 350);
+        let mut mix = super::super::Mix::new(s);
+        mix.push("t", "p", &[4096, 32767, 4096], 1);
+        assert_eq!(mix.next(), [0.4375; 2]);
+        assert_eq!(mix.next(), [1.; 2]);
+        mix.settings.playback_boost = false;
+        assert_eq!(mix.next(), [0.25; 2]);
+    }
+}

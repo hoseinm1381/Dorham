@@ -3,10 +3,118 @@ use call_ui::control;
 use gpui_component::tooltip::Tooltip;
 use serde_json::{Value, json};
 use visual::{icon, label};
-use widgets::{column, row};
+use widgets::{column, encoded, row};
+
+mod folders;
+pub use folders::Folder;
+
+pub(crate) fn channel_link(origin: &str, server: &str, channel: &str) -> String {
+    format!(
+        "{}/?server={}&channel={}",
+        origin.trim_end_matches('/'),
+        encoded(server),
+        encoded(channel)
+    )
+}
 
 impl Desktop {
-    fn select_space(&mut self, server: &str, w: &mut Window, cx: &mut Context<Self>) {
+    fn server_button(&self, s: &model::Server, cx: &Context<Self>) -> Div {
+        let active = self.server == s.id;
+        let id = s.id.clone();
+        let menu = id.clone();
+        let unread = self
+            .rooms
+            .iter()
+            .any(|r| r.server == id && self.unread(&r.id) > 0);
+        let talking = self.snapshot.channels.iter().any(|c| {
+            c.server_id == id
+                && c.kind == "voice"
+                && self
+                    .directory(&c.id)
+                    .is_some_and(|d| !panels::items(&d["members"]).is_empty())
+        });
+        let radius = if self.legacy || active { 15. } else { 23. };
+        let name = s.name.clone();
+        let hint = if talking {
+            format!("{name} · {}", self.tr("Voice active"))
+        } else {
+            name.clone()
+        };
+        let mut item = row()
+            .id(format!("space-{id}"))
+            .text_color(rgb(0xf2f3ff))
+            .relative()
+            .size(px(46.))
+            .flex_none()
+            .rounded(px(radius))
+            .bg(rgb(if active {
+                if self.legacy { 0x504476 } else { 0x5865f2 }
+            } else {
+                0x262730
+            }))
+            .hover(|d| d.bg(rgb(0x5865f2)))
+            .justify_center()
+            .font_weight(FontWeight::BOLD)
+            .cursor_pointer()
+            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+            .on_click(cx.listener(move |v, _, w, cx| v.select_space(&id, w, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |v, _, w, cx| {
+                    v.select_space(&menu, w, cx);
+                    v.open_panel("server", Value::Null, w, cx);
+                }),
+            );
+        if let Some(pic) = self.art.get(s.icon.as_deref()) {
+            item = item.child(
+                img(pic)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded(px(radius)),
+            )
+        } else {
+            item = item.child(visual::initials(&name))
+        }
+        if talking {
+            item = item.child(
+                row()
+                    .absolute()
+                    .right(px(-3.))
+                    .bottom(px(-2.))
+                    .justify_center()
+                    .size(px(19.))
+                    .rounded_full()
+                    .bg(rgb(0x246e59))
+                    .border_2()
+                    .border_color(rgb(0x14151a))
+                    .child(icon("volume-2", 11., 0xe9fff7)),
+            )
+        }
+
+        row()
+            .relative()
+            .w_full()
+            .justify_center()
+            .flex_none()
+            .when(active || unread, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .w(px(4.))
+                        .h(px(if active { 35. } else { 8. }))
+                        .rounded_r_full()
+                        .bg(rgb(0xf2f3ff)),
+                )
+            })
+            .child(item)
+    }
+
+    pub(crate) fn select_space(&mut self, server: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if server.is_empty() && self.server.is_empty() {
+            self.open_panel("people", json!({"tab":"online"}), w, cx);
+            return;
+        }
         let recent = self.chat.browse.recent.iter().find_map(|id| {
             self.rooms
                 .iter()
@@ -36,6 +144,7 @@ impl Desktop {
             .py_2()
             .items_center();
         let unread_dm = self.snapshot.dms.iter().any(|d| self.unread(&d.id) > 0);
+        let dm_title = self.tr("Direct messages");
         let logo = div()
             .id("messages")
             .cursor_pointer()
@@ -58,103 +167,12 @@ impl Desktop {
                         .rounded_full(),
                 )
             })
-            .tooltip(|w, cx| Tooltip::new("Direct messages").build(w, cx))
+            .tooltip(move |w, cx| Tooltip::new(dm_title).build(w, cx))
             .on_click(cx.listener(|v, _, w, cx| v.select_space("", w, cx)));
-        for s in &self.snapshot.servers {
-            let active = self.server == s.id;
-            let id = s.id.clone();
-            let menu = id.clone();
-            let unread = self
-                .rooms
-                .iter()
-                .any(|r| r.server == id && self.unread(&r.id) > 0);
-            let talking = self.snapshot.channels.iter().any(|c| {
-                c.server_id == id
-                    && c.kind == "voice"
-                    && self
-                        .directory(&c.id)
-                        .is_some_and(|d| !panels::items(&d["members"]).is_empty())
-            });
-            let radius = if self.legacy || active { 15. } else { 23. };
-            let name = s.name.clone();
-            let hint = if talking {
-                format!("{name} · Voice active")
-            } else {
-                name.clone()
-            };
-            let mut item = row()
-                .id(format!("space-{id}"))
-                .text_color(rgb(0xf2f3ff))
-                .relative()
-                .size(px(46.))
-                .flex_none()
-                .rounded(px(radius))
-                .bg(rgb(if active {
-                    if self.legacy { 0x504476 } else { 0x5865f2 }
-                } else {
-                    0x262730
-                }))
-                .hover(|d| d.bg(rgb(0x5865f2)))
-                .justify_center()
-                .font_weight(FontWeight::BOLD)
-                .cursor_pointer()
-                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
-                .on_click(cx.listener(move |v, _, w, cx| v.select_space(&id, w, cx)))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |v, _, w, cx| {
-                        v.select_space(&menu, w, cx);
-                        v.open_panel("server", Value::Null, w, cx);
-                    }),
-                );
-            if let Some(pic) = self.art.get(s.icon.as_deref()) {
-                item = item.child(
-                    img(pic)
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .rounded(px(radius)),
-                )
-            } else {
-                item = item.child(visual::initials(&name))
-            }
-            if talking {
-                item = item.child(
-                    row()
-                        .absolute()
-                        .right(px(-3.))
-                        .bottom(px(-2.))
-                        .justify_center()
-                        .size(px(19.))
-                        .rounded_full()
-                        .bg(rgb(0x246e59))
-                        .border_2()
-                        .border_color(rgb(0x14151a))
-                        .child(icon("volume-2", 11., 0xe9fff7)),
-                )
-            }
-            list = list.child(
-                row()
-                    .relative()
-                    .w_full()
-                    .justify_center()
-                    .flex_none()
-                    .when(active || unread, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .w(px(4.))
-                                .h(px(if active { 35. } else { 8. }))
-                                .rounded_r_full()
-                                .bg(rgb(0xf2f3ff)),
-                        )
-                    })
-                    .child(item),
-            );
-        }
+        list = self.folder_rail(list, cx);
         for (page, glyph, hint) in [
-            ("create", "plus", "Create or join a server"),
-            ("discover", "globe", "Explore public channels"),
+            ("create", "plus", self.tr("Create or join a server")),
+            ("discover", "globe", self.tr("Explore public channels")),
         ] {
             list = list.child(
                 row()
@@ -184,7 +202,7 @@ impl Desktop {
             .child(logo)
             .child(div().mt_2().h(px(1.)).w(px(34.)).bg(rgb(0x30313b)))
             .child(list)
-            .child(label("2.5").text_size(px(9.)))
+            .child(label("2.6").text_size(px(9.)))
             .child(
                 div()
                     .size(px(5.))
@@ -197,6 +215,104 @@ impl Desktop {
                         0x53cb97
                     })),
             )
+    }
+    pub fn room_menu(&self, position: Point<Pixels>, cx: &Context<Self>) -> Stateful<Div> {
+        let mut menu = column().id("channel-actions");
+        if let Some(handle) = &self.panel.menu_focus {
+            menu = menu.track_focus(handle)
+        }
+        let entry = |id, glyph, title| {
+            widgets::option(id, glyph, self.tr(title), false)
+                .px_2()
+                .py_1()
+                .h(px(31.))
+        };
+        if let Some(room) = self
+            .rooms
+            .iter()
+            .find(|r| self.panel.target == r.id && r.server == self.server)
+            && let Some(ch) = self.channel(&room.channel)
+        {
+            let id = room.id.clone();
+            let title = ch.name.clone();
+            menu = menu.child(label(title.clone()).truncate().p_2());
+            if room.voice {
+                let active = self.rt.call.channel == room.channel;
+                let target = room.clone();
+                menu = menu.child(
+                    entry(
+                        "voice",
+                        "radio",
+                        if active { "Show call" } else { "Join voice" },
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.close_panel(w, cx);
+                        v.enter_voice(&target, w, cx)
+                    })),
+                );
+            }
+            menu = menu.child(
+                entry(
+                    "chat",
+                    "message-square",
+                    if room.voice && self.rt.call.channel != room.channel {
+                        "Open chat without joining"
+                    } else {
+                        "Open chat"
+                    },
+                )
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.close_panel(w, cx);
+                    v.open(id.clone(), w, cx)
+                })),
+            );
+            if self.unread(&room.id) > 0 && self.chat.synced {
+                let mark = room.id.clone();
+                menu = menu.child(entry("read", "check", "Mark as read").on_click(cx.listener(
+                    move |v, _, w, cx| {
+                        v.mark_read(&mark);
+                        v.close_panel(w, cx)
+                    },
+                )));
+            }
+            menu = menu.child(entry("copy-name", "copy", "Copy channel name").on_click(
+                cx.listener(move |v, _, w, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(title.clone()));
+                    v.close_panel(w, cx)
+                }),
+            ));
+            let link = channel_link(&self.origin, &ch.server_id, &ch.id);
+            menu = menu.child(entry("copy-link", "link", "Copy channel link").on_click(
+                cx.listener(move |v, _, w, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                    v.close_panel(w, cx)
+                }),
+            ));
+            if self.can("createInvites") || ch.permissions["manageChannels"] == true {
+                menu = menu.child(widgets::separator());
+                if self.can("createInvites") {
+                    let target = json!(ch);
+                    menu = menu.child(entry("invite", "user-plus", "Invite people").on_click(
+                        cx.listener(move |v, _, w, cx| {
+                            v.open_panel("invites", target.clone(), w, cx)
+                        }),
+                    ));
+                }
+                if ch.permissions["manageChannels"] == true {
+                    let target = json!(ch);
+                    menu = menu.child(entry("edit", "settings", "Edit channel").on_click(
+                        cx.listener(move |v, _, w, cx| {
+                            v.open_panel("channel", target.clone(), w, cx)
+                        }),
+                    ));
+                }
+            }
+        } else {
+            menu = menu.child(muted(self.tr("Channel unavailable")))
+        }
+        widgets::quick_menu("room-actions", position, menu, cx, |v, w, cx| {
+            v.close_panel(w, cx)
+        })
     }
     pub fn room_link(&self, r: &Room, cx: &Context<Self>) -> Stateful<Div> {
         let id = r.id.clone();
@@ -216,7 +332,8 @@ impl Desktop {
             .or_else(|| direct.map(|d| json!(d.user)))
             .unwrap_or_default();
         let edit = target.is_some_and(|t| t.permissions["manageChannels"] == true);
-        let target2 = details.clone();
+        let target2 = details;
+        let room_id = id.clone();
         let menu = if dm {
             "person"
         } else if edit {
@@ -253,12 +370,25 @@ impl Desktop {
                 };
                 move |x| x.bg(rgb(hover))
             })
-            .when(can_menu, |d| {
+            .when_some(direct, |d, dm| {
                 d.on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |v, _, w, cx| v.open_panel(menu, details.clone(), w, cx)),
+                    Self::member_listener(dm.user.clone(), cx),
+                )
+            })
+            .when(!dm, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        v.open_panel("room-menu", json!(room_id), w, cx);
+                        v.panel.anchor = Some(e.position);
+                    }),
                 )
             });
+        if let Some(ch) = target {
+            d = self.voice_drop_target(d, ch, cx)
+        }
         if let Some(dm) = direct {
             d = d.child(self.portrait(&dm.user, 28., self.rt.online.contains(&dm.user.id)));
         } else {
@@ -317,19 +447,23 @@ impl Desktop {
                         "user-plus"
                     },
                     if dm {
-                        "Profile"
+                        self.tr("More actions")
                     } else if edit {
-                        "Edit channel"
+                        self.tr("Edit channel")
                     } else {
-                        "Invite people"
+                        self.tr("Invite people")
                     },
                     false,
                 )
                 .size(px(20.))
                 .invisible()
                 .group_hover("room", |x| x.visible())
-                .on_click(cx.listener(move |v, _, w, cx| {
+                .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
                     cx.stop_propagation();
+                    if dm && let Ok(user) = serde_json::from_value::<User>(target2.clone()) {
+                        v.show_member_menu(&user, e.position(), w, cx);
+                        return;
+                    }
                     v.open_panel(menu, target2.clone(), w, cx)
                 })),
             )
@@ -354,6 +488,23 @@ impl Desktop {
             .pt(px(if self.legacy { 13. } else { 4. }));
         let dm = self.server.is_empty();
         let edit = self.can("manageChannels");
+        if dm {
+            list =
+                list.child(
+                    widgets::option(
+                        "friends",
+                        "users",
+                        self.tr(if self.legacy { "People" } else { "Friends" }),
+                        false,
+                    )
+                    .when(self.palette().light, |d| {
+                        d.text_color(rgb(self.palette().text))
+                    })
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.open_panel("people", json!({"tab":"online"}), w, cx)
+                    })),
+                )
+        }
         let mut groups = if dm {
             vec![("dms", "", self.tr("DIRECT MESSAGES"), None)]
         } else {
@@ -441,7 +592,7 @@ impl Desktop {
                 }));
             if edit && let Some(data) = catdata {
                 heading = heading.child(
-                    control("category-menu", "settings", "Edit category", false)
+                    control("category-menu", "settings", self.tr("Edit category"), false)
                         .size(px(20.))
                         .on_click(cx.listener(move |v, _, w, cx| {
                             cx.stop_propagation();
@@ -455,9 +606,9 @@ impl Desktop {
                         "create-channel",
                         "plus",
                         if dm {
-                            "Start a conversation"
+                            self.tr("Start a conversation")
                         } else {
-                            "Create channel"
+                            self.tr("Create channel")
                         },
                         false,
                     )
@@ -500,10 +651,7 @@ impl Desktop {
                     ),
             )
         }
-        if !dm
-            && (self.can("createInvites")
-                || self.can("manageChannels") && self.can("manageMembers"))
-        {
+        if !dm && (self.can("createInvites") || self.can_list_channels()) {
             list = list.child(
                 button("invite-people", self.tr("Invite people"), false)
                     .mt_3()

@@ -1,6 +1,6 @@
 [package]
 name = "dorham-native"
-version = "2.5.2"
+version = "2.6.4"
 edition = "2024"
 publish = false
 
@@ -20,12 +20,16 @@ futures-util = "0.3"
 url = "2"
 livekit = { version = "=0.13.0", features = ["native-tls"] }
 cpal = "0.16"
+libloading = "0.8"
+nnnoiseless = { version = "=0.5.2", default-features = false }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg","webp","gif"] }
 sha2 = "0.10"
 zeroize = "1"
 windows-core = "0.62"
 windows-version = "0.1"
-windows = { version = "0.62", features = ["Win32_Security_Cryptography","Win32_System_Com","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Media_Audio","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Security_Cryptography","Win32_System_Com","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Media_Audio","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_System_Threading","Win32_Media_MediaFoundation","Win32_System_Com_StructuredStorage","Win32_System_Variant"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["runtime_shaders"] }
 base64 = "0.22"
 async-channel = "2"

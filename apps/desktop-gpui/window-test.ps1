@@ -63,7 +63,7 @@ try{
  [void][PreviewCheck]::SetThreadDpiAwarenessContext([IntPtr](-4))
  [PreviewCheck]::Dump($p.Id)
  if($h -eq [IntPtr]::Zero){
- $title=if($PreviewFolder){"Dorham 2.5 Preview"}else{"Dorham 2.5 Fixture"}
+ $title=if($PreviewFolder){"Dorham 2.6 Preview"}else{"Dorham 2.6 Fixture"}
  $h=[PreviewCheck]::FindOwned($p.Id,$title)
  $owner=[uint32]0
  [void][PreviewCheck]::GetWindowThreadProcessId($h,[ref]$owner)
@@ -75,7 +75,7 @@ try{
  $owner=[uint32]0
  [void][PreviewCheck]::GetWindowThreadProcessId($h,[ref]$owner)
  if($owner -ne $p.Id){throw 'Window ownership mismatch'}
- $title=if($PreviewFolder){'Dorham 2.5 Preview'}else{'Dorham 2.5 Fixture'}
+ $title=if($PreviewFolder){'Dorham 2.6 Preview'}else{'Dorham 2.6 Fixture'}
  if($p.MainWindowTitle -and $p.MainWindowTitle -ne $title){throw 'Incorrect preview type'}
  $p | Select-Object MainWindowHandle,MainWindowTitle,Responding,WS
  $cases=if($env:DORHAM_FIXTURE_PANELS){$env:DORHAM_FIXTURE_PANELS.Split(',')}else{@('ordinary')}
@@ -87,7 +87,17 @@ try{
    for($n=0;$n -lt 50;$n++){
      if([PreviewCheck]::Ram() -ge 15.5){throw 'RAM stop'}
      if($p.HasExited){Get-Content artifacts/gpui-smoke.err -Tail 10;throw "Preview exited on $case"}
-     if((Test-Path -LiteralPath $ready) -and [IO.File]::ReadAllText($ready) -eq $case){break}
+     # The fixture can still be writing the next marker at this instant.
+     try {
+       if(Test-Path -LiteralPath $ready){
+         $stream=[IO.File]::Open($ready,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+         try {
+           $reader=[IO.StreamReader]::new($stream)
+           try { $rendered=$reader.ReadToEnd() } finally { $reader.Dispose() }
+         } finally { $stream.Dispose() }
+         if($rendered -eq $case){break}
+       }
+     } catch [System.IO.IOException] { }
      Start-Sleep -Milliseconds 100
    }
    if($n -ge 50){throw "Missing panel $case"}

@@ -1,5 +1,7 @@
 //! Native screen surfaces, stream controls, audience and the Windows source chooser.
 use super::*;
+mod mini;
+mod quality;
 use crate::{
     broadcast::{self, Command as Share, Frame},
     call_ui::control,
@@ -9,6 +11,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui_component::tooltip::Tooltip;
+use mini::Mini;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -25,6 +28,7 @@ pub struct Screens {
     pub busy: bool,
     pub hide_still: bool,
     pub quality: Option<Settings>,
+    pub bandwidth: Option<u64>,
     surface: HashMap<String, Entity<Surface>>,
     thumbs: HashMap<String, Arc<Image>>,
     requests: HashSet<String>,
@@ -36,9 +40,78 @@ pub struct Screens {
     pub full: bool,
     pub hidden_strip: bool,
     pub menu: Option<String>,
+    level_drag: Option<String>,
+    unmuted_levels: HashMap<String, u16>,
     #[cfg(feature = "loopback-test")]
     fixture: u8,
     mini: Option<(String, WindowHandle<Mini>)>,
+}
+// Reserve most of the boosted mic track for ordinary adjustments. A linear
+// 0–17,783% track would squeeze the useful 0–250% range into two pixels.
+fn level_limit(settings: &sound::Settings, key: &str) -> u16 {
+    if key == GAIN {
+        settings.gain_limit()
+    } else {
+        settings.volume_limit()
+    }
+}
+fn slider_fraction(level: u16, limit: u16) -> f32 {
+    if limit == sound::Settings::MAX_GAIN {
+        if level <= 250 {
+            level as f32 * 0.6 / 250.
+        } else {
+            0.6 + 0.4 * (level as f32 / 250.).ln() / (limit as f32 / 250.).ln()
+        }
+    } else {
+        level.min(limit) as f32 / limit as f32
+    }
+}
+fn volume_from_x(area: Bounds<Pixels>, x: Pixels, limit: u16) -> u16 {
+    let position = f32::from(x - area.origin.x) / f32::from(area.size.width).max(1.);
+    let f = position.clamp(0., 1.);
+    if limit == sound::Settings::MAX_GAIN {
+        if f <= 0.6 {
+            (250. * f / 0.6).round() as u16
+        } else {
+            ((250. * (limit as f32 / 250.).powf((f - 0.6) / 0.4)).round() as u16).min(limit)
+        }
+    } else {
+        (f * limit as f32).round() as u16
+    }
+}
+fn level_step(key: &str, level: u16, limit: u16, increase: bool) -> u16 {
+    if key == GAIN && (level > 250 || level == 250 && increase) {
+        let multiplier = 10f32.powf(if increase { 0.5 / 20. } else { -0.5 / 20. });
+        return ((level as f32 * multiplier).round() as u16).clamp(250, limit);
+    }
+    let amount = if matches!(key, GAIN | OUTPUT) { 5 } else { 10 };
+    if increase {
+        (level + amount).min(if key == GAIN { 250 } else { limit })
+    } else {
+        level.saturating_sub(amount)
+    }
+}
+const GAIN: &str = ":local:gain";
+const OUTPUT: &str = ":local:volume";
+
+fn read_level(settings: &sound::Settings, key: &str) -> u16 {
+    match key {
+        GAIN => settings.gain,
+        OUTPUT => settings.volume,
+        _ => settings.levels.get(key).copied().unwrap_or(100),
+    }
+    .min(level_limit(settings, key))
+}
+
+fn write_level(settings: &mut sound::Settings, key: &str, level: u16) {
+    let level = level.min(level_limit(settings, key));
+    match key {
+        GAIN => settings.gain = level,
+        OUTPUT => settings.volume = level,
+        _ => {
+            settings.levels.insert(key.to_owned(), level);
+        }
+    }
 }
 fn initial_sound(kind: Kind, available: bool) -> AudioScope {
     if kind == Kind::Window && available {
@@ -55,6 +128,7 @@ struct Picker {
     page: usize,
     chosen: Option<Source>,
     quality: Settings,
+    bandwidth: u64,
     sound: AudioScope,
     batch: Option<Batch>,
     images: HashMap<String, Arc<RenderImage>>,
@@ -150,9 +224,14 @@ fn normalized(area: Bounds<Pixels>, p: Point<Pixels>) -> Option<(u32, u32)> {
         (offset.y / area.size.height * 10000.).round() as u32,
     ))
 }
+#[derive(Clone)]
 struct Surface {
     owner: WeakEntity<Desktop>,
     connecting: &'static str,
+    delayed: &'static str,
+    interrupted: &'static str,
+    last_frame: Instant,
+    stalled: bool,
     pointer: &'static str,
     frame: Option<Frame>,
     lease: String,
@@ -174,7 +253,11 @@ impl Render for Surface {
             .items_center()
             .justify_center();
         let Some(frame) = &self.frame else {
-            return layer.child(label(self.connecting));
+            return layer.child(label(if self.stalled {
+                self.delayed
+            } else {
+                self.connecting
+            }));
         };
         let area = self.area.clone();
         let fill = self.fill;
@@ -209,6 +292,20 @@ impl Render for Surface {
                     });
                 }
             }));
+        if self.stalled {
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .bottom(px(42.))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgba(0x10121be0))
+                    .text_color(rgb(0xffcc88))
+                    .text_size(px(12.))
+                    .child(self.interrupted),
+            );
+        }
         if let Some((event, at)) = &self.marker
             && at.elapsed() < Duration::from_millis(2100)
         {
@@ -253,20 +350,6 @@ impl Render for Surface {
             )
         }
         layer
-    }
-}
-struct Mini {
-    surface: Entity<Surface>,
-}
-impl Render for Mini {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = self.surface.read(cx).frame.clone();
-        div()
-            .size_full()
-            .bg(rgb(0x08090c))
-            .when_some(frame, |d, f| {
-                d.child(img(f.image).object_fit(ObjectFit::Contain).size_full())
-            })
     }
 }
 fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> Stateful<Div> {
@@ -340,9 +423,29 @@ impl Desktop {
                         if let Some(old) = s.frame.replace(frame) {
                             cx.drop_image(old.image, Some(w))
                         }
+                        s.last_frame = Instant::now();
+                        s.stalled = false;
                         cx.notify()
                     });
                 }
+            }
+        }
+        for surface in self.screens.surface.values() {
+            let s = surface.read(cx);
+            let expired = s
+                .marker
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(2100));
+            let stalled = s.last_frame.elapsed()
+                >= Duration::from_secs(if s.frame.is_some() { 3 } else { 6 });
+            if expired || stalled != s.stalled {
+                surface.update(cx, |s, cx| {
+                    if expired {
+                        s.marker = None;
+                    }
+                    s.stalled = stalled;
+                    cx.notify()
+                });
             }
         }
         if let Some((_, h)) = self.screens.mini
@@ -443,6 +546,7 @@ impl Desktop {
             self.screens = Screens {
                 hide_still: self.screens.hide_still,
                 quality: self.screens.quality,
+                bandwidth: self.screens.bandwidth,
                 ..Default::default()
             };
             return;
@@ -469,6 +573,10 @@ impl Desktop {
                 let view = cx.new(|_| Surface {
                     owner: owner.clone(),
                     connecting: self.tr("Connecting to stream…"),
+                    delayed: self.tr("No video yet. Check your connection or reopen the stream."),
+                    interrupted: self.tr("Video interrupted. Showing the last frame."),
+                    last_frame: Instant::now(),
+                    stalled: false,
                     pointer: self.tr("Pointer"),
                     lease: lease.clone(),
                     point: false,
@@ -567,7 +675,7 @@ impl Desktop {
             let _ = handle.update(cx, |_, w, _| w.remove_window());
         }
     }
-    fn toggle_mini(&mut self, key: String, cx: &mut Context<Self>) {
+    fn toggle_mini(&mut self, key: String, w: &Window, cx: &mut Context<Self>) {
         let already = self.screens.mini.as_ref().is_some_and(|p| p.0 == key);
         self.close_mini(cx);
         if already {
@@ -591,19 +699,24 @@ impl Desktop {
             window_min_size: Some(size(px(230.), px(120.))),
             ..Default::default()
         };
+        let main = w.window_handle();
+        let who = key.clone();
+        let lease = surface.read(cx).lease.clone();
         let opened = cx.open_window(options, move |w, cx| {
             w.set_window_title(title);
-            cx.new(|cx| {
-                cx.observe(&surface, |_, _, cx| cx.notify()).detach();
-                Mini { surface }
-            })
+            cx.new(|cx| Mini::new(surface, main, who, cx))
         });
         cx.spawn(async move |this, cx| {
             let result = opened.await;
             let _ = this.update(cx, move |v, cx| {
                 match result {
                     Ok(h) => {
-                        if v.screens.surface.contains_key(&key) {
+                        if v.screens
+                            .surface
+                            .get(&key)
+                            .is_some_and(|s| s.read(cx).lease == lease)
+                        {
+                            v.close_mini(cx);
                             v.screens.mini = Some((key, h));
                         } else {
                             let _ = h.update(cx, |_, w, _| w.remove_window());
@@ -625,7 +738,10 @@ impl Desktop {
         }
     }
     pub fn open_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.screens.busy || !self.rt.call.connected {
+        if self.screens.busy
+            || !self.rt.call.screen_channel_connected()
+            || self.windows_session_blocked()
+        {
             return;
         }
         self.close_picker(w, cx);
@@ -655,11 +771,16 @@ impl Desktop {
             tab,
             page,
             chosen,
-            quality: current
-                .as_ref()
-                .map(|o| o.quality)
-                .or(self.screens.quality)
-                .unwrap_or_else(|| Settings::quality(720, 15)),
+            quality: self.bounded_quality(
+                current
+                    .as_ref()
+                    .map(|o| o.quality)
+                    .or(self.screens.quality)
+                    .unwrap_or_else(|| Settings::quality(720, 15)),
+            ),
+            bandwidth: current.as_ref().map(|o| o.bitrate).unwrap_or_else(|| {
+                quality::initial_rate(self.screens.bandwidth, self.bandwidth_cap())
+            }),
             sound,
             batch: None,
             images: Default::default(),
@@ -704,21 +825,24 @@ impl Desktop {
             .gap_1()
             .px_2()
             .pb_2()
-            .child(self.share_button("share-button", cx).flex_1().gap_2().when(
-                self.rt.sending.is_none(),
-                |d| {
-                    d.child(
+            .child(
+                self.share_button("share-button", cx)
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1()
+                    .child(
                         label(self.tr(if self.screens.busy {
                             "Preparing…"
+                        } else if self.rt.sending.is_some() {
+                            "Change"
                         } else {
                             "Share screen"
                         }))
                         .truncate()
                         .text_size(px(12.))
                         .text_color(rgb(0xdadef1)),
-                    )
-                },
-            ));
+                    ),
+            );
         if let Some(state) = &self.rt.sending {
             let enabled = self
                 .screens
@@ -726,24 +850,33 @@ impl Desktop {
                 .contains(state.lease["id"].as_str().unwrap_or_default());
             d = d
                 .child(
-                    control("own-preview", "eye", self.tr("Preview your screen"), false)
-                        .when(self.screens.preview, |d| d.bg(rgb(0x385262)))
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            v.screens.preview = !v.screens.preview;
-                            if v.screens.preview {
-                                if let Some(r) = v
-                                    .rooms
-                                    .iter()
-                                    .find(|r| r.channel == v.rt.call.channel)
-                                    .cloned()
-                                {
-                                    v.enter_voice(&r, w, cx);
-                                }
-                                v.rt.focus = v.snapshot.me.id.clone()
+                    control(
+                        "own-preview",
+                        "eye",
+                        self.tr(if self.screens.preview {
+                            "Hide preview"
+                        } else {
+                            "Preview your screen"
+                        }),
+                        false,
+                    )
+                    .when(self.screens.preview, |d| d.bg(rgb(0x385262)))
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.screens.preview = !v.screens.preview;
+                        if v.screens.preview {
+                            if let Some(r) = v
+                                .rooms
+                                .iter()
+                                .find(|r| r.channel == v.rt.call.channel)
+                                .cloned()
+                            {
+                                v.enter_voice(&r, w, cx);
                             }
-                            v.screen_sync(w, cx);
-                            cx.notify()
-                        })),
+                            v.rt.focus = v.snapshot.me.id.clone()
+                        }
+                        v.screen_sync(w, cx);
+                        cx.notify()
+                    })),
                 )
                 .child(
                     control(
@@ -803,6 +936,12 @@ impl Desktop {
         d
     }
     fn apply_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.windows_session_blocked() {
+            self.close_picker(w, cx);
+            cx.notify();
+            return;
+        }
+        let cap = self.bandwidth_cap();
         let Some(p) = &mut self.screens.pick else {
             return;
         };
@@ -821,9 +960,7 @@ impl Desktop {
             return;
         }
         let settings = p.quality;
-        let bitrate = self.snapshot.screen_policy["maxBitrate"]
-            .as_u64()
-            .unwrap_or(2_500_000);
+        let bitrate = p.bandwidth.min(cap);
         let options = broadcast::Options {
             selection,
             quality: settings,
@@ -831,8 +968,11 @@ impl Desktop {
             bitrate,
         };
         let running = self.rt.sending.as_ref();
-        if running.is_some_and(|s| s.options.still != p.still) {
-            self.action(Action::Share(Share::Still(options.still)))
+        if running.is_some_and(|s| s.options.still && !p.still) {
+            self.action(Action::Share(Share::Still(false)))
+        }
+        if running.is_none() {
+            self.screens.bandwidth = Some(bitrate);
         }
         self.screens.hide_still = !options.still;
         self.screens.quality = Some(settings);
@@ -1030,23 +1170,39 @@ impl Desktop {
             .items_center()
             .gap_2()
             .child(label(self.tr("QUALITY")).w(px(90.)));
-        for (i, (h, r)) in [(480, 15), (720, 15), (720, 30), (1080, 15), (1080, 30)]
-            .into_iter()
-            .enumerate()
+        for (i, (h, r)) in [
+            (480, 15),
+            (480, 30),
+            (720, 15),
+            (720, 30),
+            (1080, 15),
+            (1080, 30),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let q = Settings::quality(h, r);
+            let available = self.bounded_quality(q) == q;
+            let unavailable_tip = self.tr("30 fps is unavailable on this sharing slot.");
             quality = quality.child(
                 chip(("quality", i), format!("{h}p · {r}"), p.quality == q)
                     .px_1()
                     .justify_center()
                     .flex()
                     .flex_1()
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if let Some(p) = &mut v.screens.pick {
-                            p.quality = q;
-                            cx.notify()
-                        }
-                    })),
+                    .when(!available, |d| {
+                        d.opacity(0.4)
+                            .cursor_default()
+                            .tooltip(move |w, cx| Tooltip::new(unavailable_tip).build(w, cx))
+                    })
+                    .when(available, |d| {
+                        d.on_click(cx.listener(move |v, _, _, cx| {
+                            if let Some(p) = &mut v.screens.pick {
+                                p.quality = q;
+                                cx.notify()
+                            }
+                        }))
+                    }),
             )
         }
         let mut sound = div()
@@ -1171,7 +1327,13 @@ impl Desktop {
             )
             .child(tabs)
             .child(grid)
+            .when(!running, |d| d.child(self.share_presets(p, cx)))
             .child(quality)
+            .child(self.share_bandwidth(p, cx))
+            .when(!running && self.bandwidth_cap() < 1_500_000, |d| {
+                d.child(muted(self.tr("Server limit for video and shared sound: {rate} kbps")
+                    .replace("{rate}", &(self.bandwidth_cap() / 1000).to_string())))
+            })
             .child(sound)
             .when(p.sound == AudioScope::System, |d| {
                 let warning = if capture::app_sound_available() {
@@ -1265,6 +1427,8 @@ impl Desktop {
         };
         let mut tile = div()
             .id(SharedString::from(format!("stream-{id}")))
+            .group("stream")
+            .on_mouse_down(MouseButton::Right, Self::member_listener(user.clone(), cx))
             .relative()
             .text_color(rgb(0xf1f2fa))
             .min_w_0()
@@ -1311,13 +1475,19 @@ impl Desktop {
                     }),
             );
         }
-        tile = tile.child(badge);
+        tile = tile.child(badge.when(surface.is_some() && !compact, |d| {
+            d.invisible().group_hover("stream", |d| d.visible())
+        }));
         if !compact {
             tile = tile.child(
                 div()
                     .absolute()
                     .bottom_2()
                     .left_2()
+                    .max_w_full()
+                    .when(surface.is_some(), |d| {
+                        d.invisible().group_hover("stream", |d| d.visible())
+                    })
                     .flex()
                     .gap_1()
                     .items_center()
@@ -1338,6 +1508,10 @@ impl Desktop {
         let focus = id.clone();
         let watching = surface.is_some();
         tile = tile.on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+            if v.screens.menu.take().is_some() {
+                cx.notify();
+                return;
+            }
             if !watching {
                 if own {
                     v.screens.preview = true;
@@ -1347,6 +1521,7 @@ impl Desktop {
                 }
                 v.rt.focus = focus.clone();
             } else if e.click_count() == 2 {
+                v.rt.focus = focus.clone();
                 v.expand_screen(w, true);
             } else {
                 v.rt.focus = if v.rt.focus == focus {
@@ -1366,6 +1541,8 @@ impl Desktop {
             let off = id.clone();
             let allowed = self.screens.enabled.contains(lease);
             let point = surface.read(cx).point;
+            let volume_open = self.screens.menu.as_ref() == Some(&id);
+            let muted = self.rt.settings.levels.get(&format!("stream:{id}")) == Some(&0);
             let controls = div()
                 .absolute()
                 .top_2()
@@ -1375,6 +1552,9 @@ impl Desktop {
                 .gap_1()
                 .items_center()
                 .bg(rgba(0x0e101acf))
+                .when(!volume_open, |d| {
+                    d.invisible().group_hover("stream", |d| d.visible())
+                })
                 .when(allowed, |d| {
                     let view = surface.clone();
                     d.child(
@@ -1403,7 +1583,11 @@ impl Desktop {
                         } else {
                             "expand"
                         },
-                        self.tr("Toggle fit or fill"),
+                        self.tr(if surface.read(cx).fill {
+                            "Fit entire screen"
+                        } else {
+                            "Fill and crop"
+                        }),
                         false,
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -1422,24 +1606,30 @@ impl Desktop {
                         self.tr("Mini Player"),
                         false,
                     )
-                    .on_click(cx.listener(move |v, _, _, cx| {
+                    .on_click(cx.listener(move |v, _, w, cx| {
                         cx.stop_propagation();
-                        v.toggle_mini(who.clone(), cx);
+                        v.toggle_mini(who.clone(), w, cx);
                         cx.notify()
                     })),
                 )
                 .when(!own && share["includeAudio"] == true, |d| {
                     d.child(
-                        control("stream-volume", "volume-2", self.tr("Stream volume"), false)
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                cx.stop_propagation();
-                                v.screens.menu = if v.screens.menu.as_ref() == Some(&opt) {
-                                    None
-                                } else {
-                                    Some(opt.clone())
-                                };
-                                cx.notify()
-                            })),
+                        control(
+                            "stream-volume",
+                            if muted { "volume-x" } else { "volume-2" },
+                            self.tr("Stream volume"),
+                            muted,
+                        )
+                        .when(volume_open, |d| d.bg(rgb(0x385262)))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.screens.menu = if v.screens.menu.as_ref() == Some(&opt) {
+                                None
+                            } else {
+                                Some(opt.clone())
+                            };
+                            cx.notify()
+                        })),
                     )
                 })
                 .child(
@@ -1470,6 +1660,8 @@ impl Desktop {
                 tile = tile.child(
                     self.level_controls(key, cx)
                         .absolute()
+                        .w(px(238.))
+                        .max_w_full()
                         .top(px(43.))
                         .right_2(),
                 );
@@ -1477,53 +1669,247 @@ impl Desktop {
         }
         tile
     }
+    pub fn clamp_remembered_levels(&mut self) {
+        for (key, value) in &mut self.screens.unmuted_levels {
+            *value = (*value).min(level_limit(&self.rt.settings, key));
+        }
+    }
+    fn adjust_level(&mut self, key: &str, level: u16, cx: &mut Context<Self>) {
+        let old = read_level(&self.rt.settings, key);
+        if old != level {
+            if level == 0 {
+                self.screens.unmuted_levels.insert(key.to_owned(), old);
+            }
+            write_level(&mut self.rt.settings, key, level);
+            self.configure_audio();
+            cx.notify();
+        }
+    }
+
+    fn finish_level(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.screens.level_drag.as_deref() == Some(key) {
+            self.screens.level_drag = None;
+            self.save_local(cx);
+        }
+    }
+
     pub fn level_controls(&self, key: String, cx: &Context<Self>) -> Div {
-        let level = *self.rt.settings.levels.get(&key).unwrap_or(&100);
-        let mut d = div()
+        let level = read_level(&self.rt.settings, &key);
+        let limit = level_limit(&self.rt.settings, &key);
+        let fraction = slider_fraction(level, limit);
+        let normal = slider_fraction(100, limit);
+        let boosted = level > if key == GAIN { 250 } else { 200 };
+        let readout = if boosted && key == GAIN {
+            format!("+{:.1} dB", 20. * (level as f32 / 100.).log10())
+        } else {
+            format!("{level}%")
+        };
+        let area = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let measure = area.clone();
+        let press = area.clone();
+        let down = key.clone();
+        let drag = key.clone();
+        let up = key.clone();
+        let out = key.clone();
+        let mute = key.clone();
+        let mute_tip = self.tr(if level == 0 {
+            "Unmute for me"
+        } else {
+            "Mute for me"
+        });
+        let reset_tip = self.tr(if key == GAIN {
+            "Reset input gain to 100%"
+        } else {
+            "Reset volume to 100%"
+        });
+        let meter = div()
+            .id(SharedString::from(format!("level-meter-{key}")))
+            .relative()
+            .h(px(28.))
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(
+                canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(5.))
+                    .rounded_full()
+                    .bg(rgb(0x484c5a))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(if boosted { 0xf3b263 } else { 0x878cff }))
+                            .w(relative(fraction)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(normal))
+                            .top(px(-2.))
+                            .w(px(1.))
+                            .h(px(9.))
+                            .bg(rgb(0xb9bdd1)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(relative(fraction))
+                            .top(px(-4.))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(-6.))
+                                    .size(px(13.))
+                                    .rounded_full()
+                                    .bg(rgb(0xf1f2fa)),
+                            ),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    v.screens.level_drag = Some(down.clone());
+                    v.adjust_level(&down, volume_from_x(press.get(), e.position.x, limit), cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    if v.screens.level_drag.as_ref() == Some(&drag) {
+                        v.adjust_level(&drag, volume_from_x(area.get(), e.position.x, limit), cx);
+                        cx.stop_propagation();
+                    }
+                } else {
+                    v.finish_level(&drag, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |v, _, _, cx| v.finish_level(&up, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |v, _, _, cx| v.finish_level(&out, cx)),
+            )
+            .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()));
+        let step = |increase: bool| {
+            let key = key.clone();
+            let next = level_step(&key, level, limit, increase);
+            div()
+                .id(SharedString::from(format!("level-step-{key}-{increase}")))
+                .size(px(23.))
+                .flex_none()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(next == level, |d| d.opacity(0.35))
+                .when(next != level, |d| {
+                    d.cursor_pointer().hover(|d| d.bg(rgb(0x393e4f)))
+                })
+                .child(icon(if increase { "plus" } else { "minus" }, 14., 0xe9ebfc))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    cx.stop_propagation();
+                    if next != level {
+                        v.adjust_level(&key, next, cx);
+                        v.save_local(cx);
+                    }
+                }))
+        };
+        div()
             .rounded_md()
             .p_1()
             .gap_1()
             .flex()
             .items_center()
-            .bg(rgb(0x1b1d24));
-        for (i, (cmd, symbol)) in [
-            (-1, "minus"),
-            (1, "plus"),
-            (0, if level == 0 { "volume-2" } else { "volume-x" }),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let k = key.clone();
-            if i == 1 {
-                d = d.child(label(format!("{level}%")).text_color(rgb(0xffffff)))
-            }
-            d = d.child(
+            .bg(rgb(0x1b1d24))
+            .when(key == GAIN, |d| {
+                d.child(
+                    div()
+                        .size(px(26.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(icon("mic", 16., 0xe9ebfc)),
+                )
+            })
+            .when(key != GAIN, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("level-toggle-{key}")))
+                        .size(px(26.))
+                        .rounded_md()
+                        .flex_none()
+                        .cursor_pointer()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .hover(|d| d.bg(rgb(0x393e4f)))
+                        .child(if level == 0 {
+                            icon("volume-x", 16., 0xff8383)
+                        } else {
+                            icon("volume-2", 16., 0xe9ebfc)
+                        })
+                        .tooltip(move |w, cx| Tooltip::new(mute_tip).build(w, cx))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = if level > 0 {
+                                0
+                            } else {
+                                v.screens
+                                    .unmuted_levels
+                                    .get(&mute)
+                                    .copied()
+                                    .unwrap_or(100)
+                                    .clamp(1, limit)
+                            };
+                            v.adjust_level(&mute, next, cx);
+                            v.save_local(cx);
+                        })),
+                )
+            })
+            .child(step(false))
+            .child(meter.mx_1())
+            .child(step(true))
+            .child(
                 div()
-                    .id(("volume-adjust", i))
-                    .size(px(26.))
+                    .id(SharedString::from(format!("level-reset-{key}")))
+                    .w(px(if limit == sound::Settings::MAX_GAIN {
+                        62.
+                    } else {
+                        43.
+                    }))
+                    .h(px(26.))
                     .rounded_md()
+                    .flex_none()
                     .cursor_pointer()
                     .flex()
                     .justify_center()
                     .items_center()
                     .hover(|d| d.bg(rgb(0x393e4f)))
-                    .child(icon(symbol, 14., 0xe9ebfc))
+                    .child(label(readout).text_color(rgb(if boosted {
+                        0xffc583
+                    } else {
+                        0xf1f2fa
+                    })))
+                    .tooltip(move |w, cx| Tooltip::new(reset_tip).build(w, cx))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         cx.stop_propagation();
-                        let next = if cmd == 0 {
-                            if level > 0 { 0 } else { 100 }
-                        } else {
-                            (level as i32 + cmd * 10).clamp(0, 200) as u16
-                        };
-                        v.rt.settings.levels.insert(k.clone(), next);
-                        v.configure_audio();
+                        v.adjust_level(&key, 100, cx);
                         v.save_local(cx);
-                        cx.notify()
                     })),
-            );
-        }
-        d
+            )
     }
     pub fn expand_screen(&mut self, w: &mut Window, fullscreen: bool) {
         if fullscreen {
@@ -1554,11 +1940,15 @@ impl Desktop {
             "System sound"
         });
         let title = format!(
-            "{} · {}p · {} {} · {what}",
+            "{} · {}p · {} {} · {} kbps · {what}",
             s.options.selection.source.name,
             s.options.quality.height,
             s.options.quality.fps,
-            self.tr("fps")
+            self.tr("fps"),
+            s.options
+                .bitrate
+                .min(s.lease["maxBitrate"].as_u64().unwrap_or(u64::MAX))
+                / 1000
         );
         div()
             .flex()
@@ -1593,6 +1983,57 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Bounds, fitted, normalized, point, px, size};
+    #[test]
+    fn local_volume_sliders_keep_peer_and_stream_levels_independent() {
+        let mut settings = crate::sound::Settings::default();
+        for (key, value) in [
+            (super::GAIN, 0),
+            (super::OUTPUT, 175),
+            ("guest", 45),
+            ("stream:guest", 250),
+        ] {
+            super::write_level(&mut settings, key, value);
+        }
+        assert_eq!(settings.gain, 0);
+        assert_eq!(settings.volume, 175);
+        assert_eq!(settings.levels.len(), 2);
+        assert_eq!(super::read_level(&settings, "guest"), 45);
+        assert_eq!(super::read_level(&settings, "stream:guest"), 200);
+        assert_eq!(super::read_level(&settings, "other"), 100);
+    }
+    #[test]
+    fn levels_follow_track_position_and_clamp_at_both_ends() {
+        let area = Bounds::new(point(px(30.), px(45.)), size(px(120.), px(28.)));
+        for (x, level) in [
+            (0., 0),
+            (30., 0),
+            (60., 50),
+            (90., 100),
+            (150., 200),
+            (325., 200),
+        ] {
+            assert_eq!(super::volume_from_x(area, px(x), 200), level);
+        }
+    }
+    #[test]
+    fn boosted_sliders_have_reachable_resets_and_fine_adjustment() {
+        use super::{GAIN, level_step, slider_fraction, volume_from_x};
+        let area = Bounds::new(point(px(0.), px(10.)), size(px(200.), px(14.)));
+        for max in [200, 250, 400, 17783] {
+            for value in [0, 5, 50, 100, 200, 250, 400, 500, 700, 4000, 17783]
+                .into_iter()
+                .filter(|v| *v <= max)
+            {
+                let f = slider_fraction(value, max);
+                assert_eq!(volume_from_x(area, px(f * 200.), max), value);
+            }
+        }
+        assert_eq!(level_step(GAIN, 250, 250, true), 250);
+        assert!(level_step(GAIN, 250, 17783, true) > 250);
+        assert_eq!(level_step(GAIN, 251, 17783, false), 250);
+        assert_eq!(level_step(GAIN, 250, 17783, false), 245);
+        assert_eq!(level_step(GAIN, 17783, 17783, true), 17783);
+    }
     #[test]
     fn default_sound_is_scoped_to_a_supported_application() {
         use super::{AudioScope, Kind, initial_sound};

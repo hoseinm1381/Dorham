@@ -1,6 +1,22 @@
 package backend
 
-import "sync"
+import (
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+const serverSoundSlots = 16
+
+func (a *App) soundManager(tx *DB, uid, server string) bool {
+	if server == "" {
+		return false
+	}
+	return serviceIn(Str(a.Service.Member(tx, uid, server), "role"), "owner", "administrator") && !Bool(tx.One("SELECT guest FROM users WHERE id=?", uid), "guest")
+}
+func soundSlots(tx *DB, server string) int64 {
+	return N(tx.One("SELECT COUNT(*) AS count FROM feature_catalog WHERE server_id=? AND kind='sound' AND access='serverSound' AND active=1", server)["count"])
+}
 
 type soundboardState struct {
 	mu             sync.Mutex
@@ -28,11 +44,37 @@ func (s *soundboardState) reserve(uid, channel string, now int64) {
 }
 
 func (a *App) registerSoundboard() {
+	a.Route("POST", "/api/v1/features/servers/{server}/sounds", true, func(r *Request) any {
+		result := a.uploadCatalog(r, false)
+		a.featureChanged("")
+		return result
+	})
+	a.Route("DELETE", "/api/v1/features/servers/{server}/sounds/{id}", true, func(r *Request) any {
+		server, id := VID(r.Param("server")), VID(r.Param("id"))
+		digest := S(a.DB.Tx(func(tx *DB) any {
+			requireLiveSession(tx, r)
+			Check(a.soundManager(tx, r.UID(), server), 403, "FORBIDDEN", "Only server owners and administrators can manage sounds.")
+			row := tx.One("SELECT digest FROM feature_catalog WHERE server_id=? AND id=? AND kind='sound' AND access='serverSound' AND active=1", server, id)
+			Check(row != nil, 404, "NOT_FOUND", "Server sound not found.")
+			tx.Run("DELETE FROM feature_catalog WHERE id=?", id)
+			writeFeatureSetting(tx, "catalogRevision", M{})
+			Audit(tx, r.UID(), "server.sound.remove", id, M{"serverId": server})
+			return Str(row, "digest")
+		}))
+		a.DB.Tx(func(tx *DB) any {
+			if tx.One("SELECT id FROM feature_catalog WHERE digest=? LIMIT 1", digest) == nil {
+				_ = os.Remove(filepath.Join(a.C.DataDir, "catalog", digest))
+			}
+			return nil
+		})
+		a.featureChanged("")
+		return M{"success": true}
+	})
 	a.Route("GET", "/api/v1/features/soundboard/{id}", true, func(r *Request) any {
 		channel := r.Param("id")
 		return a.DB.Tx(func(tx *DB) any {
-			a.Service.Channel(tx, r.UID(), channel, "view")
-			return M{"enabled": featureSetting(tx, "soundboard:"+channel)["enabled"] != false}
+			server := Str(a.Service.Channel(tx, r.UID(), channel, "view"), "server_id")
+			return M{"manageSounds": a.soundManager(tx, r.UID(), server), "serverId": server, "usedSlots": soundSlots(tx, server), "enabled": featureSetting(tx, "soundboard:"+channel)["enabled"] != false}
 		})
 	})
 	a.Route("PUT", "/api/v1/features/soundboard/{id}", true, func(r *Request) any {

@@ -4,7 +4,28 @@ const WEB: u8 = 1;
 const ANDROID: u8 = 2;
 const WINDOWS: u8 = 4;
 const ALL: u8 = WEB | ANDROID | WINDOWS;
-const CURRENT: &[&str] = &[
+const CURRENT: &[&str] =
+    &["Choose a profile picture from a compact grid or upload your own at the top."];
+const MIC: &[&str] = &[
+    "Your mic stays on or off when you leave, rejoin or switch voice channels. Push to talk still requires a fresh press.",
+];
+const TRAY: &[&str] =
+    &["Closing the window now keeps Dorham in the tray by default. Change this in Startup & tray."];
+const SOUNDS: &[&str] =
+    &["Play 30 new sounds and manage 16 custom sounds per server from the soundboard."];
+const AUDIO: &[&str] = &[
+    "Try your mic privately and adjust noise removal, clarity and extra volume in Voice & audio.",
+    "Group servers into folders and use Ctrl+K to find people, spaces and settings.",
+    "Choose the original or a smaller image before uploading, and play supported videos in chat.",
+    "Choose a screen sharing preset, adjust bandwidth and control a stream from the Mini Player.",
+    "Windows now stops your share when you lock your PC or put it to sleep.",
+];
+const MEMBER_MENUS: &[&str] = &[
+    "Right-click a voice tile or a name for quick actions and volume.",
+    "Find Shortcuts, Voice overlay and Updates directly in Settings.",
+    "Adjust your microphone and speakers with sliders in Voice & audio.",
+];
+const ORIGINAL_WINDOWS: &[&str] = &[
     "The Windows app now uses Rust and GPUI.",
     "Dorham keeps your sign-in on this PC when your connection drops.",
     "Choose a layout, theme and text size in Appearance.",
@@ -72,7 +93,30 @@ impl Desktop {
             cx,
         ));
         if platform == WINDOWS {
-            d = d.child(self.changes_for(env!("CARGO_PKG_VERSION"), CURRENT, true));
+            d = d
+                .child(self.changes_for(env!("CARGO_PKG_VERSION"), CURRENT, true))
+                .child(self.changes_for("2.6.3", MIC, false))
+                .child(self.changes_for("2.6.2", TRAY, false))
+                .child(self.changes_for("2.6.1", SOUNDS, false))
+                .child(self.changes_for("2.6.0", AUDIO, false));
+            let credits = p.choices["notices"] == true;
+            d = d.child(row().child(
+                chip("audio-licenses", self.tr("Audio software credits"), credits).on_click(
+                    cx.listener(move |v, _, _, cx| {
+                        v.panel.choices["notices"] = json!(!credits);
+                        cx.notify();
+                    }),
+                ),
+            ));
+            if credits {
+                d = d.child(
+                    column().child(label("nnnoiseless · 0.5.2")).child(
+                        div()
+                            .text_xs()
+                            .child(include_str!("../../nnnoiseless-LICENSE.txt")),
+                    ),
+                );
+            }
         }
         for &(mask, version, notes) in HISTORY {
             if mask & platform != 0 {
@@ -101,13 +145,32 @@ mod tests {
             assert!(versions.contains("2.2.0"));
             assert_eq!(versions.contains("2.3.1"), platform != WEB);
             assert_eq!(versions.contains("1.6.4"), platform == WINDOWS);
+            for version in ["2.5.0", "2.5.1", "2.5.2", "2.5.3"] {
+                assert_eq!(versions.contains(version), platform == WINDOWS);
+            }
+            assert!(!versions.contains(env!("CARGO_PKG_VERSION")));
             assert!(versions.len() >= 30);
         }
     }
 }
 
-// Shared platform history from apps/web/src/WhatsNew.tsx, through 2.3.1.
+// Windows releases followed by the shared platform history from apps/web/src/WhatsNew.tsx.
 const HISTORY: &[(u8, &str, &[&str])] = &[
+    (WINDOWS, "2.5.3", MEMBER_MENUS),
+    (
+        WINDOWS,
+        "2.5.2",
+        &[
+            "Follow update progress at the top of the window and restart automatically when idle.",
+            "Listen for people joining and leaving voice, and share at 480p and 15 fps.",
+        ],
+    ),
+    (
+        WINDOWS,
+        "2.5.1",
+        &["Set Caps Lock and numpad shortcuts. Find recent direct messages first."],
+    ),
+    (WINDOWS, "2.5.0", ORIGINAL_WINDOWS),
     (
         ANDROID | WINDOWS,
         "2.3.1",

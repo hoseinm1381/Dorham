@@ -36,10 +36,11 @@ struct Flags {
     main: AtomicUsize,
 }
 impl Flags {
+    fn session_blocked(&self) -> bool {
+        self.locked.load(Ordering::Acquire) || self.suspended.load(Ordering::Acquire)
+    }
     fn blocked(&self) -> bool {
-        self.locked.load(Ordering::Acquire)
-            || self.suspended.load(Ordering::Acquire)
-            || self.menu.load(Ordering::Acquire)
+        self.session_blocked() || self.menu.load(Ordering::Acquire)
     }
 }
 type Guard = Arc<Flags>;
@@ -62,6 +63,7 @@ enum Event {
     Key(u64, KeyAction, Instant),
     Failure(String),
     Displays(Vec<String>),
+    SessionBlocked,
     Wake,
     Open,
     Conversation(notices::Target),
@@ -77,9 +79,13 @@ enum Event {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Close {
+    // Profiles up to 2.6.1 stored "call" even when users never chose a mode.
+    // Give explicit calls-only selections a distinct value going forward.
     #[default]
-    Call,
+    #[serde(alias = "call")]
     Always,
+    #[serde(rename = "duringcalls")]
+    Call,
     Never,
 }
 impl Close {
@@ -279,7 +285,14 @@ impl Drop for Integration {
 }
 
 impl Desktop {
-    fn windows_call(&self) -> u64 {
+    pub(crate) fn windows_mic_mode(&self) -> &'static str {
+        match self.windows.prefs.keys.mode {
+            keys::Mode::Open => "open",
+            keys::Mode::Push => "push",
+            keys::Mode::Toggle => "toggle",
+        }
+    }
+    pub(crate) fn windows_call(&self) -> u64 {
         let c = &self.rt.call;
         let mut hash = DefaultHasher::new();
         (
@@ -301,15 +314,21 @@ impl Desktop {
             || self.rt.call.connecting
             || self.rt.sending.is_some()
             || self.files.running()
+            || self.files.video.as_ref().is_some_and(|v| v.is_playing())
             || self.files.preparing_update_blocker()
+            || !self.access.codes.is_empty()
+            || self.rt.audio_check.mode().is_some()
             || !self.chat.queue.is_empty()
             || self.busy
     }
     fn updates_online(&self) -> bool {
         update::allowed() && self.origin == api::ORIGIN && !self.access.offline
     }
-    pub(crate) fn windows_manual_mic(&self) -> bool {
-        self.windows.prefs.keys.mode != keys::Mode::Open
+    pub(crate) fn windows_voice_mode(&self) -> crate::voice::MicMode {
+        self.windows.prefs.keys.mode
+    }
+    pub(crate) fn windows_session_blocked(&self) -> bool {
+        self.windows.guard.session_blocked() || crate::broadcast::capture_epoch() % 2 == 1
     }
     pub fn windows_blocks_unmute(&self, muted: bool) -> bool {
         !muted
@@ -373,11 +392,14 @@ impl Desktop {
         }
         let mut members = vec![];
         for (person, m) in people {
-            if person.id.is_empty() || person.id == "dorham-music" {
+            if person.id.is_empty() {
                 continue;
             }
+            let music = person.id == "dorham-music";
             let mine = person.id == me.id;
-            let muted = if mine {
+            let muted = if music {
+                self.rt.settings.levels.get(&person.id) == Some(&0)
+            } else if mine {
                 c.muted()
             } else {
                 m["muted"] == true || m["serverMuted"] == true
@@ -391,7 +413,9 @@ impl Desktop {
             if pref.speakers_only && !speaking {
                 continue;
             }
-            let name = if person.display_name.is_empty() {
+            let name = if music {
+                format!("{} · {}", self.tr("Dorham Music"), self.tr("BOT"))
+            } else if person.display_name.is_empty() {
                 person.username
             } else {
                 person.display_name
@@ -528,7 +552,7 @@ impl Desktop {
             }
         }
     }
-    fn windows_open(&self, w: &Window) {
+    pub(crate) fn windows_open(&self, w: &Window) {
         native::show(&self.windows.guard);
         w.activate_window()
     }
@@ -621,6 +645,12 @@ impl Desktop {
                     return;
                 }
             }
+            Event::SessionBlocked => {
+                self.close_picker(w, cx);
+                self.close_mini(cx);
+                self.screens.preview = false;
+                self.screen_sync(w, cx);
+            }
             Event::Wake => {
                 if self.access.offline && !self.busy {
                     let _ = self.tx.send(Command::Connect);
@@ -708,6 +738,22 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn privacy_cutoff_ignores_tray_and_waits_for_unlock_and_resume() {
+        use std::sync::atomic::Ordering::Release;
+        let flags = super::Flags::default();
+        flags.menu.store(true, Release);
+        assert!(flags.blocked());
+        assert!(!flags.session_blocked());
+        flags.menu.store(false, Release);
+        flags.locked.store(true, Release);
+        flags.suspended.store(true, Release);
+        flags.suspended.store(false, Release);
+        assert!(flags.session_blocked());
+        flags.locked.store(false, Release);
+        assert!(!flags.session_blocked());
+    }
+
+    #[test]
     fn upgrade_imports_appearance_and_never_guesses_an_open_microphone() {
         let root = std::env::temp_dir().join(format!("dorham-overlay-{}", uuid::Uuid::new_v4()));
         let dir = root.join("native");
@@ -755,7 +801,7 @@ mod tests {
         let snapshot = serde_json::to_value(&settings).unwrap();
         assert_eq!(snapshot["overlay"]["opacity"], 60);
         assert_eq!(snapshot["keys"]["mode"], "open");
-        assert_eq!(snapshot["close"], "call");
+        assert_eq!(snapshot["close"], "always");
         assert_eq!(snapshot.as_object().unwrap().len(), 5);
         assert_eq!(snapshot["auto_install"], true);
         let old: Preferences = serde_json::from_str(r#"{"auto":false}"#).unwrap();
@@ -764,6 +810,20 @@ mod tests {
             serde_json::from_value::<Preferences>(snapshot).unwrap(),
             settings
         );
+    }
+    #[test]
+    fn tray_defaults_and_migration_preserve_opt_out() {
+        for raw in [r#"{}"#, r#"{"close":"call"}"#, r#"{"close":"always"}"#] {
+            let prefs: Preferences = serde_json::from_str(raw).unwrap();
+            assert_eq!(prefs.close, Close::Always);
+        }
+        for (stored, expected) in [("never", Close::Never), ("duringcalls", Close::Call)] {
+            let prefs: Preferences =
+                serde_json::from_value(serde_json::json!({"close":stored,"auto":false})).unwrap();
+            assert_eq!(prefs.close, expected);
+            assert!(!prefs.auto);
+            assert_eq!(serde_json::to_value(prefs).unwrap()["close"], stored);
+        }
     }
     #[test]
     fn close_hides_only_when_requested() {

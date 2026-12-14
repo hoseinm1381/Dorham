@@ -37,6 +37,52 @@ fn art(piece: &str) -> Option<Arc<Image>> {
 fn square(id: usize) -> String {
     format!("{}{}", char::from(b'a' + (id % 8) as u8), 8 - id / 8)
 }
+// Move in the displayed orientation. Legal actions always use the server's
+// absolute square indices, even after the player flips the board.
+fn navigate(cell: usize, flipped: bool, key: &str, control: bool) -> Option<usize> {
+    let orient = |x: usize| if flipped { 63 - x } else { x };
+    let shown = orient(cell.min(63));
+    let (row, col) = (shown / 8, shown % 8);
+    Some(orient(match key {
+        "left" => row * 8 + col.saturating_sub(1),
+        "right" => row * 8 + (col + 1).min(7),
+        "up" => row.saturating_sub(1) * 8 + col,
+        "down" => (row + 1).min(7) * 8 + col,
+        "home" => {
+            if control {
+                0
+            } else {
+                row * 8
+            }
+        }
+        "end" => {
+            if control {
+                63
+            } else {
+                row * 8 + 7
+            }
+        }
+        _ => return None,
+    }))
+}
+
+pub(super) fn clock_warning(v: &Value, me: &str, elapsed: i64) -> Option<String> {
+    let turn = v["position"]["turn"].as_u64()?;
+    if turn > 1
+        || me.is_empty()
+        || v["status"] != "playing"
+        || number(v, "pausedUntil") != 0
+        || v[if turn == 0 { "whiteId" } else { "blackId" }] != me
+    {
+        return None;
+    }
+    let ms = v["remaining"][turn as usize]
+        .as_i64()?
+        .saturating_sub(elapsed);
+    (1..=10000)
+        .contains(&ms)
+        .then(|| format!("chess/{}/{}", text(v, "id"), number(&v["position"], "ply")))
+}
 fn belongs(action: &Value, p: &Value) -> bool {
     if p["buy"].is_string() {
         return action["buy"] == p["buy"];
@@ -102,6 +148,95 @@ fn move_hint(v: &Value, c: &Value) -> String {
     "Your turn".into()
 }
 impl Desktop {
+    pub(crate) fn activity_shortcut(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.panel.kind != "activity-game"
+            || self.chat.browse.page.is_some()
+            || self.rt.prompt.is_some()
+            || self.picker_open()
+            || self.files.viewer.is_some()
+            || self.files.open
+            || !self.access.codes.is_empty()
+        {
+            return false;
+        }
+        let stroke = &ev.keystroke;
+        let key = stroke.key.as_str();
+        let ctrl = stroke.modifiers.control;
+        if stroke.modifiers.alt
+            || stroke.modifiers.platform
+            || stroke.modifiers.shift
+            || (ctrl && !matches!(key, "home" | "end"))
+        {
+            return false;
+        }
+        if key == "escape" && self.panel.choices["confirm-clear"].is_object() {
+            self.panel.choices["confirm-clear"] = Value::Null;
+            cx.notify();
+            return true;
+        }
+        if self.panel.target["game"] != "chess"
+            || !self.activity_in_room()
+            || self.activity.confirmed
+            || !self.panel.data["position"]["board"].is_array()
+        {
+            return false;
+        }
+        let p = &mut self.panel;
+        let c = &mut p.choices;
+        let actions = items(&p.data["actions"]);
+        let flipped = c["flipped"] == true;
+        let cursor = c["cursor"]
+            .as_u64()
+            .or_else(|| c["selected"].as_u64())
+            .or_else(|| actions.iter().find_map(|a| a["from"].as_u64()))
+            .unwrap_or(if flipped { 63 } else { 0 })
+            .min(63) as usize;
+        if key == "escape" {
+            if c["promotion"].is_null() && c["selected"].is_null() && c["buy"].is_null() {
+                return false;
+            }
+            for name in ["promotion", "selected", "buy"] {
+                c[name] = Value::Null;
+            }
+        } else if c["promotion"].is_array() {
+            if !matches!(key, "q" | "n" | "b" | "r") {
+                return false;
+            }
+            if !ev.is_held
+                && !p.busy
+                && enabled(&p.data)
+                && let Some(mv) = items(&c["promotion"])
+                    .iter()
+                    .find(|a| a["promotion"] == key && actions.contains(a))
+                    .cloned()
+            {
+                self.game_action(mv, cx);
+            }
+        } else if let Some(to) = navigate(cursor, flipped, key, ctrl) {
+            c["cursor"] = json!(to);
+        } else if matches!(key, "space" | " " | "enter") {
+            if !ev.is_held {
+                c["cursor"] = json!(cursor);
+                self.chess_click(cursor, cx);
+            }
+        } else if matches!(key, "q" | "n" | "b" | "r" | "p")
+            && !p.busy
+            && enabled(&p.data)
+            && let Some(to) = actions
+                .iter()
+                .find(|a| a["buy"] == key)
+                .and_then(|a| a["to"].as_u64())
+        {
+            c["selected"] = Value::Null;
+            c["buy"] = json!(key);
+            c["cursor"] = json!(to);
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     fn chess_click(&mut self, cell: usize, cx: &mut Context<Self>) {
         if !self.activity_in_room() || self.panel.busy || !enabled(&self.panel.data) {
             return;
@@ -236,7 +371,20 @@ impl Desktop {
                         .when(here || target, |d| {
                             d.cursor_pointer().hover(|d| d.bg(rgb(0x99ccaa)))
                         })
-                        .on_click(cx.listener(move |v, _, _, cx| v.chess_click(id, cx)));
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.panel.choices["cursor"] = Value::Null;
+                            v.chess_click(id, cx)
+                        }));
+                }
+                if choices["cursor"] == id {
+                    cell = cell.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_2()
+                            .border_color(rgb(0x151739))
+                            .child(div().size_full().border_2().border_color(rgb(0x79faff))),
+                    );
                 }
                 line = line.child(cell)
             }
@@ -307,6 +455,9 @@ impl Desktop {
     }
     pub(super) fn chess_view(&self, mut d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let p = &self.panel;
+        if let Some(focus) = &p.menu_focus {
+            d = d.track_focus(focus);
+        }
         let v = &p.data;
         if !v["position"]["board"].is_array() {
             return d;
@@ -350,8 +501,16 @@ impl Desktop {
                 ),
             );
         d = d.child(banner);
+        if p.choices["help"] == true || p.choices["cursor"].is_number() {
+            d = d.child(muted(
+                self.tr("Arrows to move · Enter to select · Esc to cancel"),
+            ));
+            if elixer && seated {
+                d = d.child(muted(self.tr("Buy a piece with P, N, B, R or Q.")));
+            }
+        }
         if p.choices["promotion"].is_array() {
-            let mut choices = row().flex_wrap().child(label("PROMOTE"));
+            let mut choices = row().flex_wrap().child(label(self.tr("Promote your pawn")));
             for (ix, mv) in items(&p.choices["promotion"]).iter().cloned().enumerate() {
                 let key = text(&mv, "promotion");
                 choices = choices.child(
@@ -363,7 +522,11 @@ impl Desktop {
                         .p_1()
                         .hover(|d| d.bg(rgb(0x4b5066)))
                         .child(piece_img(key, dark, 28.))
-                        .child(self.tr(piece_name(key)))
+                        .child(format!(
+                            "{} · {}",
+                            self.tr(piece_name(key)),
+                            key.to_ascii_uppercase()
+                        ))
                         .on_click(cx.listener(move |v, _, _, cx| v.game_action(mv.clone(), cx))),
                 );
             }
@@ -499,6 +662,39 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn board_keys_follow_the_display_and_stop_at_edges() {
+        use super::navigate;
+        for flipped in [false, true] {
+            for cell in 0..64 {
+                for key in ["up", "down", "left", "right", "home", "end"] {
+                    let to = navigate(cell, flipped, key, false).unwrap();
+                    assert!(to < 64);
+                    assert_eq!(navigate(63 - cell, !flipped, key, false), Some(63 - to));
+                    if !matches!(key, "up" | "down") {
+                        assert_eq!(to / 8, cell / 8);
+                    }
+                }
+            }
+        }
+        assert_eq!(navigate(0, false, "left", false), Some(0));
+        assert_eq!(navigate(25, true, "up", false), Some(33));
+        assert_eq!(navigate(25, true, "home", true), Some(63));
+        assert_eq!(navigate(25, false, "end", true), Some(63));
+    }
+    #[test]
+    fn chess_clock_warns_only_the_active_player_once_per_ply() {
+        let mut v = json!({"id":"game","status":"playing","whiteId":"a","blackId":"b","position":{"turn":1,"ply":3},"remaining":[5000,11000]});
+        assert!(super::clock_warning(&v, "a", 2000).is_none());
+        assert!(super::clock_warning(&v, "b", 999).is_none());
+        let cue = super::clock_warning(&v, "b", 1000).unwrap();
+        assert_eq!(super::clock_warning(&v, "b", 10001), Some(cue.clone()));
+        assert!(super::clock_warning(&v, "b", 11000).is_none());
+        v["position"]["ply"] = json!(5);
+        assert_ne!(super::clock_warning(&v, "b", 1000), Some(cue));
+        v["pausedUntil"] = json!(20);
+        assert!(super::clock_warning(&v, "b", 1000).is_none());
+    }
     use super::{art, belongs, json, square};
     #[test]
     fn mapping_and_purchases() {

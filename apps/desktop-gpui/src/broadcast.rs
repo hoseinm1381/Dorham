@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use livekit::{
-    options::VideoEncoding,
+    options::{AudioEncoding, VideoEncoding},
     prelude::*,
     webrtc::{
         audio_frame::AudioFrame,
@@ -139,6 +139,23 @@ pub struct Options {
     pub still: bool,
     pub bitrate: u64,
 }
+
+// Video and shared audio draw from the same user-selected media budget.
+fn encoding_budget(request: u64, lease_limit: Option<u64>, audio: bool) -> (u64, u64) {
+    let total = request.min(lease_limit.unwrap_or(request));
+    let sound = if audio { (total / 4).min(48_000) } else { 0 };
+    (total - sound, sound)
+}
+
+#[test]
+fn shared_audio_respects_the_combined_budget_and_lease() {
+    assert_eq!(encoding_budget(300_000, None, true), (252_000, 48_000));
+    assert_eq!(
+        encoding_budget(750_000, Some(64_000), true),
+        (48_000, 16_000)
+    );
+    assert_eq!(encoding_budget(450_000, Some(300_000), false), (300_000, 0));
+}
 pub enum Command {
     Start(Options),
     Change(Options),
@@ -156,18 +173,69 @@ pub struct Broadcast {
     cancel: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
+
+// Even epochs allow fresh, explicitly requested captures. Odd epochs are
+// locked or suspended. A quick unlock never revalidates an earlier request.
+static SESSION: std::sync::LazyLock<watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| watch::channel(0).0);
+
+fn transition(session: &watch::Sender<u64>, blocked: bool) {
+    session.send_if_modified(|epoch| {
+        if (*epoch % 2 == 1) == blocked {
+            return false;
+        }
+        *epoch = epoch.wrapping_add(1);
+        true
+    });
+}
+
+pub(crate) fn set_session_blocked(blocked: bool) {
+    transition(&SESSION, blocked);
+}
+
+pub(crate) fn capture_epoch() -> u64 {
+    *SESSION.borrow()
+}
+
+pub(crate) fn capture_allowed(epoch: u64) -> bool {
+    epoch % 2 == 0 && epoch == capture_epoch()
+}
+
+#[test]
+fn session_lock_invalidates_existing_and_queued_shares_after_resume() {
+    let (session, mut listener) = watch::channel(0_u64);
+    let original = *listener.borrow_and_update();
+    transition(&session, true);
+    assert!(listener.has_changed().unwrap());
+    assert_eq!(*listener.borrow_and_update(), 1);
+    transition(&session, true);
+    assert!(!listener.has_changed().unwrap());
+    transition(&session, false);
+    assert_eq!(*listener.borrow_and_update(), 2);
+    assert_ne!(*session.borrow(), original);
+    transition(&session, false);
+    assert!(!listener.has_changed().unwrap());
+}
+
 impl Broadcast {
     pub fn start(
         participant: LocalParticipant,
         wire: Wire,
         options: Options,
         frames: Frames,
+        epoch: u64,
         update: impl Fn(std::result::Result<Option<State>, String>) + 'static,
     ) -> Self {
         let (control, rx) = mpsc::channel(4);
         let (cancel, mut stopped) = watch::channel(false);
+        let mut session_changes = SESSION.subscribe();
         let task = tokio::task::spawn_local(async move {
+            if !capture_allowed(epoch) {
+                update(Ok(None));
+                return;
+            }
             let mut session = Publisher {
+                epoch,
                 wire,
                 participant,
                 video: None,
@@ -182,8 +250,10 @@ impl Broadcast {
                 preview: None,
             };
             let result = tokio::select! {
+                biased;
+                _=session_changes.changed()=>Ok(()),
+                _=stopped.changed()=>Ok(()),
                 result=session.run(rx,&update)=>result,
-                _=stopped.changed()=>Ok(())
             };
             session.end().await;
             if let Err(e) = result {
@@ -216,6 +286,7 @@ impl Drop for Broadcast {
 }
 
 struct Publisher {
+    epoch: u64,
     wire: Wire,
     participant: LocalParticipant,
     video: Option<LocalVideoTrack>,
@@ -226,6 +297,10 @@ struct Publisher {
     audio_task: Option<JoinHandle<()>>,
     preview: Option<JoinHandle<()>>,
 }
+fn screen_grant(can_publish: bool, sources: &[i32], audio: bool) -> bool {
+    can_publish && (sources.is_empty() || sources.contains(&3) && (!audio || sources.contains(&4)))
+}
+
 impl Publisher {
     async fn acquire(&mut self) -> Result<()> {
         let opt = &self.state.options;
@@ -254,12 +329,11 @@ impl Publisher {
         // The socket transaction and SFU permissions are independent.
         timeout(Duration::from_secs(12), async {
             loop {
-                if self.participant.permission().is_some_and(|p| {
-                    p.can_publish
-                        && (p.can_publish_sources.is_empty()
-                            || p.can_publish_sources.contains(&3)
-                                && (!audio || p.can_publish_sources.contains(&4)))
-                }) {
+                if self
+                    .participant
+                    .permission()
+                    .is_some_and(|p| screen_grant(p.can_publish, &p.can_publish_sources, audio))
+                {
                     break;
                 }
                 sleep(Duration::from_millis(90)).await
@@ -287,6 +361,7 @@ impl Publisher {
         Ok(())
     }
     fn post_still(&mut self, raw: Arc<I420Buffer>) {
+        let epoch = self.epoch;
         if let Some(t) = self.preview.take() {
             t.abort()
         }
@@ -299,6 +374,7 @@ impl Publisher {
                 .await;
             if enabled
                 && let Ok(Some(image)) = tokio::task::spawn_blocking(move || still(&raw)).await
+                && capture_allowed(epoch)
             {
                 if wire
                     .call("share:preview", json!({"leaseId":id,"image":image}))
@@ -306,6 +382,9 @@ impl Publisher {
                     .is_err()
                 {
                     sleep(Duration::from_millis(600)).await;
+                    if !capture_allowed(epoch) {
+                        return;
+                    }
                     let _ = wire
                         .call("share:preview", json!({"leaseId":id,"image":image}))
                         .await;
@@ -318,6 +397,7 @@ impl Publisher {
             h.abort()
         }
         let capture = source.clone();
+        let epoch = self.epoch;
         let mut rx = video.frames.clone();
         let frames = self.frames.clone();
         if let Some(raw) = rx.borrow().clone() {
@@ -330,6 +410,9 @@ impl Publisher {
                     break;
                 };
                 let frame = VideoFrame::new(VideoRotation::VideoRotation0, &*raw);
+                if !capture_allowed(epoch) {
+                    break;
+                }
                 capture.capture_frame(&frame);
                 if frames.preview.load(Ordering::Relaxed)
                     && last.elapsed() >= Duration::from_millis(75)
@@ -350,9 +433,14 @@ impl Publisher {
             h.abort()
         }
         let audio_source = source.clone();
+        let epoch = self.epoch;
         self.audio_task = Some(tokio::spawn(async move {
             loop {
                 let Ok(bytes) = audio.packet() else { break };
+                if crate::sound::check::active() && !bytes.is_empty() {
+                    // Private speaker tests must never go out over system loopback.
+                    continue;
+                }
                 if bytes.is_empty() {
                     sleep(Duration::from_millis(4)).await;
                     continue;
@@ -362,6 +450,9 @@ impl Publisher {
                     .map(|p| i16::from_le_bytes([p[0], p[1]]))
                     .collect();
                 for slice in samples.chunks_exact(960) {
+                    if !capture_allowed(epoch) {
+                        return;
+                    }
                     let frame = AudioFrame {
                         sample_rate: 48000,
                         num_channels: 2,
@@ -412,13 +503,17 @@ impl Publisher {
         let source = NativeVideoSource::new(resolution, true);
         let track =
             LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-        let limit = self.state.lease["maxBitrate"].as_u64().unwrap_or(6_000_000);
+        let (video_rate, audio_rate) = encoding_budget(
+            opts.bitrate,
+            self.state.lease["maxBitrate"].as_u64(),
+            sound.is_some(),
+        );
         let publishing = TrackPublishOptions {
             source: TrackSource::Screenshare,
             simulcast: false,
             degradation_preference: Some(DegradationPreference::MaintainResolution),
             video_encoding: Some(VideoEncoding {
-                max_bitrate: opts.bitrate.clamp(250000, 8_000_000).min(limit),
+                max_bitrate: video_rate,
                 max_framerate: 30.,
             }),
             ..Default::default()
@@ -451,6 +546,9 @@ impl Publisher {
             self.sound = Some(audio.clone());
             let opts = TrackPublishOptions {
                 source: TrackSource::ScreenshareAudio,
+                audio_encoding: Some(AudioEncoding {
+                    max_bitrate: audio_rate,
+                }),
                 dtx: false,
                 ..Default::default()
             };
@@ -493,10 +591,15 @@ impl Publisher {
                                 if !replacing{video.change(next.quality)?}
                             }
                             if new==AudioScope::None && old!=new{self.silence().await?}
+                            // Never generate a public preview of the old source when
+                            // switching to a new one and enabling previews together.
+                            let enable_still=next.still && !self.state.options.still;
                             self.state.options=next;
                             if let Some(v)=replacement{
                                 video=v;self.feed(&source,&video);
                                 if let Some(audio)=audio{self.feed_sound(&audio_source,audio)}
+                            } else if enable_still && let Some(raw)=video.frames.borrow().clone() {
+                                self.post_still(raw);
                             }
                             Ok(())
                         }.await;
@@ -552,6 +655,14 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sfu_screen_permissions_are_independent_of_microphone_access() {
+        assert!(screen_grant(true, &[3], false));
+        assert!(screen_grant(true, &[3, 4], true));
+        assert!(!screen_grant(true, &[3], true));
+        assert!(!screen_grant(true, &[2], false));
+        assert!(!screen_grant(false, &[3, 4], true));
+    }
     #[test]
     fn converts_real_bgra_and_blurs_before_export() {
         let mut raw = I420Buffer::new_black(1280, 720);

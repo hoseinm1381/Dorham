@@ -4,12 +4,6 @@ use panels::{Panel, text};
 use visual::{icon, label};
 use widgets::{chip, column, row, separator};
 
-const TABS: [(&str, &str); 4] = [
-    ("overlay", "Voice overlay"),
-    ("keys", "Shortcuts"),
-    ("desktop", "Desktop"),
-    ("updates", "Updates"),
-];
 fn controls(p: &Preferences) -> Value {
     let mut value = json!(p.overlay);
     value["mode"] = json!(p.keys.mode);
@@ -116,17 +110,35 @@ fn shortcut(key: &'static str, title: &'static str, s: &Panel, cx: &Context<Desk
 }
 
 impl Desktop {
-    pub fn windows_panel_init(&mut self, s: &mut Panel, _w: &mut Window, _cx: &mut Context<Self>) {
-        s.title = "Windows settings".into();
-        s.width = 620.;
-        s.icon = "monitor";
-        s.choices = controls(&self.windows.prefs);
+    pub(crate) fn windows_settings_dirty(&self) -> bool {
+        self.panel.kind == "windows" && changed(&self.panel, &self.windows.prefs)
+    }
+    pub fn windows_panel_init(&mut self, s: &mut Panel, w: &mut Window, cx: &mut Context<Self>) {
         let tab = text(&s.target, "tab");
-        s.choices["tab"] = json!(if TABS.iter().any(|(id, _)| *id == tab) {
+        let tab = if crate::settings::is_windows_section(tab) {
             tab
         } else {
             "overlay"
-        });
+        };
+        // Preserve staged device edits across pages, but never carry a shortcut capture
+        // or a pending installation confirmation to the next page.
+        let carry = self.panel.kind == "windows"
+            && self.panel.choices["account"] == self.snapshot.me.id
+            && s.target["discard"] != true;
+        s.choices = if carry {
+            self.panel.choices.clone()
+        } else {
+            controls(&self.windows.prefs)
+        };
+        s.choices["tab"] = json!(tab);
+        s.choices["capture"] = Value::Null;
+        s.choices["search-index"] = Value::Null;
+        s.choices["account"] = json!(self.snapshot.me.id);
+        s.choices["draft"] = self.profile_draft(cx);
+        self.init_settings_shell(s, w, cx);
+        if carry {
+            return;
+        }
         if !self.windows.warning.is_empty() {
             s.error = self.windows.warning.clone()
         }
@@ -178,6 +190,7 @@ impl Desktop {
             cx.notify();
             return;
         }
+        let tab = s.choices["tab"].clone();
         let key_change = prefs.keys != self.windows.prefs.keys;
         if !prefs.auto && self.windows.prefs.auto && self.windows.updater.job != Some(Job::Install)
         {
@@ -188,12 +201,10 @@ impl Desktop {
         }
         self.windows.prefs = prefs;
         if key_change {
-            self.action(Action::ManualMic(self.windows_manual_mic()));
-            if self.windows_manual_mic() {
-                self.action(Action::SafetyMute)
-            }
+            self.action(Action::MicMode(self.windows_voice_mode()));
         }
-        self.close_panel(w, cx);
+        self.open_panel("windows", json!({"tab":tab,"discard":true}), w, cx);
+        self.panel.notice = self.tr("Changes saved.").into();
         if !cfg!(any(test, feature = "loopback-test")) {
             self.windows_tick(w, cx)
         }
@@ -254,6 +265,7 @@ impl Desktop {
             .flex()
             .flex_none()
             .w(px(306.))
+            .max_w_full()
             .h(px(156.))
             .rounded_lg()
             .overflow_hidden()
@@ -286,7 +298,7 @@ impl Desktop {
                     .object_fit(ObjectFit::Contain),
             );
         } else {
-            pane = pane.child(hint("Preview unavailable"))
+            pane = pane.child(hint(self.tr("Preview unavailable")))
         }
         pane
     }
@@ -294,12 +306,15 @@ impl Desktop {
         let pref =
             serde_json::from_value::<paint::Preferences>(s.choices.clone()).unwrap_or_default();
         let mut displays = row().flex_none().flex_wrap().gap_1().child(
-            chip("display-auto", "Follow Dorham", pref.monitor.is_none()).on_click(cx.listener(
-                |v, _, _, cx| {
-                    v.panel.choices["monitor"] = Value::Null;
-                    cx.notify()
-                },
-            )),
+            chip(
+                "display-auto",
+                self.tr("Follow Dorham"),
+                pref.monitor.is_none(),
+            )
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.panel.choices["monitor"] = Value::Null;
+                cx.notify()
+            })),
         );
         for (i, title) in self.windows.displays.iter().enumerate() {
             displays = displays.child(
@@ -314,30 +329,39 @@ impl Desktop {
                 })),
             );
         }
+        let compact = self.viewport.width < px(940.);
         let appearance = column()
-            .flex_1()
+            .when(!compact, |d| d.flex_1())
             .gap_3()
             .child(s.select(
                 "layout",
                 &[
-                    ("classic", "Classic"),
-                    ("pills", "Pills"),
-                    ("tiles", "Tiles"),
+                    ("classic", self.tr("Classic")),
+                    ("pills", self.tr("Pills")),
+                    ("tiles", self.tr("Tiles")),
                 ],
                 cx,
             ))
             .child(s.select(
                 "avatarShape",
                 &[
-                    ("round", "Round avatars"),
-                    ("rounded-square", "Soft squares"),
+                    ("round", self.tr("Round avatars")),
+                    ("rounded-square", self.tr("Soft squares")),
                 ],
                 cx,
             ))
-            .child(scale_control("scale", "Scale", 75, 150, 5, pref.scale, cx))
+            .child(scale_control(
+                "scale",
+                self.tr("Scale"),
+                75,
+                150,
+                5,
+                pref.scale,
+                cx,
+            ))
             .child(scale_control(
                 "opacity",
-                "Opacity",
+                self.tr("Opacity"),
                 10,
                 100,
                 5,
@@ -347,10 +371,10 @@ impl Desktop {
         let position = s.select(
             "position",
             &[
-                ("top-left", "Top left"),
-                ("top-right", "Top right"),
-                ("bottom-left", "Bottom left"),
-                ("bottom-right", "Bottom right"),
+                ("top-left", self.tr("Top left")),
+                ("top-right", self.tr("Top right")),
+                ("bottom-left", self.tr("Bottom left")),
+                ("bottom-right", self.tr("Bottom right")),
             ],
             cx,
         );
@@ -359,44 +383,47 @@ impl Desktop {
             .child(
                 row()
                     .flex_none()
-                    .gap_4()
+                    .gap_2()
+                    .when(compact, |d| d.flex_col().items_start())
                     .child(
-                        s.toggle("enabled", "Show overlay during calls", cx)
-                            .w(px(306.))
+                        s.toggle("enabled", self.tr("Show overlay during calls"), cx)
+                            .when(!compact, |d| d.w(px(306.)))
                             .py_1(),
                     )
                     .child(
-                        s.toggle("speakersOnly", "Active speakers only", cx)
+                        s.toggle("speakersOnly", self.tr("Active speakers only"), cx)
                             .py_1()
-                            .flex_1(),
+                            .when(!compact, |d| d.flex_1()),
                     ),
             )
             .child(
                 row()
                     .flex_none()
                     .gap_4()
+                    .when(compact, |d| d.flex_col().items_start())
                     .child(self.overlay_preview(pref))
                     .child(appearance),
             )
             .child(
                 row()
                     .flex_none()
-                    .child(label("POSITION").w(px(68.)))
-                    .child(position),
+                    .child(label(self.tr("Position")).w(px(68.)))
+                    .child(position.flex_1()),
             )
             .child(
                 row()
                     .flex_none()
-                    .child(label("DISPLAY").w(px(68.)))
+                    .child(label(self.tr("Display")).w(px(68.)))
                     .child(displays.flex_1()),
             )
+            .child(hint(self.tr("Use a windowed or borderless game.")))
             .when(
                 pref.monitor
                     .is_some_and(|i| i >= self.windows.displays.len()),
                 |d| {
-                    d.child(hint(
+                    d.child(hint(self.tr(
                         "Saved display disconnected. The overlay follows Dorham until it returns.",
-                    ))
+                    )))
                 },
             )
     }
@@ -405,13 +432,13 @@ impl Desktop {
         column()
             .gap_2()
             .flex_none()
-            .child(label("MICROPHONE MODE"))
+            .child(label(self.tr("Microphone mode")))
             .child(s.select(
                 "mode",
                 &[
-                    ("open", "Open mic"),
-                    ("push", "Push to talk"),
-                    ("toggle", "Toggle to talk"),
+                    ("open", self.tr("Open mic")),
+                    ("push", self.tr("Push to talk")),
+                    ("toggle", self.tr("Toggle to talk")),
                 ],
                 cx,
             ))
@@ -419,39 +446,39 @@ impl Desktop {
                 d.child(shortcut(
                     "voice",
                     if push {
-                        "Hold to speak"
+                        self.tr("Hold to speak")
                     } else {
-                        "Toggle microphone"
+                        self.tr("Toggle microphone")
                     },
                     s,
                     cx,
                 ))
                 .child(hint(if push {
-                    "Join muted. Release the shortcut to mute again."
+                    self.tr("Join muted. Release the shortcut to mute again.")
                 } else {
-                    "Join muted. Press once to talk and again to mute."
+                    self.tr("Press to toggle your mic. Voice channels keep your last choice.")
                 }))
             })
             .child(separator())
-            .child(s.toggle("hotkeys", "Mute and deafen shortcuts", cx).py_1())
+            .child(s.toggle("hotkeys", self.tr("Mute and deafen shortcuts"), cx).py_1())
             .when(s.choices["hotkeys"] == true, |d| {
-                d.child(shortcut("mute", "Mute / unmute", s, cx))
-                    .child(shortcut("deaf", "Deafen / undeafen", s, cx))
+                d.child(shortcut("mute", self.tr("Mute / unmute"), s, cx))
+                    .child(shortcut("deaf", self.tr("Deafen / undeafen"), s, cx))
             })
             .child(
                 s.toggle(
                     "background",
-                    "Global shortcuts · work in games and other apps",
+                    self.tr("Global shortcuts · work in games and other apps"),
                     cx,
                 )
                 .py_1(),
             )
             .child(hint(if s.choices["capture"].is_string() {
-                "Press a key or combination now. Escape cancels."
+                self.tr("Press a key or combination now. Escape cancels.")
             } else if s.choices["background"] == false {
-                "Shortcuts only work when Dorham is in focus."
+                self.tr("Shortcuts only work when Dorham is in focus.")
             } else {
-                "Click a shortcut to change it. Try Caps Lock, −, * or /. Numpad keys are separate."
+                self.tr("Click a shortcut to change it. Try Caps Lock, −, * or /. Numpad keys are separate.")
             }))
     }
     fn desktop_settings(&self, s: &Panel, cx: &Context<Self>) -> Div {
@@ -484,21 +511,21 @@ impl Desktop {
             self.windows.prefs.keys.mode
         );
         column().gap_3().flex_none()
-            .child(label("CLOSE TO THE NOTIFICATION AREA"))
-            .child(s.select("close",&[("call","During calls"),("always","Always"),("never","Never")],cx))
-            .child(hint(if tray{"When hidden, Dorham stays connected. Right-click its tray icon to reopen, manage voice or quit."}else{"The tray icon is unavailable. Closing the window will quit Dorham."}))
-            .when(startup,|d|d.child(s.toggle("startup","Start Dorham when I sign in to Windows",cx)))
+            .child(label(self.tr("Keep Dorham in the tray when I close the window")))
+            .child(s.select("close",&[("always",self.tr("Always")),("duringcalls",self.tr("During calls")),("never",self.tr("Never"))],cx))
+            .child(hint(if !tray{self.tr("The tray icon is unavailable. Closing the window will quit Dorham.")}else if s.choices["close"]=="never"{self.tr("Closing the window quits Dorham and disconnects voice.")}else{self.tr("When hidden, Dorham stays connected. Right-click its tray icon to reopen, manage voice or quit.")}))
+            .when(startup,|d|d.child(s.toggle("startup",self.tr("Start Dorham when I sign in to Windows"),cx)))
             .when(!startup,|d|d.child(hint(startup_reason.to_owned())))
-            .child(separator()).child(label("CONNECTION"))
+            .child(separator()).child(label(self.tr("Connection")))
             .child(row().flex_wrap().child(icon("monitor",16.,0xbfc4f2)).child(muted(self.route))
                 .child(div().flex_1()).child(label(format!("Voice · {voice}"))))
-            .child(row().child(chip("copy-windows-details","Copy diagnostics",false)
+            .child(row().child(chip("copy-windows-details",self.tr("Copy diagnostics"),false)
                 .on_click(cx.listener(move|v,_,_,cx|{
                     cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
                     v.panel.notice="Diagnostics copied.".into();
                     cx.notify()
                 })))
-                .child(hint("No names, messages or sign-in data.").flex_1()))
+                .child(hint(self.tr("No names, messages or sign-in data.")).flex_1()))
     }
     fn update_settings(&self, s: &Panel, cx: &Context<Self>) -> Div {
         let state = &self.windows.updater;
@@ -514,7 +541,7 @@ impl Desktop {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Dorham for Windows"),
+                                    .child(self.tr("Dorham for Windows")),
                             )
                             .child(hint(format!(
                                 "Version {} · 64-bit",
@@ -537,9 +564,9 @@ impl Desktop {
             && self.windows.prefs.auto
             && self.windows.prefs.auto_install
         {
-            d = d.child(hint(
+            d = d.child(hint(self.tr(
                 "Close settings to start the automatic restart countdown, or install now.",
-            ));
+            )));
         }
         if state.job == Some(Job::Download) {
             d = d.child(
@@ -557,7 +584,7 @@ impl Desktop {
                 button(
                     "pause-update",
                     if state.job == Some(Job::Download) {
-                        "Pause download"
+                        self.tr("Pause download")
                     } else {
                         "Cancel"
                     },
@@ -569,29 +596,31 @@ impl Desktop {
                 })),
             );
         } else if !self.updates_online() {
-            d = d.child(hint(
+            d = d.child(hint(self.tr(
                 "Reconnect to the official Dorham server to check for updates.",
-            ));
+            )));
         } else if state.ready && changed(s, &self.windows.prefs) {
-            d = d.child(hint("Save your settings before restarting Dorham."));
+            d = d.child(hint(
+                self.tr("Save your settings before restarting Dorham."),
+            ));
         } else if self.windows_busy() {
             d = d.child(hint(
-                "Updates pause during calls, transfers and pending messages.",
+                self.tr("Updates pause during calls, transfers and pending messages."),
             ));
         } else {
             let (action, label) = if state.ready {
-                (Job::Install, "Install and restart")
+                (Job::Install, self.tr("Install and restart"))
             } else if state.candidate.is_some() {
                 (
                     Job::Download,
                     if state.progress > 0 {
-                        "Resume download"
+                        self.tr("Resume download")
                     } else {
-                        "Download update"
+                        self.tr("Download update")
                     },
                 )
             } else {
-                (Job::Check, "Check for updates")
+                (Job::Check, self.tr("Check for updates"))
             };
             d = d.child(button("run-update", label, true).on_click(cx.listener(
                 move |v, _, _, cx| {
@@ -609,50 +638,31 @@ impl Desktop {
             )));
         }
         d.child(separator())
-            .child(s.toggle("auto", "Check and download automatically", cx))
+            .child(s.toggle("auto", self.tr("Check and download automatically"), cx))
             .when(s.choices["auto"] == true, |d| {
                 d.child(s.toggle(
                     "autoInstall",
-                    "Install after a 30-second countdown when idle",
+                    self.tr("Install after a 30-second countdown when idle"),
                     cx,
                 ))
             })
-            .child(hint(
+            .child(hint(self.tr(
                 "Dorham verifies each download. Calls and transfers pause updates.",
-            ))
+            )))
     }
-    pub fn windows_panel(&self, d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+    pub(crate) fn windows_settings_body(&self, cx: &Context<Self>) -> Div {
         let s = &self.panel;
         let active = text(&s.choices, "tab");
-        let mut tabs = row().flex_wrap().flex_none().gap_1();
-        for (key, title) in TABS {
-            tabs = tabs.child(
-                chip(format!("win-tab-{key}"), title, active == key).on_click(cx.listener(
-                    move |v, _, _, cx| {
-                        v.panel.choices["tab"] = json!(key);
-                        v.panel.choices["capture"] = Value::Null;
-                        v.panel.notice.clear();
-                        v.panel.error.clear();
-                        cx.notify()
-                    },
-                )),
-            )
-        }
-        let section = match active {
+        match active {
             "keys" => self.shortcut_settings(s, cx),
             "updates" => self.update_settings(s, cx),
             "desktop" => self.desktop_settings(s, cx),
             _ => self.overlay_settings(s, cx),
-        };
-        let reset = matches!(active, "overlay" | "keys");
-        let dirty = changed(s, &self.windows.prefs);
-        let footer = if dirty {
-            s.submit("Save changes", cx)
-        } else {
-            button("done-windows", "Done", true)
-                .on_click(cx.listener(|v, _, w, cx| v.close_panel(w, cx)))
-        };
-        d.track_focus(&self.windows.shortcut_focus)
+        }
+    }
+    pub fn windows_panel(&self, d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        let d = d
+            .track_focus(&self.windows.shortcut_focus)
             .on_modifiers_changed(
                 cx.listener(|v, event: &gpui::ModifiersChangedEvent, w, cx| {
                     // GPUI sends Caps Lock as a modifier update, never a KeyDown.
@@ -675,69 +685,73 @@ impl Desktop {
                         cx.notify();
                     }
                 }),
-            )
-            .gap_2()
-            .p_3()
-            .overflow_hidden()
-            .child(tabs)
-            .child(
-                column()
-                    .id(format!("windows-body-{active}"))
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(section),
-            )
-            .child(
-                row()
-                    .flex_none()
-                    .when(reset, |d| {
-                        d.child(
-                            button(
-                                "reset-desktop-tab",
-                                if active == "overlay" {
-                                    "Reset overlay"
-                                } else {
-                                    "Reset shortcuts"
-                                },
-                                false,
-                            )
-                            .py_1()
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                let settings = &mut v.panel.choices;
-                                let defaults = controls(&Preferences::default());
-                                let fields: &[&str] = if settings["tab"] == "keys" {
-                                    &["mode", "voice", "mute", "deaf", "hotkeys", "background"]
-                                } else {
-                                    &[
-                                        "enabled",
-                                        "layout",
-                                        "avatarShape",
-                                        "scale",
-                                        "opacity",
-                                        "speakersOnly",
-                                        "position",
-                                        "monitor",
-                                    ]
-                                };
-                                for &field in fields {
-                                    settings[field] = defaults[field].clone()
-                                }
-                                settings["capture"] = Value::Null;
-                                v.panel.error.clear();
-                                v.panel.notice.clear();
-                                cx.notify()
-                            })),
-                        )
-                    })
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(0x373944))
-                    .child(div().flex_1())
-                    .when(active == "overlay", |d| {
-                        d.child(hint("Use a windowed or borderless game."))
-                    })
-                    .child(footer.py_1()),
-            )
+            );
+        self.settings_view(d, cx)
+    }
+    pub(crate) fn windows_settings_footer(&self, cx: &Context<Self>) -> Div {
+        let active = text(&self.panel.choices, "tab");
+        let reset = matches!(active, "overlay" | "keys");
+        let dirty = self.windows_settings_dirty();
+        if !dirty && !reset {
+            return div();
+        }
+        row()
+            .flex_wrap()
+            .flex_none()
+            .when(reset, |d| {
+                d.child(
+                    button(
+                        "reset-desktop-tab",
+                        if active == "overlay" {
+                            self.tr("Reset overlay")
+                        } else {
+                            self.tr("Reset shortcuts")
+                        },
+                        false,
+                    )
+                    .py_1()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        let settings = &mut v.panel.choices;
+                        let defaults = controls(&Preferences::default());
+                        let fields: &[&str] = if settings["tab"] == "keys" {
+                            &["mode", "voice", "mute", "deaf", "hotkeys", "background"]
+                        } else {
+                            &[
+                                "enabled",
+                                "layout",
+                                "avatarShape",
+                                "scale",
+                                "opacity",
+                                "speakersOnly",
+                                "position",
+                                "monitor",
+                            ]
+                        };
+                        for &field in fields {
+                            settings[field] = defaults[field].clone()
+                        }
+                        settings["capture"] = Value::Null;
+                        v.panel.error.clear();
+                        v.panel.notice.clear();
+                        cx.notify()
+                    })),
+                )
+            })
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(0x373944))
+            .child(div().flex_1())
+            .when(dirty, |d| {
+                d.child(
+                    button("discard-windows", self.tr("Discard changes"), false)
+                        .py_1()
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            let tab = v.panel.choices["tab"].clone();
+                            v.open_panel("windows", json!({"tab":tab,"discard":true}), w, cx)
+                        })),
+                )
+                .child(self.panel.submit(self.tr("Save changes"), cx).py_1())
+            })
     }
 }
 #[cfg(test)]

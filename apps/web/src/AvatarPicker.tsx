@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lock } from 'lucide-react';
+import { Lock, Upload } from 'lucide-react';
 import { assetUrl, request } from './api';
 import { prepareAvatar } from './avatar';
 import { useFeatures, type CatalogItem } from './Features';
@@ -56,20 +56,22 @@ export function AvatarPicker({ avatar, saved, error }: { avatar?: string | null;
     }, id);
   }
   return <fieldset className="avatar-picker" disabled={busy} aria-busy={busy}><legend>{t('Choose your profile picture')}</legend>
-    <div className="avatar-grid">{defaultAvatars.map(([id, name]) => <button key={id} type="button" aria-label={t(name)} aria-pressed={!catalogAvatar && selected === id} onClick={() => { void choose(id); }}><img src={`./profile-pictures/${id}.webp`} alt="" width="80" height="80" loading="lazy"/><span>{t(name)}</span></button>)}</div>
+    <div className="avatar-actions">
+      <label className="secondary avatar-custom"><Upload size={15} aria-hidden="true"/>{t('Upload your own')}<input aria-label={t('Change avatar')} type="file" accept="image/png,image/jpeg,image/webp" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void upload(file); }}/></label>
+      {catalogAvatar && <button className="secondary avatar-previous" type="button" onClick={() => void save(() => selectCatalog(''))}>{t('Use previous picture')}</button>}
+    </div>
+    <small>{t('PNG, JPG or WebP · up to 25 MB · resized automatically')}</small>
+    <p role="status">{t(busy ? 'Saving picture…' : notice)}</p>
+    <div className="avatar-grid">{defaultAvatars.map(([id, name]) => <button key={id} type="button" title={t(name)} aria-label={t(name)} aria-pressed={!catalogAvatar && selected === id} onClick={() => { void choose(id); }}><img src={`./profile-pictures/${id}.webp`} alt="" width="36" height="36" loading="lazy"/></button>)}</div>
     {[...packs].map(([pack, items]) => <section className="avatar-pack" key={pack}>
       <h4>{pack}</h4>
       <div className="avatar-grid">{items.map(item => {
         const label = item.usable ? item.label : `${item.label} · ${t('Locked')}`;
         return <button type="button" key={item.id} title={label} aria-label={label} aria-disabled={!item.usable || undefined} aria-pressed={avatar === item.url} onClick={() => { if (item.usable) void save(() => selectCatalog(item.id)); }}>
-          <img src={assetUrl(item.url)} alt="" width="80" height="80" loading="lazy"/>
-          <span>{item.label}</span>
+          <img src={assetUrl(item.url)} alt="" width="36" height="36" loading="lazy"/>
           {!item.usable && <span className="avatar-lock" aria-hidden="true"><Lock size={12}/></span>}
         </button>;
       })}</div>
     </section>)}
-    {catalogAvatar && <button className="secondary avatar-previous" type="button" onClick={() => void save(() => selectCatalog(''))}>{t('Use previous picture')}</button>}
-    <label className="secondary avatar-custom">{t('Upload your own')}<input aria-label={t('Change avatar')} type="file" accept="image/png,image/jpeg,image/webp" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void upload(file); }}/></label>
-    <small>{t('PNG, JPG or WebP · up to 25 MB · resized automatically')}</small><p role="status">{t(busy ? 'Saving picture…' : notice)}</p>
   </fieldset>;
 }

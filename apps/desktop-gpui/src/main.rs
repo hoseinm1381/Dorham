@@ -2,11 +2,11 @@
 mod api;
 mod auth;
 const TITLE: &str = if cfg!(feature = "loopback-test") {
-    "Dorham 2.5 Fixture"
+    "Dorham 2.6 Fixture"
 } else if cfg!(feature = "installed") {
     "Dorham"
 } else {
-    "Dorham 2.5 Preview"
+    "Dorham 2.6 Preview"
 };
 mod account;
 mod activities;
@@ -39,6 +39,7 @@ mod speech;
 mod stream_ui;
 mod transfer;
 mod vault;
+mod video;
 mod visual;
 mod voice;
 mod widgets;
@@ -151,7 +152,9 @@ impl Desktop {
         .detach();
         cx.subscribe_in(&composer, w, |this, _, e, w, cx| {
             if matches!(e, InputEvent::PressEnter { shift: false, .. }) {
-                this.send(w, cx)
+                if !this.panel.active() {
+                    this.send(w, cx)
+                }
             } else if matches!(e, InputEvent::Change) {
                 this.composing(w, cx);
             }
@@ -219,6 +222,7 @@ impl Desktop {
         }
     }
     fn open(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.files.cancel_review();
         if !self.current.is_empty() {
             self.drafts.insert(
                 self.current.clone(),
@@ -246,7 +250,13 @@ impl Desktop {
             .rooms
             .iter()
             .find(|r| r.id == id)
-            .map(|r| format!("{} {}", self.tr("Message"), r.title.replace("#  ", "#")))
+            .map(|r| {
+                format!(
+                    "{} {}",
+                    self.tr("Message"),
+                    r.title.trim_start_matches("◖  ").replace("#  ", "#")
+                )
+            })
             .unwrap_or_else(|| self.tr("Write a message").into());
         self.composer
             .update(cx, |v, cx| v.set_placeholder(title, w, cx));
@@ -324,7 +334,12 @@ impl Desktop {
                     field(&self.user, username, w, cx);
                 }
             }
-            Event::Codes(codes) => self.access.codes = codes,
+            Event::Codes(codes) => {
+                if !codes.is_empty() {
+                    self.access.recovery = auth::Reminder::Dismissed;
+                }
+                self.access.codes = codes;
+            }
             Event::Trying(relay) => {
                 self.access.phase_started = std::time::Instant::now();
                 self.access.relay = relay;
@@ -409,9 +424,20 @@ impl Desktop {
                     self.rows.clear()
                 }
             }
-            Event::SignedIn(s, online) => {
-                self.accept_snapshot(s, w, cx);
+            Event::SignedIn(s, online, landing) => {
+                if self.me.as_ref().is_none_or(|u| u.id != s.me.id) {
+                    self.clear_access_inputs(w, cx);
+                }
+                self.accept_snapshot(s, landing, w, cx);
                 self.chat.synced = online;
+                if self.access.recovery.request(
+                    online
+                        && !self.snapshot.me.guest
+                        && !self.snapshot.me.must_change_password
+                        && self.access.codes.is_empty(),
+                ) {
+                    self.request("recovery-status", "GET", "/auth/recovery", None);
+                }
                 if online {
                     self.request(
                         "features",
@@ -429,6 +455,7 @@ impl Desktop {
                 }
             }
             Event::LoggedOut => {
+                self.access.recovery = auth::Reminder::Unchecked;
                 self.access.codes.clear();
                 self.access.page = auth::Page::Login;
                 self.access.message.clear();
@@ -439,6 +466,7 @@ impl Desktop {
                 self.screen_sync(w, cx);
                 self.screens = Default::default();
                 self.local.reset();
+                self.art.clear();
                 self.files = Default::default();
                 self.server.clear();
                 self.members.clear();
@@ -458,8 +486,7 @@ impl Desktop {
                 self.panel = Default::default();
                 self.navigate_after = None;
                 compose_text(&self.composer, String::new(), w, cx);
-                field(&self.password, String::new(), w, cx);
-                field(&self.user, String::new(), w, cx);
+                self.clear_access_inputs(w, cx);
             }
             Event::Rows(id, h, older, replace) if self.current == id => {
                 if !older {
@@ -516,7 +543,7 @@ impl Desktop {
                 self.rt.since = None;
                 self.rt.id = id;
                 self.rt.live = Some(h);
-                self.action(voice::Action::ManualMic(self.windows_manual_mic()));
+                self.action(voice::Action::MicMode(self.windows_voice_mode()));
                 self.connect_files(cx);
                 self.configure_audio();
             }
@@ -551,6 +578,15 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.video_valid() {
+            self.files.video = None;
+        }
+        if self.panel.kind != "settings-audio"
+            && !matches!(self.rt.prompt, Some(account::Prompt::Audio))
+        {
+            self.rt.audio_check = Default::default();
+            self.rt.audio_list = None;
+        }
         let root = div()
             .size_full()
             .flex()
@@ -592,6 +628,7 @@ impl Render for Desktop {
             return root
                 .relative()
                 .child(self.stage(room, width, window.viewport_size().height, cx))
+                .when(self.panel.active(), |d| d.child(self.render_panel(cx)))
                 .when(self.picker_open(), |d| d.child(self.picker(cx)))
                 .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)));
         }
@@ -645,7 +682,17 @@ impl Render for Desktop {
             .flex()
             .flex_col()
             .child(self.top(room, cx, width))
-            .when_some(self.update_bar(cx), |d,bar| d.child(bar))
+            .when_some(self.update_bar(cx), |d, bar| d.child(bar))
+            .when(
+                self.access.recovery == auth::Reminder::Visible
+                    && self.chat.synced
+                    && !self.snapshot.me.guest
+                    && !self.rt.call.active()
+                    && !self.rt.call.connecting
+                    && self.access.codes.is_empty()
+                    && !self.rt.stage,
+                |d| d.child(self.recovery_bar(cx)),
+            )
             .when(self.route == "Offline", |d| d.child(self.offline_bar(cx)))
             .when_some(self.local.profile_issue.clone(), |d, message| {
                 d.child(
@@ -683,6 +730,12 @@ impl Render for Desktop {
                     && self.chat.browse.page.is_none()
                     && !self.panel.active()
                     && !self.files.open
+                    && !self.files.review_active()
+                    && !self
+                        .files
+                        .video
+                        .as_ref()
+                        .is_some_and(|video| video.expanded)
                     && self.rt.prompt.is_none()
                     && self.files.viewer.is_none(),
                 |d| {
@@ -714,6 +767,23 @@ impl Render for Desktop {
             .when(self.files.open, |d| d.child(self.transfers_panel(cx)))
             .when(self.files.viewer.is_some(), |d| {
                 d.child(self.picture_view(cx))
+            })
+            .when_some(
+                self.files.video.as_ref().filter(|v| v.expanded),
+                |d, video| {
+                    d.child(
+                        div()
+                            .id("expanded-video")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .bg(rgb(0x07080b))
+                            .child(video.view.clone()),
+                    )
+                },
+            )
+            .when(self.files.review_active(), |d| {
+                d.child(self.picture_review(cx))
             })
             .when(!self.access.codes.is_empty(), |d| {
                 d.child(self.codes_view(cx))
@@ -772,11 +842,11 @@ fn main() {
             let hwnd = FindWindowW(
                 std::ptr::null(),
                 if cfg!(feature = "loopback-test") {
-                    w!("Dorham 2.5 Fixture")
+                    w!("Dorham 2.6 Fixture")
                 } else if cfg!(feature = "installed") {
                     w!("Dorham")
                 } else {
-                    w!("Dorham 2.5 Preview")
+                    w!("Dorham 2.6 Preview")
                 },
             );
             if !hwnd.is_null() {

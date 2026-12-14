@@ -10,9 +10,11 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::watch;
+mod review;
 
 #[derive(Default)]
 pub struct Files {
+    review: Option<review::Review>,
     preparing: HashMap<String, usize>,
     pub queue: Vec<Job>,
     active: HashMap<String, watch::Sender<Intent>>,
@@ -20,6 +22,7 @@ pub struct Files {
     pub usage: Value,
     pub images: HashMap<String, Option<Arc<Image>>>,
     pub viewer: Option<(String, String, Option<Arc<Image>>)>,
+    pub video: Option<video::Current>,
     pub open: bool,
     pub folder: Option<PathBuf>,
 }
@@ -32,13 +35,14 @@ impl Drop for Files {
 }
 impl Files {
     pub fn preparing_update_blocker(&self) -> bool {
-        self.preparing.values().any(|count| *count > 0)
+        self.review_active() || self.preparing.values().any(|count| *count > 0)
     }
     pub fn running(&self) -> bool {
         !self.active.is_empty()
     }
     pub fn pending(&self, room: &str) -> bool {
-        self.preparing.get(room).is_some_and(|n| *n > 0)
+        self.review_for(room)
+            || self.preparing.get(room).is_some_and(|n| *n > 0)
             || self.queue.iter().any(|j| {
                 !j.download
                     && j.room == room
@@ -78,6 +82,59 @@ fn file_icon(name: &str) -> &'static str {
         _ => "file-text",
     }
 }
+// Only explicit clicks on completed, user-saved media may launch the local
+// player. Never pass a remote URL, an unfinished transfer or arbitrary files.
+fn playable_path(job: &Job) -> Option<&str> {
+    let path = &job.file;
+    let name = path.file_name()?.to_str()?;
+    if job.download
+        && job.state == Stage::Saved
+        && path.is_absolute()
+        && matches!(path.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+        && transfer::supported(name)
+        && matches!(file_icon(name), "file-video-camera" | "file-music")
+        && Path::new(&job.name)
+            .extension()?
+            .eq_ignore_ascii_case(path.extension()?)
+    {
+        path.to_str()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Job, PathBuf, Stage, playable_path};
+    #[test]
+    fn playback_requires_completed_local_media_with_the_original_extension() {
+        let mut job = Job::download(
+            "room",
+            PathBuf::from(r"C:\Dorham-playback-test\movie.MP4"),
+            "clip.mp4",
+            "id",
+            10,
+        )
+        .unwrap();
+        assert_eq!(playable_path(&job), None);
+        job.state = Stage::Saved;
+        assert_eq!(playable_path(&job), job.file.to_str());
+        job.download = false;
+        assert_eq!(playable_path(&job), None);
+        job.download = true;
+        for path in [
+            r"C:\media\movie.mp4.exe",
+            r"C:\media\movie.wav",
+            r"\\server\share\movie.mp4",
+            "https://example.com/movie.mp4",
+            "movie.mp4",
+        ] {
+            job.file = PathBuf::from(path);
+            assert_eq!(playable_path(&job), None);
+        }
+    }
+}
+
 fn status(job: &Job) -> String {
     let bytes = pretty(job.size);
     match job.state {
@@ -226,7 +283,11 @@ impl Desktop {
             cx.notify();
             return;
         }
-        if action == Intent::Run {
+        if action == Intent::Pause {
+            if job.state == Stage::Queued {
+                job.state = Stage::Paused;
+            }
+        } else if action == Intent::Run {
             job.state = Stage::Queued;
             self.drive_files(cx);
         } else if action == Intent::Cancel && job.started && job.state != Stage::Saved {
@@ -258,6 +319,9 @@ impl Desktop {
         cx.notify()
     }
     pub fn stage_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if self.files.review_active() {
+            return;
+        }
         if !self
             .rooms
             .iter()
@@ -286,6 +350,14 @@ impl Desktop {
                 continue;
             }
             match Job::attach(&self.current, path.clone()) {
+                Ok(job)
+                    if paths.len() == 1
+                        && self.local.vault.is_some()
+                        && review::eligible(&job.name, job.size) =>
+                {
+                    self.start_review(job, cx);
+                    return;
+                }
                 Ok(job) => self.files.queue.push(job),
                 Err(e) => self.error = e.to_string(),
             }
@@ -484,7 +556,14 @@ impl Desktop {
         cx.notify()
     }
     pub fn picture_view(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let (_, name, image) = self.files.viewer.as_ref().unwrap();
+        let (id, name, image) = self.files.viewer.as_ref().unwrap();
+        let file = self
+            .rows
+            .iter()
+            .chain(self.chat.browse.results.iter())
+            .filter(|m| !m.deleted && m.conversation_id == self.current)
+            .flat_map(|m| &m.attachments)
+            .find(|f| f["id"] == *id && f["available"] != false);
         let mut d = div()
             .id("view-image")
             .absolute()
@@ -502,13 +581,14 @@ impl Desktop {
                     .items_center()
                     .mb_2()
                     .child(div().truncate().flex_1().child(name.clone()))
+                    .when_some(file, |d, file| d.child(self.download_control(file, cx)))
                     .child(
-                        call_ui::control("close-image", "x", "Close", false).on_click(cx.listener(
-                            |v, _, _, cx| {
+                        call_ui::control("close-image", "x", self.tr("Close"), false).on_click(
+                            cx.listener(|v, _, _, cx| {
                                 v.files.viewer = None;
                                 cx.notify()
-                            },
-                        )),
+                            }),
+                        ),
                     ),
             );
         if let Some(im) = image {
@@ -520,10 +600,76 @@ impl Desktop {
                     .object_fit(ObjectFit::Contain),
             )
         } else {
-            d = d.child(muted("Loading preview…"))
+            d = d.child(muted(self.tr(
+                if self.route == "Offline" || self.files.endpoint.is_none() {
+                    "Preview unavailable. Download the file to view it."
+                } else {
+                    "Loading preview…"
+                },
+            )))
         }
         d
     }
+    fn play_saved(&self, job: &Job, cx: &Context<Self>) -> Stateful<Div> {
+        let key = job.key.clone();
+        call_ui::control("play-saved", "play", self.tr("Play in default app"), false).on_click(
+            cx.listener(move |v, _, _, cx| {
+                if let Some(job) = v.files.queue.iter().find(|j| j.key == key)
+                    && let Some(path) = playable_path(job)
+                    && job
+                        .file
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() == job.size)
+                {
+                    cx.open_url(path);
+                } else {
+                    v.error = v.tr("Saved file unavailable. Download it again.").into();
+                    cx.notify();
+                }
+            }),
+        )
+    }
+
+    fn download_control(&self, file: &Value, cx: &Context<Self>) -> Stateful<Div> {
+        let job = self.files.queue.iter().rev().find(|j| {
+            j.download
+                && j.room == self.current
+                && file["id"] == j.remote
+                && j.state != Stage::Saved
+        });
+        if let Some(job) = job {
+            let key = job.key.clone();
+            if job.state == Stage::CancelPending
+                || self
+                    .files
+                    .active
+                    .get(&key)
+                    .is_some_and(|h| *h.borrow() == Intent::Cancel)
+            {
+                return call_ui::control(
+                    "download",
+                    "x",
+                    self.tr("Waiting to cancel on the server"),
+                    false,
+                )
+                .opacity(0.5);
+            }
+            let active = matches!(job.state, Stage::Running | Stage::Queued);
+            return call_ui::control(
+                "download",
+                if active { "pause" } else { "play" },
+                self.tr(if active { "Pause download" } else { "Resume" }),
+                false,
+            )
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.transfer_action(&key, if active { Intent::Pause } else { Intent::Run }, cx)
+            }));
+        }
+        let metadata = file.clone();
+        call_ui::control("download", "download", self.tr("Save attachment"), false)
+            .on_click(cx.listener(move |v, _, _, cx| v.download(&metadata, cx)))
+    }
+
     pub fn attachment(&self, file: &Value, cx: &Context<Self>) -> Div {
         let name = file["name"].as_str().unwrap_or("Attachment").to_owned();
         let available = file["available"] != false;
@@ -534,6 +680,10 @@ impl Desktop {
             available && symbol == "image" && !matches!(self.files.images.get(&key), Some(Some(_)));
         let preview_key = key.clone();
         let preview_title = name.clone();
+        let is_video = available && symbol == "file-video-camera";
+        let webm = name.to_ascii_lowercase().ends_with(".webm");
+        let player = self.files.video.as_ref().filter(|v| v.id == key);
+        let video_id = key.clone();
         let mut d = div()
             .flex()
             .flex_col()
@@ -571,7 +721,15 @@ impl Desktop {
                     })),
             );
         }
-        let metadata = file.clone();
+        if is_video
+            && let Some(v) = player
+            && !v.expanded
+        {
+            d = d.child(div().h(px(248.)).w_full().flex_none().child(v.view.clone()));
+        }
+        let saved = self.files.queue.iter().rev().find(|j| {
+            j.room == self.current && file["id"] == j.remote && playable_path(j).is_some()
+        });
         d.child(
             div()
                 .flex()
@@ -586,24 +744,27 @@ impl Desktop {
                         .child(label(if available {
                             size
                         } else {
-                            "Expired or unavailable".into()
+                            self.tr("Expired or unavailable").into()
                         })),
                 )
                 .when(preview, |d| {
                     d.child(
-                        call_ui::control("view-file", "eye", "Preview image", false).on_click(
-                            cx.listener(move |v, _, _, cx| {
+                        call_ui::control("view-file", "eye", self.tr("Preview image"), false)
+                            .on_click(cx.listener(move |v, _, _, cx| {
                                 v.fetch_picture(preview_key.clone(), preview_title.clone(), cx)
-                            }),
-                        ),
+                            })),
                     )
                 })
-                .when(available, |d| {
+                .when(is_video && player.is_none(), |d| {
                     d.child(
-                        call_ui::control("download", "download", "Save attachment", false)
-                            .on_click(cx.listener(move |v, _, _, cx| v.download(&metadata, cx))),
+                        call_ui::control("inline-play", "play", self.tr("Play video"), false)
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.start_video(video_id.clone(), webm, w, cx)
+                            })),
                     )
-                }),
+                })
+                .when_some(saved, |d, j| d.child(self.play_saved(j, cx)))
+                .when(available, |d| d.child(self.download_control(file, cx))),
         )
     }
     pub fn job_view(&self, j: &Job, cx: &Context<Self>) -> Stateful<Div> {
@@ -691,7 +852,10 @@ impl Desktop {
                     })),
             )
             .when(!pending && busy != Some(Intent::Cancel), |d| {
-                d.when(saved, |d| {
+                d.when(playable_path(j).is_some(), |d| {
+                    d.child(self.play_saved(j, cx))
+                })
+                .when(saved, |d| {
                     d.child(
                         call_ui::control("reveal-file", "folder-open", "Show in folder", false)
                             .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
@@ -924,6 +1088,9 @@ impl Desktop {
             })
     }
     fn paste_image(&mut self, im: Image, cx: &mut Context<Self>) {
+        if self.files.review_active() {
+            return;
+        }
         if self.snapshot.me.guest
             || !self
                 .rooms
@@ -959,11 +1126,13 @@ impl Desktop {
         cx.notify();
     }
     fn attachment_count(&self) -> usize {
-        self.files
-            .queue
-            .iter()
-            .filter(|j| !j.download && j.room == self.current && !self.chat.has_file(&j.remote))
-            .count()
+        usize::from(self.files.review_for(&self.current))
+            + self
+                .files
+                .queue
+                .iter()
+                .filter(|j| !j.download && j.room == self.current && !self.chat.has_file(&j.remote))
+                .count()
             + self
                 .files
                 .preparing

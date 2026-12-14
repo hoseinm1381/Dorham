@@ -23,6 +23,37 @@ pub enum Command {
     Poll,
     Request(String, String, String, Option<Value>),
 }
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestLanding {
+    pub server_id: String,
+    pub channel_id: Option<String>,
+}
+
+fn guest_landing(mode: &str, data: &mut Value) -> Option<GuestLanding> {
+    (mode == "guest").then(|| {
+        let destination = data.get_mut("landing").map(Value::take).unwrap_or_default();
+        serde_json::from_value(destination).unwrap_or_default()
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn only_guest_authentication_consumes_the_invitation() {
+    let mut response = serde_json::json!({
+        "landing": {"serverId":"alpha", "channelId":"voice-room"}
+    });
+    assert!(guest_landing("login", &mut response).is_none());
+    let invite = guest_landing("guest", &mut response).unwrap();
+    assert_eq!(invite.server_id, "alpha");
+    assert_eq!(invite.channel_id.as_deref(), Some("voice-room"));
+    assert!(response["landing"].is_null());
+    let mut server = serde_json::json!({"landing":{"serverId":"beta","channelId":null}});
+    let invite = guest_landing("guest", &mut server).unwrap();
+    assert_eq!(invite.server_id, "beta");
+    assert!(invite.channel_id.is_none());
+}
+
 pub enum Event {
     Speech(u64, String, String, Option<crate::speech::Clip>),
     Transfer(crate::transfer::Job),
@@ -35,7 +66,7 @@ pub enum Event {
     PasswordRequired,
     Codes(Vec<String>),
     Profile(Vault, String, String, bool),
-    SignedIn(Snapshot, bool),
+    SignedIn(Snapshot, bool, Option<GuestLanding>),
     LoggedOut,
     Error(String),
     ProfileLocked(String),
@@ -63,6 +94,7 @@ struct Worker {
     ready: bool,
     refresh_after: Instant,
     allowed: std::collections::HashSet<String>,
+    landing: Option<GuestLanding>,
 }
 fn origin(saved: &Session) -> String {
     if cfg!(feature = "loopback-test") {
@@ -83,7 +115,15 @@ impl Worker {
             self.active.clear();
             self.history = None
         }
-        self.emit(Event::SignedIn(s, self.api.is_some() && self.ready));
+        // A failed bootstrap may retry. Consume the invitation only with
+        // the first authenticated, account-checked snapshot, never a cache.
+        let online = self.api.is_some() && self.ready;
+        let landing = if online {
+            self.landing.take().filter(|_| s.me.guest)
+        } else {
+            None
+        };
+        self.emit(Event::SignedIn(s, online, landing));
     }
     fn cached(&mut self) {
         let s = &self.session;
@@ -199,6 +239,7 @@ impl Worker {
         let Some(a) = &self.api else { return };
         self.session = a.session.clone();
         if self.session.revoked {
+            self.landing = None;
             self.finish_live();
             self.active.clear();
             self.history = None;
@@ -359,6 +400,7 @@ impl Worker {
                             return;
                         }
                         self.api = None;
+                        self.landing = None;
                         self.session = Session {
                             origin: server,
                             ..Default::default()
@@ -378,6 +420,7 @@ impl Worker {
                     return;
                 }
                 self.finish_live();
+                self.landing = None;
                 self.session = Session {
                     origin: server,
                     ..Default::default()
@@ -455,11 +498,13 @@ impl Worker {
                         let codes =
                             serde_json::from_value::<Vec<String>>(data["recoveryCodes"].take())
                                 .unwrap_or_default();
+                        let landing = guest_landing(mode, &mut data);
                         a.tokens(data)?;
-                        Ok(Some(codes))
+                        Ok(Some((codes, landing)))
                     });
                 match result {
-                    Ok(Some(codes)) => {
+                    Ok(Some((codes, landing))) => {
+                        self.landing = landing;
                         self.session = a.session.clone();
                         self.emit(Event::Profile(
                             self.vault.clone(),
@@ -601,9 +646,12 @@ pub fn start() -> (
                 ready: false,
                 refresh_after: Instant::now(),
                 allowed: Default::default(),
+                landing: None,
             };
             let cleanup = worker.vault.clone();
-            std::thread::spawn(move || cleanup.prune_images());
+            let server = worker.session.origin.clone();
+            let account = worker.session.account.clone();
+            std::thread::spawn(move || cleanup.prune_images(&server, &account));
             worker.cached();
             worker.establish();
             loop {

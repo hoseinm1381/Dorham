@@ -6,7 +6,7 @@ use super::{
 };
 use gpui_component::tooltip::Tooltip;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+mod audio;
 pub(super) fn control(
     id: &'static str,
     symbol: &'static str,
@@ -169,6 +169,10 @@ impl Desktop {
             self.tr(if c.muted() { "Unmute" } else { "Mute" }),
             c.muted(),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            Self::member_listener(self.snapshot.me.clone(), cx),
+        )
         .on_click(cx.listener(|v, _, _, cx| {
             v.listen(!v.rt.call.muted(), v.rt.call.deaf(), false);
             cx.notify()
@@ -185,6 +189,10 @@ impl Desktop {
             },
             self.tr(if c.deaf() { "Undeafen" } else { "Deafen" }),
             c.deaf(),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            Self::member_listener(self.snapshot.me.clone(), cx),
         )
         .on_click(cx.listener(|v, _, _, cx| {
             let deaf = !v.rt.call.deaf();
@@ -392,75 +400,79 @@ impl Desktop {
             let guest = person.id.clone();
             let ch = r.clone();
             d = d.child(
-                div()
-                    .id(SharedString::from(format!(
+                self.draggable_member(
+                    div().id(SharedString::from(format!(
                         "guest-{}-{}",
                         r.channel, person.id
-                    )))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(30.))
-                    .rounded_md()
-                    .px_1()
-                    .cursor_pointer()
-                    .hover(move |d| {
-                        d.bg(rgb(if palette.light {
-                            palette.active
+                    ))),
+                    &profile,
+                )
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .rounded_md()
+                .px_1()
+                .cursor_pointer()
+                .hover(move |d| {
+                    d.bg(rgb(if palette.light {
+                        palette.active
+                    } else {
+                        0x323340
+                    }))
+                })
+                .child(
+                    self.portrait(&person, 22., false)
+                        .when(speaking, |d| d.border_2().border_color(rgb(0x34cd80))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(rgb(if palette.light {
+                            if speaking { 0x126544 } else { palette.muted }
+                        } else if speaking {
+                            0xecfff6
                         } else {
-                            0x323340
+                            0xb2b4c6
                         }))
-                    })
-                    .child(
-                        self.portrait(&person, 22., false)
-                            .when(speaking, |d| d.border_2().border_color(rgb(0x34cd80))),
+                        .child(person.display_name),
+                )
+                .when(live, |d| {
+                    d.child(
+                        label(self.tr("LIVE"))
+                            .px_1()
+                            .rounded_sm()
+                            .bg(rgb(0xc22e40))
+                            .text_color(rgb(0xffffff))
+                            .text_size(px(9.)),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_size(px(13.))
-                            .text_color(rgb(if palette.light {
-                                if speaking { 0x126544 } else { palette.muted }
-                            } else if speaking {
-                                0xecfff6
-                            } else {
-                                0xb2b4c6
-                            }))
-                            .child(person.display_name),
-                    )
-                    .when(live, |d| {
-                        d.child(
-                            label(self.tr("LIVE"))
-                                .px_1()
-                                .rounded_sm()
-                                .bg(rgb(0xc22e40))
-                                .text_color(rgb(0xffffff))
-                                .text_size(px(9.)),
-                        )
-                    })
-                    .when(muted || deaf, |d| {
-                        d.child(icon(
-                            if deaf { "headphone-off" } else { "mic-off" },
-                            14.,
-                            if palette.light {
-                                palette.muted
-                            } else {
-                                0x969aad
-                            },
-                        ))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |v, _, w, cx| v.profile(&profile, w, cx)),
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.enter_voice(&ch, w, cx);
-                        if v.rt.stage {
-                            v.rt.focus = guest.clone()
-                        }
-                    })),
+                })
+                .when(muted || deaf, |d| {
+                    d.child(icon(
+                        if deaf { "headphone-off" } else { "mic-off" },
+                        14.,
+                        if palette.light {
+                            palette.muted
+                        } else {
+                            0x969aad
+                        },
+                    ))
+                })
+                .group("voice-guest")
+                .child(
+                    self.member_more(profile.clone(), "voice-guest", cx)
+                        .size(px(21.)),
+                )
+                .on_mouse_down(MouseButton::Right, Self::member_listener(profile, cx))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.enter_voice(&ch, w, cx);
+                    if v.rt.stage {
+                        v.rt.focus = guest.clone()
+                    }
+                })),
             );
         }
         d
@@ -525,7 +537,18 @@ impl Desktop {
                 rgba(0x00000000)
             })
             .hover(|d| d.bg(rgb(0x282c3a)))
-            .child(self.portrait(&user, sz, false))
+            .group("voice-tile")
+            .on_mouse_down(MouseButton::Right, Self::member_listener(user.clone(), cx))
+            .when(sz > 20., |d| d.child(self.portrait(&user, sz, false)))
+            .when(sz > 36., |d| {
+                d.child(
+                    self.member_more(user.clone(), "voice-tile", cx)
+                        .absolute()
+                        .top_2()
+                        .right_2()
+                        .bg(rgba(0x101117cc)),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -636,7 +659,9 @@ impl Desktop {
                 stage = stage.child(row);
             }
         }
-        let title = self.tr(if condition.connected {
+        let title = self.tr(if !self.rt.socket {
+            "Reconnecting…"
+        } else if condition.connected {
             "Connected"
         } else {
             "Connecting…"
@@ -652,6 +677,10 @@ impl Desktop {
             ))))
             .child(self.mic("stage-mic", cx))
             .child(self.headphones("stage-deaf", cx));
+        if self.screens.expanded && condition.connected && !condition.channel.is_empty() && w > 630.
+        {
+            tools = tools.child(div().w(px(215.)).child(self.sharing_controls(cx)));
+        }
         if !self.rt.focus.is_empty()
             && condition.room["members"]
                 .as_array()
@@ -684,23 +713,25 @@ impl Desktop {
         if !self.screens.expanded && w < 460. {
             tools = tools.gap_1()
         }
-        tools = tools.child(
-            control(
-                "maximize-call",
-                if self.screens.expanded {
-                    "minimize-2"
-                } else {
-                    "maximize-2"
-                },
-                self.tr("Toggle expanded view"),
-                false,
-            )
-            .on_click(cx.listener(|v, _, w, cx| {
-                v.expand_screen(w, false);
-                cx.notify()
-            })),
-        );
-        if w > 425. {
+        if !self.screens.full {
+            tools = tools.child(
+                control(
+                    "maximize-call",
+                    if self.screens.expanded {
+                        "minimize-2"
+                    } else {
+                        "maximize-2"
+                    },
+                    self.tr("Toggle expanded view"),
+                    false,
+                )
+                .on_click(cx.listener(|v, _, w, cx| {
+                    v.expand_screen(w, false);
+                    cx.notify()
+                })),
+            );
+        }
+        if w > 425. || self.screens.full {
             tools = tools.child(
                 control(
                     "fullscreen-call",
@@ -766,171 +797,6 @@ impl Desktop {
                 ),
         )
     }
-    fn audio_form(&self, cx: &Context<Self>) -> Div {
-        let mut form = div().flex().flex_col().gap_2();
-        let s = &self.rt.settings;
-        for (input, devices, current, title) in [
-            (true, &self.rt.devices.inputs, &s.input, "Microphone"),
-            (false, &self.rt.devices.outputs, &s.output, "Speakers"),
-        ] {
-            form = form.child(label(self.tr(title)));
-            if input && self.rt.call.connected {
-                let peak = if self.rt.call.muted() {
-                    0
-                } else {
-                    self.rt.peak
-                };
-                let mut bars = widgets::row().gap(px(2.)).flex_1();
-                for i in 0..28 {
-                    let color = if i * 100 >= peak * 28 {
-                        0x3c404b
-                    } else if i > 24 {
-                        0xe78b82
-                    } else if i > 18 {
-                        0xead270
-                    } else {
-                        0x60d6af
-                    };
-                    bars = bars.child(div().flex_1().h(px(9.)).rounded_sm().bg(rgb(color)));
-                }
-                form = form.child(widgets::row().child(bars).child(label(
-                    if self.rt.call.muted() {
-                        self.tr("Muted").into()
-                    } else {
-                        format!("{peak}%")
-                    },
-                )));
-            }
-            let mut seen = HashSet::new();
-            for (idx, name) in std::iter::once(String::new())
-                .chain(devices.iter().cloned())
-                .enumerate()
-            {
-                if !seen.insert(name.clone()) {
-                    continue;
-                }
-                let active = &name == current;
-                form = form.child(
-                    div()
-                        .id((if input { "in-dev" } else { "out-dev" }, idx))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(if active { 0x353853 } else { 0x21232a }))
-                        .hover(|d| d.bg(rgb(0x3c3e4c)))
-                        .child(icon(
-                            if active { "circle-check" } else { "circle" },
-                            15.,
-                            if active { 0x9ca5fc } else { 0x999dab },
-                        ))
-                        .child(div().truncate().child(if name.is_empty() {
-                            self.tr("Windows default").into()
-                        } else {
-                            name.clone()
-                        }))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            if input {
-                                v.rt.settings.input = name.clone()
-                            } else {
-                                v.rt.settings.output = name.clone()
-                            }
-                            v.configure_audio();
-                            v.save_local(cx);
-                            cx.notify()
-                        })),
-                );
-            }
-        }
-        for (i, (title, n)) in [
-            ("Input gain", s.gain),
-            ("Output volume", s.volume),
-            ("Voice activation threshold", s.sensitivity),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().child(self.tr(title)))
-                .child(label(format!("{n}%")));
-            for up in [false, true] {
-                row = row.child(
-                    div()
-                        .id((if up { "up" } else { "down" }, i))
-                        .size(px(30.))
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .bg(rgb(0x383b4a))
-                        .child(icon(if up { "plus" } else { "minus" }, 14., 0xe9ebfc))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            let s = &mut v.rt.settings;
-                            let n = match i {
-                                0 => &mut s.gain,
-                                1 => &mut s.volume,
-                                _ => &mut s.sensitivity,
-                            };
-                            let step = if i == 2 { 1 } else { 5 };
-                            *n = if up {
-                                (*n + step).min(if i == 2 { 100 } else { 200 })
-                            } else {
-                                n.saturating_sub(step)
-                            };
-                            v.configure_audio();
-                            v.save_local(cx);
-                            cx.notify()
-                        })),
-                );
-            }
-            form = form.child(row)
-        }
-        for (i, (name, on)) in [
-            ("Echo cancellation", s.echo),
-            ("Noise suppression", s.suppress),
-            ("Automatic input level", s.automatic),
-            ("Voice activation threshold", s.gate),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            form = form.child(
-                div()
-                    .id(("sound-option", i))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .py_1()
-                    .cursor_pointer()
-                    .child(self.tr(name))
-                    .child(icon(
-                        if on { "toggle-right" } else { "toggle-left" },
-                        24.,
-                        if on { 0x8894ff } else { 0x9b9fad },
-                    ))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        let s = &mut v.rt.settings;
-                        let x = match i {
-                            0 => &mut s.echo,
-                            1 => &mut s.suppress,
-                            2 => &mut s.automatic,
-                            _ => &mut s.gate,
-                        };
-                        *x = !*x;
-                        v.configure_audio();
-                        v.save_local(cx);
-                        cx.notify()
-                    })),
-            );
-        }
-        form
-    }
     pub fn call_prompt(&self, cx: &Context<Self>) -> Stateful<Div> {
         let kind = self.rt.prompt.as_ref().unwrap();
         let (title, details, apply) = match kind {
@@ -978,6 +844,9 @@ impl Desktop {
             .child(muted(self.tr(details)));
         if matches!(kind, Prompt::Audio) {
             body = body.child(self.audio_form(cx));
+        }
+        if matches!(kind, Prompt::Help) {
+            body = body.child(self.device_help(cx));
         }
         let footer = div()
             .flex()

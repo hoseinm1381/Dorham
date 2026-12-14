@@ -7,7 +7,7 @@ const USERS: u64 = 250;
 const PAGE: usize = 25;
 pub(super) fn title(key: &str) -> Option<&'static str> {
     Some(match key {
-        "settings-advanced" => "Advanced",
+        "settings-advanced" => "Administration",
         "settings-manage" => "Global administration",
         "settings-audit" => "Administration audit",
         "settings-communities" => "Community branding",

@@ -11,14 +11,7 @@ use windows_sys::Win32::UI::{
     WindowsAndMessaging::GetForegroundWindow,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum Mode {
-    #[default]
-    Open,
-    Push,
-    Toggle,
-}
+pub(super) use crate::voice::MicMode as Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Binding {
@@ -310,7 +303,7 @@ pub(super) fn run(shared: Shared, guard: Guard, events: async_channel::Sender<Ev
         {
             latch.take();
             edges = Default::default();
-            if state.prefs.mode != Mode::Open {
+            if state.prefs.mode.requires_hold() {
                 state.tx.send(Action::SafetyMute)
             }
         }

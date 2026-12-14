@@ -1,7 +1,7 @@
 // Run from the repository root after cargo test --no-run. Never connects to a hosted database.
 import {spawn,spawnSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdtempSync,existsSync,readFileSync,writeFileSync,rmSync} from "node:fs";
+import {mkdirSync,mkdtempSync,existsSync,readFileSync,writeFileSync,rmSync} from "node:fs";
 import {resolve,join,dirname,basename} from "node:path";
 import {tmpdir,freemem,totalmem} from "node:os";
 import {setTimeout as delay} from "node:timers/promises";
@@ -97,8 +97,24 @@ try{
  access=initial.accessToken;
  const studio=await request("servers",{name:"Studio"});
  const icon=readFileSync(resolve("apps/web/public/icon-192.png"));
- const files=process.argv.includes("--files");
- if(files){process.env.DORHAM_FIXTURE_FILE=join(dir,"tester.png");writeFileSync(process.env.DORHAM_FIXTURE_FILE,icon)}
+ if(panels?.split(",").includes("picture-review")){
+   const review=Buffer.alloc(2*1024*1024+64);
+   icon.copy(review);
+   mkdirSync(join(dir,"gpui"),{recursive:true});
+   writeFileSync(join(dir,"gpui","review.png"),review);
+ }
+ const clip=panels?.split(",").includes("clip");
+ const files=process.argv.includes("--files") || clip;
+ const filename=clip?"tester.mp4":"tester.png";
+ let fixtureFile=icon;
+ if(clip){
+   assert(process.env.DORHAM_FIXTURE_FFMPEG,"Set DORHAM_FIXTURE_FFMPEG for a local silent video");
+   const out=join(dir,"tester.mp4");
+   const child=spawnSync(process.env.DORHAM_FIXTURE_FFMPEG,["-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=480x270:rate=12","-t","2","-c:v","libx264","-an",out],{windowsHide:true,timeout:10000});
+   assert.equal(child.status,0,String(child.stderr));
+   fixtureFile=readFileSync(out);
+ }
+ if(files){process.env.DORHAM_FIXTURE_FILE=join(dir,filename);if(!clip)writeFileSync(process.env.DORHAM_FIXTURE_FILE,icon)}
  for(const path of ["profile/avatar","servers/"+studio.id+"/icon"]){
  const form=new FormData();form.append("file",new Blob([icon],{type:"image/png"}),"studio.png");
  const res=await fetch(host+"/api/v1/"+path,{method:"POST",headers:{"X-Request-Id":crypto.randomUUID(),"X-Dorham-Native":"1",Authorization:"Bearer "+access},body:form});
@@ -176,7 +192,7 @@ try{
  assert.equal(readFileSync(join(dir,"gpui","search-ok"),"utf8"),"found");
  console.log("GPUI reply, edit, reaction, pin and search passed");
  }else assert.deepEqual(rows.map(m=>m.content),expected);
- if(files){assert.equal(rows[1].attachments.length,1);const file=rows[1].attachments[0];assert.equal(file.name,"tester.png");assert.equal(file.size,icon.length);console.log("GPUI file staging, upload and message attachment passed")}
+ if(files){assert.equal(rows[1].attachments.length,1);const file=rows[1].attachments[0];assert.equal(file.name,filename);assert.equal(file.size,fixtureFile.length);console.log("GPUI file staging, upload and message attachment passed")}
  console.log("Window login, draft isolation, send and server receipt passed");
  if(process.env.DORHAM_TEST_RESTART==="1"){
  const gone=once(server,"exit");server.kill();await gone;
@@ -199,7 +215,7 @@ try{
  console.log("Reconnected on disk session alone. Both offline messages received exactly once in order");
  }
  }else{
- test=spawn(exe,["--include-ignored","--test-threads=1","--skip","wire::windows_public_readiness",...(process.env.DORHAM_TEST_FILTER?[process.env.DORHAM_TEST_FILTER]:[])],{stdio:"inherit",windowsHide:true,cwd:dir,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret}});
+ test=spawn(exe,["--include-ignored","--test-threads=1","--skip","wire::windows_public_readiness","--skip","windows_ui::update::tests::check_",...(process.env.DORHAM_TEST_FILTER?[process.env.DORHAM_TEST_FILTER]:[])],{stdio:"inherit",windowsHide:true,cwd:dir,env:{...process.env,DORHAM_FIXTURE_TURN:turnSecret}});
  const [status]=await once(test,"exit");
  assert.equal(status,0,"GPUI integration tests failed");
  }

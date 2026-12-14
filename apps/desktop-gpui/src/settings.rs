@@ -23,6 +23,7 @@ pub struct Preferences {
     pub messages: bool,
     pub desktop_alerts: bool,
     pub message_previews: bool,
+    pub keep_picker_open: bool,
     #[serde(skip)]
     pub(crate) notice_revision: u64,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
@@ -33,6 +34,7 @@ pub struct Preferences {
     pub legacy_palette: String,
     pub large_text: bool,
     pub data_saver: bool,
+    pub cache_mib: u64,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -40,6 +42,7 @@ impl Default for Preferences {
             messages: true,
             desktop_alerts: true,
             message_previews: true,
+            keep_picker_open: true,
             notice_revision: 0,
             alerts: HashMap::new(),
             voice: true,
@@ -48,10 +51,15 @@ impl Default for Preferences {
             legacy_palette: "default".into(),
             large_text: false,
             data_saver: false,
+            cache_mib: vault::DEFAULT_CACHE_MIB,
         }
     }
 }
-fn setting_switch(id: &'static str, title: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+pub(crate) fn setting_switch(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    on: bool,
+) -> Stateful<Div> {
     row()
         .id(id)
         .w_full()
@@ -85,38 +93,41 @@ const PAGES: &[Section] = &[
         "Account & security",
     ),
     ("Account", "settings-privacy", "shield-check", "Privacy"),
+    ("Account", "settings-advanced", "users", "Administration"),
     (
-        "Preferences",
-        "settings-appearance",
-        "palette",
-        "Appearance",
+        "Voice & calls",
+        "settings-audio",
+        "headphones",
+        "Voice & audio",
     ),
-    ("Preferences", "settings-audio", "headphones", "Audio"),
-    ("Preferences", "windows", "monitor", "Windows & overlay"),
+    ("Voice & calls", "keys", "keyboard", "Shortcuts"),
+    ("Voice & calls", "overlay", "monitor", "Voice overlay"),
     (
         "Preferences",
         "settings-notifications",
         "bell",
         "Notifications",
     ),
+    (
+        "Preferences",
+        "settings-appearance",
+        "palette",
+        "Appearance",
+    ),
     ("Preferences", "settings-language", "globe", "Language"),
+    ("Preferences", "desktop", "settings", "Startup & tray"),
     (
         "Preferences",
         "settings-storage",
         "hard-drive",
         "Storage & Downloads",
     ),
+    ("About Dorham", "updates", "download", "Updates"),
     (
         "About Dorham",
         "settings-updates",
         "circle-question-mark",
         "What’s new",
-    ),
-    (
-        "About Dorham",
-        "settings-advanced",
-        "shield-check",
-        "Advanced",
     ),
 ];
 /// A late response can belong to a different user, and an HTTP success
@@ -161,17 +172,23 @@ fn matching_sections(query: &str, guest: bool) -> Vec<Section> {
             "settings-privacy"=>"unblock blocked users people حریم خصوصی مسدود کاربر",
             "settings-advanced"=>"administrator audit global community مدیریت مدیر فعالیت ظاهر سرور دعوت",
             "settings-appearance"=>"layout dark light legacy discord text theme چیدمان پوسته رنگ کلاسیک تاریک روشن تم متن اندازه دیسکورد",
-            "settings-audio"=>"microphone input output volume suppression صوت میکروفون ورودی خروجی بلندگو نویز",
-            "windows"=>"game overlay hotkey startup tray update بازی میانبر شروع ویندوز به روزرسانی",
+            "settings-audio"=>"microphone input output volume speakers headphones noise suppression cancellation echo gain boost db amplification test playback recording clarity activation threshold audio devices sound صوت میکروفون ورودی خروجی بلندگو نویز صدا هدفون تقویت آزمایش تست ضبط وضوح",
+            "keys"=>"keyboard shortcuts hotkeys global mute deafen open microphone mode push to talk toggle ptt games کلید میانبر میان بر بازی میکروفون فشار صحبت",
+            "overlay"=>"game overlay scale opacity avatars monitor display position speakers بازی پوشش نمایشگر مقیاس شفافیت",
+            "desktop"=>"windows startup tray launch close background minimize diagnostics connection ویندوز شروع اجرا بستن اتصال",
+            "updates"=>"windows update automatic install restart check version download به روز رسانی بروزرسانی نصب خودکار نسخه ویندوز",
             "settings-notifications"=>"volume sounds alerts mute silent message mentions اعلان صدا بلندی هشدار پیام بی صدا",
             "settings-storage"=>"data saver cache folder files transfer دانلود حافظه موقت داده پوشه فایل انتقال",
             "settings-language"=>"english persian farsi فارسی انگلیسی زبان",
             "settings-updates"=>"release changes versions نسخه تغییرات جدید",
             _=>"",
         };
-        let terms=search_text(&format!("{key} {area} {title} {} {} {aliases}",style::persian(area),style::persian(title)));
+        let terms=search_text(&format!("{area} {title} {} {} {aliases}",style::persian(area),style::persian(title)));
         query.split_whitespace().all(|word|terms.contains(word))
     }).collect()
+}
+pub(crate) fn is_windows_section(key: &str) -> bool {
+    matches!(key, "keys" | "overlay" | "desktop" | "updates")
 }
 fn move_search(key: &str, index: usize, len: usize) -> Option<usize> {
     if len == 0 {
@@ -190,12 +207,12 @@ struct MenuDimensions {
 }
 fn menu_dimensions(height: f32, wide: bool, guest: bool) -> MenuDimensions {
     let rows = (PAGES.len() - usize::from(guest)) as f32;
-    let labels = !wide || height >= 465.;
+    let labels = !wide || height >= 588.;
     // Search, outer padding, group dividers and sign-out row.
-    let inset = if labels { 169. } else { 84. };
+    let inset = if labels { 195. } else { 88. };
     let row = ((height - inset) / rows)
         .floor()
-        .clamp(if wide { 24. } else { 37. }, 38.);
+        .clamp(if wide { 27. } else { 37. }, 38.);
     MenuDimensions { row, labels }
 }
 impl Desktop {
@@ -203,7 +220,10 @@ impl Desktop {
         self.viewport.width > px(680.)
     }
     fn settings_sections(&self, query: &str) -> Vec<Section> {
-        matching_sections(query, self.snapshot.me.guest)
+        matching_sections(
+            query,
+            self.snapshot.me.guest || self.snapshot.me.must_change_password,
+        )
     }
     fn section(key: &str) -> &str {
         match key {
@@ -216,14 +236,34 @@ impl Desktop {
         }
     }
     fn settings_to(&mut self, section: &'static str, w: &mut Window, cx: &mut Context<Self>) {
-        match section {
-            "settings-audio" => {
-                self.audio_preferences();
-                cx.notify()
-            }
-            "windows" => self.panel_go("windows", Value::Null, w, cx),
-            _ => self.open_panel(section, Value::Null, w, cx),
+        if is_windows_section(section) {
+            self.open_panel("windows", json!({"tab":section}), w, cx);
+        } else if self.windows_settings_dirty() {
+            self.panel.error = self
+                .tr("Save or discard your changes before switching sections.")
+                .into();
+            cx.notify();
+        } else {
+            self.open_panel(section, Value::Null, w, cx);
         }
+    }
+    fn active_settings_section(&self) -> &str {
+        if self.panel.kind == "windows" {
+            text(&self.panel.choices, "tab")
+        } else {
+            Self::section(&self.panel.kind)
+        }
+    }
+    pub(crate) fn init_settings_shell(
+        &mut self,
+        p: &mut Panel,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        p.title = self.tr("Settings").into();
+        p.icon = "settings";
+        p.width = 1050.;
+        self.settings_search(p, w, cx);
     }
     fn settings_search(&mut self, p: &mut Panel, w: &mut Window, cx: &mut Context<Self>) {
         let hint = self.tr("Search settings");
@@ -241,17 +281,20 @@ impl Desktop {
                 };
                 cx.notify()
             } else if matches!(event, InputEvent::PressEnter { .. }) {
-                if let Some((_, key, _, _)) = v
-                    .settings_sections(input.read(cx).value().trim())
-                    .get(v.panel.choices["search-index"].as_u64().unwrap_or_default() as usize)
-                    .copied()
+                if let Some(index) = v.panel.choices["search-index"].as_u64()
+                    && let Some((_, key, _, _)) = v
+                        .settings_sections(input.read(cx).value().trim())
+                        .get(index as usize)
+                        .copied()
                 {
                     v.settings_to(key, w, cx)
                 }
             }
         })
         .detach();
-        if p.fields.is_empty() || (p.kind == "settings" && !self.settings_wide()) {
+        if (p.fields.is_empty() && self.settings_wide())
+            || (p.kind == "settings" && !self.settings_wide())
+        {
             nav.update(cx, |v, cx| v.focus(w, cx));
         }
         p.fields.insert("nav", nav);
@@ -277,7 +320,11 @@ impl Desktop {
         let current = p.choices["search-index"]
             .as_u64()
             .map(|n| n as usize)
-            .or_else(|| sections.iter().position(|s| s.1 == Self::section(&p.kind)))
+            .or_else(|| {
+                sections
+                    .iter()
+                    .position(|s| s.1 == self.active_settings_section())
+            })
             .unwrap_or_default();
         if let Some(next) = move_search(&key.key, current, sections.len()) {
             self.panel.choices["search-index"] = json!(next);
@@ -313,6 +360,10 @@ impl Desktop {
                 );
                 true
             }
+            "settings-audio" => {
+                self.rt.devices = sound::devices();
+                true
+            }
             "settings-privacy"
             | "settings-unblock"
             | "settings-appearance"
@@ -324,7 +375,7 @@ impl Desktop {
             "settings-storage" => {
                 if self.local.vault.is_some() {
                     p.choices["checking"] = json!(true);
-                    self.measure_cache(p.id.clone(), false, cx);
+                    self.measure_cache(p.id.clone(), vault::CacheAction::Measure, cx);
                 }
                 true
             }
@@ -343,14 +394,11 @@ impl Desktop {
         if !valid {
             return false;
         }
-        p.title = self.tr("Account settings").into();
-        p.icon = "settings";
-        p.width = 1050.;
+        self.init_settings_shell(p, w, cx);
         if let Some(url) = load.take() {
             p.busy = true;
             self.request(&format!("ui/{}/load", p.id), "GET", url, None)
         }
-        self.settings_search(p, w, cx);
         true
     }
     fn settings_height(&self) -> Pixels {
@@ -369,7 +417,7 @@ impl Desktop {
     }
     fn settings_nav(&self, cx: &Context<Self>) -> Div {
         let p = &self.panel;
-        let selected = Self::section(&p.kind);
+        let selected = self.active_settings_section();
         let short = self.short_settings();
         let wide = self.settings_wide();
         let dimensions = menu_dimensions(
@@ -378,14 +426,15 @@ impl Desktop {
             self.snapshot.me.guest,
         );
         let accent = self.palette();
-        let mut d = column()
+        let mut nav_panel = column()
+            .h_full()
             .gap_0()
             .px_2()
-            .py(px(if short { 5. } else { 10. }))
+            .py(px(if short || !dimensions.labels { 5. } else { 10. }))
             .bg(rgb(if accent.light { 0x191b22 } else { accent.side }))
             .rounded_lg();
         if let Some(nav) = p.fields.get("nav") {
-            d = d.child(
+            nav_panel = nav_panel.child(
                 div()
                     .flex_none()
                     .mb_1()
@@ -393,6 +442,12 @@ impl Desktop {
             );
         }
         let visible = self.settings_sections(&p.value("nav", cx));
+        let mut d = column()
+            .gap_0()
+            .id("settings-sections")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
         if visible.is_empty() {
             d = d.child(muted(self.tr("No matching settings")).py_3());
         }
@@ -444,7 +499,9 @@ impl Desktop {
                     .on_click(cx.listener(move |v, _, w, cx| v.settings_to(key, w, cx))),
             );
         }
-        d.child(div().flex_none().h(px(1.)).bg(rgb(0x323441)).mt_1())
+        nav_panel
+            .child(d)
+            .child(div().flex_none().h(px(1.)).bg(rgb(0x323441)).mt_1())
             .child(
                 row()
                     .flex_none()
@@ -467,7 +524,20 @@ impl Desktop {
                             })),
                     )
                     .child(div().flex_1())
-                    .child(label(env!("CARGO_PKG_VERSION")).pr_1().truncate()),
+                    .child(
+                        row()
+                            .id("footer-updates")
+                            .gap_1()
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(0x383c4c)))
+                            .child(icon("download", 14., 0xb3b6ff))
+                            .when(short, |d| d.child(label(self.tr("Updates"))))
+                            .child(label(env!("CARGO_PKG_VERSION")))
+                            .on_click(cx.listener(|v, _, w, cx| v.settings_to("updates", w, cx))),
+                    ),
             )
     }
     fn settings_title(&self) -> &'static str {
@@ -478,9 +548,9 @@ impl Desktop {
             "settings-alerts" => "Chat notifications",
             key if security::title(key).is_some() => security::title(key).unwrap_or_default(),
             key if admin::title(key).is_some() => admin::title(key).unwrap_or_default(),
-            key => PAGES
+            _ => PAGES
                 .iter()
-                .find(|(_, id, _, _)| *id == Self::section(key))
+                .find(|(_, id, _, _)| *id == self.active_settings_section())
                 .map(|(_, _, _, label)| *label)
                 .unwrap_or("Account settings"),
         }
@@ -505,7 +575,7 @@ impl Desktop {
                         cx.listener(|v, ev: &KeyDownEvent, w, cx| v.settings_search_key(ev, w, cx)),
                     )
                     .h_full()
-                    .overflow_y_scroll()
+                    .min_h_0()
                     .when(wide, |d| d.w(px(229.)).flex_none())
                     .when(!wide, |d| d.flex_1())
                     .child(self.settings_nav(cx)),
@@ -525,19 +595,37 @@ impl Desktop {
             page = page.child(
                 row()
                     .child(
-                        control("back-settings", "arrow-left", self.tr("Back"), false).on_click(
-                            cx.listener(|v, _, w, cx| v.open_panel("settings", Value::Null, w, cx)),
-                        ),
+                        control("back-settings", "arrow-left", self.tr("Back"), false)
+                            .on_click(cx.listener(|v, _, w, cx| v.settings_to("settings", w, cx))),
                     )
                     .child(label(self.tr("Back to settings"))),
             )
         }
-        page = page.child(heading(title));
+        page = page.child(row().child(heading(title).flex_1()).when(
+            p.kind == "settings-audio",
+            |d| {
+                d.child(
+                    chip("refresh-audio-devices", self.tr("Refresh devices"), false).on_click(
+                        cx.listener(|v, _, _, cx| {
+                            v.rt.devices = sound::devices();
+                            cx.notify()
+                        }),
+                    ),
+                )
+            },
+        ));
         let body = match p.kind.as_str() {
             "settings" | "settings-profile" => self.profile_body(cx),
             "settings-avatar" => self.avatar_body(cx),
             "settings-catalog" => self.catalog_body(cx),
             "settings-appearance" => self.appearance_body(cx),
+            "windows" => self.windows_settings_body(cx),
+            "settings-audio" => column()
+                .gap_3()
+                .child(muted(self.tr(
+                    "Select a device or use your Windows defaults. Changes apply immediately.",
+                )))
+                .child(self.audio_form(cx)),
             "settings-notifications" => self.notifications_body(cx),
             "settings-alerts" => self.alerts_body(cx),
             "settings-language" => column()
@@ -555,18 +643,24 @@ impl Desktop {
             _ => column(),
         };
         page = page.child(body);
-        d.child(
-            layout.child(
+        let content = column()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
                 div()
                     .id(format!("settings-page-{}", p.id))
-                    .h_full()
-                    .overflow_y_scroll()
+                    .min_h_0()
                     .flex_1()
-                    .min_w_0()
+                    .overflow_y_scroll()
                     .px_2()
                     .child(page),
-            ),
-        )
+            )
+            .when(p.kind == "windows", |d| {
+                d.child(self.windows_settings_footer(cx))
+            });
+        d.child(layout.child(content))
     }
     fn profile_body(&self, cx: &Context<Self>) -> Div {
         let p = &self.panel;
@@ -742,41 +836,50 @@ impl Desktop {
         }
         d
     }
-    fn measure_cache(&self, panel: String, clear: bool, cx: &mut Context<Self>) {
+    fn measure_cache(&self, panel: String, action: vault::CacheAction, cx: &mut Context<Self>) {
+        use vault::CacheAction::*;
         let Some(vault) = self.local.vault.clone() else {
             return;
         };
         let owner = self.snapshot.me.id.clone();
+        let server = self.origin.clone();
+        let rooms: Vec<_> = self.rooms.iter().map(|r| r.id.clone()).collect();
         cx.spawn(async move |this, cx| {
-            // A large gallery can contain thousands of files. Keep directory
-            // enumeration off the UI thread, even if the device is offline.
-            let bytes = cx
-                .background_spawn(async move {
-                    if clear {
-                        vault.clear_images();
-                    }
-                    vault.cache_size()
-                })
+            let (who, origin) = (owner.clone(), server.clone());
+            let result = cx
+                .background_spawn(async move { vault.cache_usage(&origin, &who, &rooms, action) })
                 .await;
             let _ = this.update(cx, |v, cx| {
-                if v.snapshot.me.id != owner {
+                if v.snapshot.me.id != owner || v.origin != server {
                     return;
                 }
-                if clear {
+                if action == ClearImages {
                     v.files.images.clear();
-                    v.art.clear();
                 }
                 if v.panel.id == panel {
                     v.panel.choices["checking"] = json!(false);
-                    v.panel.choices["size"] = json!(bytes);
-                    if clear {
-                        v.panel.notice = v
-                            .tr(if bytes == 0 {
-                                "Image previews cleared."
-                            } else {
-                                "Some previews are still in use."
-                            })
-                            .into();
+                    match result {
+                        Err(_) => {
+                            v.panel.error = v.tr("Could not access this account’s cache.").into()
+                        }
+                        Ok(usage) => {
+                            v.panel.choices["size"] = json!(usage.images);
+                            v.panel.choices["messages"] = json!(usage.messages);
+                            v.panel.choices["partial"] = json!(usage.incomplete);
+                            let note = match action {
+                                ClearMessages if usage.messages != 0 || usage.incomplete => {
+                                    "Some cached messages were left untouched."
+                                }
+                                ClearMessages => "Message cache cleared.",
+                                ClearImages if usage.images != 0 => {
+                                    "Some previews are still in use."
+                                }
+                                ClearImages => "Image previews cleared.",
+                                SetLimit(_) => "Storage settings saved.",
+                                Measure => "",
+                            };
+                            v.panel.notice = v.tr(note).into();
+                        }
                     }
                 }
                 cx.notify()
@@ -784,15 +887,41 @@ impl Desktop {
         })
         .detach()
     }
+    fn change_cache(&mut self, action: vault::CacheAction, cx: &mut Context<Self>) {
+        if self.panel.choices["checking"] == true
+            || self.panel.kind != "settings-storage"
+            || self.panel.choices["account"] != self.snapshot.me.id
+            || self.local.vault.is_none()
+        {
+            return;
+        }
+        if let vault::CacheAction::SetLimit(value) = action {
+            let previous = self.preferences.cache_mib;
+            self.preferences.cache_mib = vault::cache_limit(value);
+            if !self.persist_local(cx) {
+                self.preferences.cache_mib = previous;
+                self.panel.error = self.tr("Could not save your storage settings.").into();
+                cx.notify();
+                return;
+            }
+        }
+        self.panel.notice.clear();
+        self.panel.error.clear();
+        self.panel.choices["checking"] = json!(true);
+        self.measure_cache(self.panel.id.clone(), action, cx);
+        cx.notify()
+    }
     fn storage_body(&self, cx: &Context<Self>) -> Div {
         let working = self.panel.choices["checking"] == true;
         let size = self.panel.choices["size"].as_u64().unwrap_or_default();
-        let limit = 96. * 1024. * 1024.;
+        let messages = self.panel.choices["messages"].as_u64().unwrap_or_default();
+        let mib = vault::cache_limit(self.preferences.cache_mib);
+        let limit = mib as f32 * 1024. * 1024.;
         let fraction = ((size as f32) / limit).clamp(0., 1.);
         let usage = if working {
             "…".to_owned()
         } else {
-            format!("{} / 96 MiB", transfer::pretty(size))
+            format!("{} / {mib} MiB", transfer::pretty(size))
         };
         let path = self
             .files
@@ -801,6 +930,41 @@ impl Desktop {
             .map(|d| d.display().to_string())
             .unwrap_or_else(|| self.tr("Ask where to save").into());
         let clearable = !working && self.local.vault.is_some();
+        let mut limits = row().flex_wrap().child(label(self.tr("Media cache limit")));
+        for (i, value) in [25, 50, vault::DEFAULT_CACHE_MIB, 100, 250, 500]
+            .into_iter()
+            .enumerate()
+        {
+            limits = limits.child(
+                chip(
+                    ("cache-limit", i),
+                    if value == vault::DEFAULT_CACHE_MIB {
+                        self.tr("Default").to_owned()
+                    } else {
+                        format!("{value} MiB")
+                    },
+                    value == mib,
+                )
+                .when(!clearable, |d| d.opacity(0.5).cursor_default())
+                .when(clearable && value != mib, |d| {
+                    d.on_click(cx.listener(move |v, _, _, cx| {
+                        v.change_cache(vault::CacheAction::SetLimit(value), cx);
+                    }))
+                }),
+            );
+        }
+        let history = column().gap_2().rounded_lg().bg(rgb(0x272a35)).p_3()
+            .child(row().child(label(self.tr("Messages")).flex_1())
+                .child(label(if working { "…".to_owned() } else { transfer::pretty(messages) })))
+            .child(muted(self.tr("Only offline copies in listed conversations are cleared. Drafts and queued messages stay on this device.")))
+            .when(self.panel.choices["partial"] == true, |d| {
+                d.child(muted(self.tr("Some cached messages were left untouched.")))
+            })
+            .child(row().child(button("clear-history", self.tr("Clear message cache"), false)
+                .when(!clearable || messages == 0, |d| d.opacity(0.5).cursor_default())
+                .when(clearable && messages > 0, |d| d.on_click(cx.listener(|v, _, _, cx| {
+                    v.change_cache(vault::CacheAction::ClearMessages, cx);
+                })))));
         let cache = column()
             .gap_2()
             .bg(rgb(0x272a35))
@@ -840,13 +1004,7 @@ impl Desktop {
                             .when(!clearable, |d| d.opacity(0.5))
                             .when(clearable, |d| {
                                 d.on_click(cx.listener(|v, _, _, cx| {
-                                    if v.panel.choices["checking"] == true {
-                                        return;
-                                    }
-                                    v.panel.notice.clear();
-                                    v.panel.choices["checking"] = json!(true);
-                                    v.measure_cache(v.panel.id.clone(), true, cx);
-                                    cx.notify()
+                                    v.change_cache(vault::CacheAction::ClearImages, cx);
                                 }))
                             }),
                     )
@@ -918,7 +1076,8 @@ impl Desktop {
             );
         column()
             .gap_2()
-            .child(cache)
+            .child(cache.child(limits))
+            .child(history)
             .child(options)
             .child(separator())
             .child(destination)
@@ -1047,6 +1206,7 @@ mod tests {
         assert!(!prefs.voice);
         assert!(prefs.messages);
         assert_eq!(prefs.volume, 40);
+        assert_eq!(prefs.cache_mib, 96);
         assert_eq!(prefs.theme, "dark");
         assert_eq!(prefs.legacy_palette, "default");
         assert!(!serde_json::to_string(&prefs).unwrap().contains("secret"));
@@ -1076,6 +1236,29 @@ mod tests {
         }
     }
     #[test]
+    fn settings_search_opens_the_control_instead_of_release_notes_or_overlay() {
+        for (query, expected) in [
+            ("update", "updates"),
+            ("automatic install", "updates"),
+            ("به روز رسانی", "updates"),
+            ("push to talk", "keys"),
+            ("میانبر", "keys"),
+            ("tray", "desktop"),
+            ("opacity", "overlay"),
+            ("noise suppression", "settings-audio"),
+            ("release changes", "settings-updates"),
+        ] {
+            let hits = super::matching_sections(query, false);
+            assert_eq!(hits.first().map(|s| s.1), Some(expected), "{query}");
+        }
+        let mut sections = std::collections::BTreeSet::new();
+        for &(group, key, _, _) in PAGES {
+            assert!(sections.insert(key));
+            assert_ne!(super::style::persian(group), group);
+            assert!(key.starts_with("settings-") || super::is_windows_section(key));
+        }
+    }
+    #[test]
     fn arrow_navigation_wraps_and_ignores_no_matches() {
         assert_eq!(super::move_search("down", 2, 3), Some(0));
         assert_eq!(super::move_search("up", 0, 3), Some(2));
@@ -1087,11 +1270,12 @@ mod tests {
     fn navigation_fits_both_reference_sizes() {
         for guest in [false, true] {
             let rows = (PAGES.len() - usize::from(guest)) as f32;
-            for h in [365., 465., 560., 665.] {
+            for h in [365., 465., 471., 560., 665.] {
                 let menu = menu_dimensions(h, true, guest);
-                let used = menu.row * rows + if menu.labels { 169. } else { 84. };
-                assert!(used <= h);
-                assert!(menu.row >= 24.);
+                let used = menu.row * rows + if menu.labels { 195. } else { 88. };
+                // On short windows the middle list scrolls. Search and sign out stay pinned.
+                assert!(used <= h || (h < 471. && menu.row == 27.));
+                assert!(menu.row >= 27.);
             }
             assert!(menu_dimensions(340., false, guest).row >= 37.);
         }
@@ -1137,7 +1321,7 @@ impl Desktop {
             }
             json!({"uid":uid,"name":self.snapshot.me.display_name,"bio":self.snapshot.me.bio,
               "status":state(&self.snapshot.me.status),"language":self.snapshot.me.language.as_deref().unwrap_or("en-US"),
-              "preferences":self.preferences})
+              "preferences":self.preferences,"audio":self.rt.settings})
         } else {
             original
         };
@@ -1201,6 +1385,18 @@ impl Desktop {
                 self.preferences.messages = false;
                 self.preferences.volume = 40;
                 self.preferences.data_saver = true;
+                self.preferences.cache_mib = 250;
+                self.rt.settings.mic_boost = true;
+                self.rt.settings.gain = 500;
+                self.rt.settings.playback_boost = true;
+                self.rt.settings.volume = 220;
+                self.rt.settings.strong = true;
+                self.rt.settings.clarity = true;
+                self.rt.settings.levels.insert("fixture-peer".into(), 330);
+                self.rt
+                    .settings
+                    .levels
+                    .insert("stream:fixture-peer".into(), 370);
                 assert!(self.persist_local(cx));
                 let saved: Value = self
                     .local
@@ -1211,6 +1407,8 @@ impl Desktop {
                     .unwrap()
                     .unwrap();
                 assert_eq!(saved["preferences"], json!(self.preferences));
+                assert_eq!(saved["audio"], json!(self.rt.settings));
+                self.rt.settings = serde_json::from_value(original["audio"].clone()).unwrap();
                 self.preferences = serde_json::from_value(original["preferences"].clone()).unwrap();
                 assert!(self.persist_local(cx));
                 self.panel_request("load", "GET", "/bootstrap", None, cx);

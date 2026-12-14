@@ -1,6 +1,21 @@
-# Dorham for Windows 2.5
+# Dorham for Windows 2.6
 
-The Windows port uses Rust, GPUI and Win32 with LiveKit for calls. The [2.5.2 Windows installer](https://dorhamapp.ir/downloads/2.5.2/Dorham-2.5.2-Windows-x64.exe) replaces the Tauri client. Exit Dorham from the system tray before manually installing. The installer stores the previous 2.5.1 installer in `%LOCALAPPDATA%\com.dorham.chat\recovery`. [v2.3.1](https://github.com/hoseinm1381/Dorham/tree/v2.3.1) preserves the previous source. For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
+The Windows app uses Rust, GPUI and Win32 with LiveKit for calls. Open **Settings → Updates** for the current signed update offer. Exit Dorham from the system tray before manually installing.
+
+In 2.6.2, **X** hides the window by default. Calls and screen sharing continue. Click the tray icon to reopen Dorham. Right-click it and select **Quit Dorham** (or **Quit and disconnect** during a call) to exit. If Windows cannot provide a tray icon, closing the window exits the app.
+
+In **Settings → Startup & tray**, select **Never** to exit on close, or **During calls** to stay open only when calling. Choose **Save changes**. The update preserves a previous **Never** choice. Earlier versions stored the same value for their default and an explicit **During calls** choice, so both become **Always** on upgrade.
+
+Starting with 2.5.3, the installer contains only the current release. Keep a separate copy of the previous installer for offline recovery. See the [2.6 comparison and verification guide](PARITY-2.6.md) for changes since the [Tauri client](https://github.com/hoseinm1381/Dorham/tree/v2.3.1). For the Go service, web client and self-hosted media see the [hosting guide](../../docs/SELF-HOSTING.md).
+
+## What changed in 2.6.0
+
+- In **Settings → Voice & audio → Extra volume**, enable microphone boost for up to +45 dB, or enable playback up to 400% for speakers, individual voices and streams. Both switches start off and keep the current levels when enabled. Raise levels gradually. Playback levels multiply, and high gain can distort the sound. Click the readout to reset a slider to 100%.
+- Use **Record 5 seconds** to compare filters with the same private sample. The test pauses call audio. The recording stays in memory until you discard it or leave the page. **Strong** noise removal uses [nnnoiseless](nnnoiseless-LICENSE.txt).
+- You can start and continue screen sharing with your microphone muted or your headphones deafened. Locking Windows or putting the PC to sleep ends the share. Select a quality preset or set resolution and frame rate individually. The bandwidth cap applies when you start a share. Changing the cap during a share requires restarting it.
+- Open the server menu and select **Server folders** to organize the rail. In Direct messages, **Friends** (**People** in the legacy layout) lists contacts and active voice rooms. Ctrl+K also finds people, servers and settings.
+- Drop one large picture into a chat to choose between the original and a smaller copy when compression helps. Select **Play video** to watch a supported MP4 or WebM in the chat. If Windows lacks the codec, save the file and use a local player.
+- **Storage & Downloads** offers a media preview budget and separate options for clearing previews or cached conversations. Saved files, drafts, queued messages and credentials stay intact.
 
 ## Using the installed app and portable previews
 
@@ -10,9 +25,11 @@ Keep the extracted folder together and run `Dorham-2.5-Preview.exe`. Read [START
 - New application shares default to **Application** sound on supported Windows systems. Whole-screen shares start silent. **System audio** must be selected explicitly. Use **480p · 15** for lower bandwidth or switch between 480p, 720p and 1080p during a share.
 - Voice alerts play an ascending tone when someone joins your channel and a descending tone when someone leaves. Adjust the volume or switch voice alerts off under **Notifications**.
 - The right member list shows each online user's round trip to the chat server. Green is under 150 ms, amber is 150 through 299 ms and red starts at 300 ms. A dash means no sample is available. Offline users have no ping. The **Direct** and **Backup** labels describe the current connection. Open connection details for voice packet loss.
-- Leave voice and finish transfers before using **Settings → Windows & overlay → Updates**. On 2.5.0 or 2.5.1, check for updates, download the release, then select **Install and restart**. From 2.5.2 onward, the top bar shows progress and offers **Install now** once verified. Automatic installs count down for 30 seconds when idle. **Later** delays the countdown for an hour in the current session. Turn off automatic installation in Updates to keep downloading without restarting.
+- Leave voice and finish transfers before using **Settings → Updates** (through 2.5.2, **Settings → Windows & overlay → Updates**). On 2.5.0 or 2.5.1, check for updates, download the release, then select **Install and restart**. From 2.5.2 onward, the top bar shows progress and offers **Install now** once verified. Automatic installs count down for 30 seconds when idle. **Later** delays the countdown for an hour in the current session. Turn off automatic installation in Updates to keep downloading without restarting.
 - **Notifications → Show sender and message preview** controls whether Windows alerts include message text.
 - The gear opens account, appearance, voice, privacy, notifications, storage and Windows controls. Choose between the modern and legacy layouts.
+- In 2.5.3, right-click your microphone, headphones or avatar to change input gain and speaker volume. Right-click a voice participant or use the **…** button on their tile to change how loudly you hear them. Drag the slider, use **−** and **+**, or click the percentage to reset to 100%. The speaker icon silences only that source for you. A stream you are watching has a separate volume control.
+- Select the name at the top of a member menu to open their profile. **Manage member** holds server-wide actions for authorized members. Right-click a message for actions, use ↑ or ↓ and Enter to choose one, or press Escape to cancel.
 - Press Ctrl+K to find a conversation, Ctrl+I for unread messages, Ctrl+F to search and Ctrl+U to attach files. Drop files onto chat or paste a screenshot. In a call, choose **Share screen** to select a source and quality.
 - The preview leaves the existing installer and update channel alone. Account actions, messages and permission changes still go to the server you selected.
 
@@ -20,7 +37,7 @@ Keep the extracted folder together and run `Dorham-2.5-Preview.exe`. Read [START
 
 Windows DPAPI protects saved device credentials, pending refresh proofs, conversation snapshots, drafts and the send queue. The client never saves the account password. After one successful sign-in with a saved snapshot, open Dorham offline to read cached conversations, edit drafts and queue text. A lost connection, failed readiness probe or interrupted renewal retains the credential. The server still enforces account revocation and expiry. Explicit device sign-out removes the saved sign-in.
 
-The separate `installed` feature supports the previous client's protected settings format, including an interrupted rotation. It preserves unrelated settings. The previous window placement and overlay are imported on first use. A local download folder can carry over. Tauri preferences and drafts stored only inside WebView2 have no general import path yet. The migration starts with the mic muted. Global voice shortcuts work in other apps and games by default. Change them under **Windows & overlay → Shortcuts**.
+The separate `installed` feature supports the previous client's protected settings format, including an interrupted rotation. It preserves unrelated settings. The previous window placement and overlay are imported on first use. A local download folder can carry over. Tauri preferences and drafts stored only inside WebView2 have no general import path yet. The migration starts with the mic muted. Global voice shortcuts work in other apps and games by default. Change them under **Settings → Shortcuts**.
 
 The official server gets up to 11 seconds per route. A slow start shows a collapsible indicator after 2.5 seconds. Custom deployments connect directly. Trying a different route is blocked during calls, edits and transfers. A failed HTTP request alone should not tear down a working voice connection.
 
@@ -79,7 +96,11 @@ node $verify $window --window --baseline --media --voice --capture
 
 For the profile migration test build a separate debug executable with the `installed` feature and the same x64 target, static CRT and local WebRTC path set by the build script. Copy only that executable to `artifacts/v250/migration-candidate/Dorham-Upgrade-Check.exe`. Do not launch it against a real profile. Run `node apps/desktop-gpui/verify.mjs apps/desktop-gpui/upgrade-test.ps1 --window --upgrade`. It creates a synthetic Tauri-format session, isolates every launch and checks compatibility after a simulated rollback and interrupted renewal. Rebuild the fixture after changing Cargo features.
 
-Only the explicitly selected test `wire::windows_public_readiness` with `DORHAM_PUBLIC_READINESS=yes` checks the real public HTTPS and WebSocket startup. It supplies no account or room information. It is excluded from the local test suite.
+The isolated suite excludes the following opt-in tests. Run each with the compiled test executable using `--ignored --exact <test> --nocapture`. The two public checks supply no account or room information.
+
+- Set `DORHAM_PUBLIC_READINESS=yes` for `wire::windows_public_readiness` to check public HTTPS startup and the first WebSocket frame on both routes.
+- Set `DORHAM_CHECK_PUBLIC_FEED` to `direct` or `backup` for `windows_ui::update::tests::check_public_feed` to validate the live Windows signature and the first 4 KiB of the installer over the selected route.
+- Set `DORHAM_CHECK_CANDIDATE` to the local candidate folder for `windows_ui::update::tests::check_signed_candidate` to check the previous offer, current signature, installer hash and rejection of altered metadata without installing. Both updater tests need the release public key set at compilation.
 
 ## Before distribution
 

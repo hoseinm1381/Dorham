@@ -10,6 +10,37 @@ use std::time::{Duration, Instant};
 use visual::label;
 use widgets::*;
 
+pub(crate) fn persian(key: &str) -> &str {
+    match key {
+        "Add a reaction" => "افزودن واکنش",
+        "Could not read the results. Try again." => "دریافت نتایج ممکن نشد. دوباره تلاش کنید.",
+        "Enter between 2 and 120 characters." => "بین ۲ تا ۱۲۰ نویسه وارد کنید.",
+        "Entire server" => "تمام سرور",
+        "Inbox · Ctrl+I" => "صندوق ورودی · Ctrl+I",
+        "Jump to" => "رفتن به",
+        "Message context" => "پیام‌های پیرامون",
+        "Offline results from this saved conversation." => {
+            "نتایج آفلاین از پیام‌های ذخیره‌شدهٔ این گفتگو"
+        }
+        "Play in default app" => "پخش در برنامهٔ پیش‌فرض",
+        "Preview image" => "پیش‌نمایش تصویر",
+        "Resume" => "ادامه",
+        "Save attachment" => "ذخیرهٔ پیوست",
+        "Saved file unavailable. Download it again." => {
+            "فایل ذخیره‌شده در دسترس نیست. دوباره دانلود کنید."
+        }
+        "Saving…" => "در حال ذخیره…",
+        "Search for a word or phrase" => "جستجوی واژه یا عبارت",
+        "Search for a word or phrase to find a message." => {
+            "برای یافتن پیام، واژه یا عبارتی را جستجو کنید."
+        }
+        "Search messages · Ctrl+F" => "جستجوی پیام‌ها · Ctrl+F",
+        "This channel" => "این کانال",
+        "Waiting to cancel on the server" => "در انتظار لغو در سرور",
+        _ => key,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Search,
@@ -28,12 +59,18 @@ pub struct Browse {
     pub inbox: inbox::Inbox,
     pub recent: Vec<String>,
     pub page: Option<View>,
+    pub overlay_focus: Option<gpui::FocusHandle>,
+    pub menu_position: Point<Pixels>,
+    pub menu_selection: Option<messages::RowAction>,
     pub target: Option<Message>,
     pub query: Option<Entity<InputState>>,
+    saved_search: Option<(Entity<InputState>, bool, bool)>,
     pub results: Vec<Message>,
     pub cursor: Value,
     pub wide: bool,
     pub pending: String,
+    reaction_pending: String,
+    retention: Option<(u64, u64)>,
     pub error: String,
     pub category: String,
     pub pin_ids: HashSet<String>,
@@ -48,13 +85,16 @@ impl Desktop {
     pub fn close_chat_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let s = &mut self.chat.browse;
         s.page = None;
+        s.overlay_focus = None;
         s.inbox = Default::default();
         s.target = None;
         s.error.clear();
         s.results.clear();
         s.cursor = Value::Null;
         s.query = None;
+        s.saved_search = None;
         s.pending.clear();
+        s.reaction_pending.clear();
         if self
             .rooms
             .iter()
@@ -72,24 +112,42 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(page, View::Emoji | View::React)
+            && !self
+                .rooms
+                .iter()
+                .any(|r| r.id == self.current && r.writable)
+        {
+            return;
+        }
         let s = &mut self.chat.browse;
         s.page = Some(page);
+        s.menu_position = w.mouse_position();
+        s.menu_selection = None;
         s.inbox = Default::default();
         s.target = target;
         s.error.clear();
         s.results.clear();
         s.cursor = Value::Null;
         s.pending.clear();
+        s.reaction_pending.clear();
         s.category.clear();
         s.query = None;
+        s.saved_search = None;
         s.wide = false;
         s.filter.clear();
         let hint = match page {
-            View::Switch => Some("Go to a channel, server or direct message"),
+            View::Switch => Some("Search people, channels and servers"),
             View::Search => Some("Search for a word or phrase"),
             View::Emoji | View::React => Some("Find an emoji"),
             _ => None,
         };
+        // Keep typing and Enter out of the composer behind a menu or confirmation.
+        s.overlay_focus = hint.is_none().then(|| {
+            let handle = cx.focus_handle();
+            handle.focus(w, cx);
+            handle
+        });
         if let Some(hint) = hint {
             let hint = self.tr(hint);
             let input = cx.new(|cx| InputState::new(w, cx).placeholder(hint));
@@ -107,9 +165,10 @@ impl Desktop {
                     match this.chat.browse.page {
                         Some(View::Search) => this.search(false, cx),
                         Some(View::Switch) => {
-                            if let Some(r) = this.match_rooms(cx).get(this.chat.browse.inbox.cursor)
+                            if let Some(entry) =
+                                this.switch_entries(cx).get(this.chat.browse.inbox.cursor)
                             {
-                                this.nav_open(r.id.clone(), w, cx)
+                                this.visit_destination(&entry.target, w, cx)
                             }
                         }
                         _ => {}
@@ -124,6 +183,12 @@ impl Desktop {
         }
         if page == View::Pins {
             self.query_messages(format!("/conversations/{}/pins", self.current), false)
+        }
+        if matches!(page, View::Search | View::Pins)
+            && self.chat.synced
+            && self.chat.browse.retention.is_none()
+        {
+            self.request("chat/retention", "GET", "/messages/retention", None);
         }
         cx.notify()
     }
@@ -199,7 +264,7 @@ impl Desktop {
         self.chat.browse.error.clear();
         self.request(&id, "GET", url, None)
     }
-    fn nav_query(&self, cx: &App) -> String {
+    pub(crate) fn nav_query(&self, cx: &App) -> String {
         self.chat
             .browse
             .query
@@ -263,6 +328,21 @@ impl Desktop {
             self.inbox_response(tag, r, cx);
             return;
         }
+        if tag == "chat/retention" {
+            if let Ok(data) = r
+                && let (Some(days), Some(limit)) =
+                    (data["days"].as_u64(), data["messageLimit"].as_u64())
+                && days > 0
+                && limit > 0
+            {
+                self.chat.browse.retention = Some((days, limit));
+                cx.notify();
+            }
+            return;
+        }
+        if tag == self.chat.browse.reaction_pending {
+            self.chat.browse.reaction_pending.clear();
+        }
         if let Some(code) = tag.strip_prefix("chat/card/") {
             if let Some((_, cached)) = self.chat.invites.get_mut(code) {
                 *cached = r.unwrap_or_default();
@@ -323,7 +403,7 @@ impl Desktop {
             } else {
                 self.chat.browse.error = "Could not read the results. Try again.".into()
             }
-        } else if tag.starts_with("chat/change/") {
+        } else if tag.starts_with("chat/change/") || tag.starts_with("chat/react/") {
             if let Ok(m) = serde_json::from_value::<Message>(v["payload"].clone())
                 && m.conversation_id == self.current
             {
@@ -395,14 +475,52 @@ impl Desktop {
         }
     }
     pub fn react(&mut self, m: &Message, emoji: String, w: &mut Window, cx: &mut Context<Self>) {
-        let remove = m.reactions.iter().any(|r| {
-            r["emoji"] == emoji
-                && r["userIds"]
-                    .as_array()
-                    .is_some_and(|v| v.iter().any(|id| id == &self.snapshot.me.id))
-        });
-        self.change_message(&m.id, json!({"emoji":emoji,"removeReaction":remove}));
-        self.close_chat_view(w, cx)
+        if !self.chat.browse.reaction_pending.is_empty() || !safe_key(&m.id) {
+            return;
+        }
+        let Some(current) = self.message_for_action(&m.id, true) else {
+            return;
+        };
+        let remove = emoji::reacted(&current.reactions, &emoji, &self.snapshot.me.id);
+        let body = json!({"emoji":emoji,"removeReaction":remove});
+        if self.chat.browse.page == Some(View::React) && self.preferences.keep_picker_open {
+            let tag = format!("chat/react/{}", uuid::Uuid::new_v4());
+            self.chat.browse.reaction_pending = tag.clone();
+            self.chat.browse.error.clear();
+            self.request(&tag, "PATCH", format!("/messages/{}", m.id), Some(body));
+            cx.notify();
+        } else {
+            self.change_message(&m.id, body);
+            self.close_chat_view(w, cx)
+        }
+    }
+
+    fn pick_emoji(&mut self, code: String, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(m) = self.chat.browse.target.clone() {
+            self.react(&m, code, w, cx);
+            return;
+        }
+        if self.chat.browse.page != Some(View::Emoji)
+            || !self
+                .rooms
+                .iter()
+                .any(|r| r.id == self.current && r.writable)
+        {
+            return;
+        }
+        let editor = self.composer.read(cx);
+        if !emoji::fits(&editor.value(), editor.selected_range(), &code) {
+            self.chat.browse.error = self.tr("Not enough room in this message.").into();
+            cx.notify();
+            return;
+        }
+        self.chat.browse.error.clear();
+        self.composer.update(cx, |x, cx| x.replace(code, w, cx));
+        self.composing(w, cx);
+        if !self.preferences.keep_picker_open {
+            self.close_chat_view(w, cx);
+        }
+        cx.notify();
     }
     pub fn pin(&self, m: &Message, state: bool) {
         if m.conversation_id == self.current && safe_key(&m.id) {
@@ -467,6 +585,8 @@ impl Desktop {
             || self.rt.prompt.is_some()
             || self.files.open
             || self.files.viewer.is_some()
+            || self.files.review_active()
+            || self.files.video.as_ref().is_some_and(|v| v.expanded)
             || self.scroll.max_offset().y + self.scroll.offset().y > px(32.)
             || self
                 .chat
@@ -481,26 +601,6 @@ impl Desktop {
             self.mark_read(&self.current.clone());
         }
     }
-    pub fn match_rooms(&self, cx: &App) -> Vec<&Room> {
-        let q = norm(&self.nav_query(cx));
-        let mut list: Vec<_> = self
-            .rooms
-            .iter()
-            .filter(|r| {
-                let keywords = norm(&format!("{} {}", r.group, r.title));
-                q.split_whitespace().all(|word| keywords.contains(word))
-            })
-            .collect();
-        list.sort_by_key(|r| {
-            self.chat
-                .browse
-                .recent
-                .iter()
-                .position(|k| k == &r.id)
-                .unwrap_or(usize::MAX)
-        });
-        list
-    }
     pub fn inbox_buttons(&self, cx: &Context<Self>, compact: bool) -> Div {
         let unread = self
             .rooms
@@ -509,7 +609,7 @@ impl Desktop {
         row()
             .gap_1()
             .child(
-                control("inbox", "inbox", "Inbox · Ctrl+I", false)
+                control("inbox", "inbox", self.tr("Inbox · Ctrl+I"), false)
                     .relative()
                     .when(unread, |d| {
                         d.child(
@@ -528,13 +628,13 @@ impl Desktop {
             )
             .when(!self.current.is_empty(), |d| {
                 d.child(
-                    control("find", "search", "Search messages · Ctrl+F", false).on_click(
+                    control("find", "search", self.tr("Search messages · Ctrl+F"), false).on_click(
                         cx.listener(|v, _, w, cx| v.chat_view(View::Search, None, w, cx)),
                     ),
                 )
                 .when(!compact, |d| {
                     d.child(
-                        control("pins", "pin", "Pinned messages", false).on_click(
+                        control("pins", "pin", self.tr("Pinned messages"), false).on_click(
                             cx.listener(|v, _, w, cx| v.chat_view(View::Pins, None, w, cx)),
                         ),
                     )
@@ -545,7 +645,7 @@ impl Desktop {
     pub fn render_chat_view(&self, cx: &Context<Self>) -> Stateful<Div> {
         let s = &self.chat.browse;
         let page = s.page.unwrap();
-        use self::View::*;
+        use crate::navigation::View::*;
         let (title, glyph, width) = match page {
             Search => ("Search messages", "search", 610.),
             Pins => ("Pinned messages", "pin", 560.),
@@ -553,14 +653,31 @@ impl Desktop {
             Inbox => ("Inbox", "inbox", 540.),
             Emoji => ("Emoji", "face-grinning", 480.),
             React => ("Add a reaction", "face-slightly-smiling-plus", 480.),
-            Actions => ("Message", "message-square", 372.),
-            Delete => ("Delete this message?", "trash", 390.),
+            Actions => return self.message_menu(cx),
+            Delete => ("Delete message", "trash", 390.),
             Around => ("Message context", "messages-square", 640.),
             Reactions => ("Reactions", "face-grinning", 420.),
         };
         let mut d = sheet(self.tr(title), glyph, width, cx, |v, w, cx| {
             v.close_chat_view(w, cx)
         });
+        if let Some(handle) = &s.overlay_focus {
+            d = d.track_focus(handle);
+        }
+        if matches!(page, Search | Pins) {
+            d = d.child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        chip("search-tab", self.tr("Search messages"), page == Search)
+                            .on_click(cx.listener(|v, _, w, cx| v.finder_tab(View::Search, w, cx))),
+                    )
+                    .child(
+                        chip("pins-tab", self.tr("Pinned messages"), page == Pins)
+                            .on_click(cx.listener(|v, _, w, cx| v.finder_tab(View::Pins, w, cx))),
+                    ),
+            );
+        }
         if let Some(q) = &s.query {
             d = d.child(
                 row()
@@ -569,23 +686,23 @@ impl Desktop {
                         div()
                             .min_w_0()
                             .flex_1()
-                            .child(Input::new(q).aria_label(title)),
+                            .child(Input::new(q).aria_label(self.tr(title))),
                     )
                     .when(page == Search, |d| {
                         d.child(
-                            button("submit", "Search", true)
+                            button("submit", self.tr("Search"), true)
                                 .on_click(cx.listener(|v, _, _, cx| v.search(false, cx))),
                         )
                     }),
             );
         }
         if !s.error.is_empty() {
-            d = d.child(muted(s.error.clone()).text_color(rgb(0xffc68a)))
+            d = d.child(muted(self.tr_diagnostic(&s.error)).text_color(rgb(0xffc68a)))
         }
         if let Some(m) = s
             .target
             .as_ref()
-            .filter(|_| matches!(page, Actions | Delete | Reactions))
+            .filter(|_| matches!(page, Delete | Reactions))
         {
             d = d.child(
                 column()
@@ -603,31 +720,35 @@ impl Desktop {
                 if page == Search && !self.server.is_empty() && self.chat.synced {
                     d = d.child(
                         row()
-                            .child(chip("here", "This channel", !s.wide).on_click(cx.listener(
-                                |v, _, _, cx| {
+                            .child(chip("here", self.tr("This channel"), !s.wide).on_click(
+                                cx.listener(|v, _, _, cx| {
                                     v.chat.browse.wide = false;
                                     v.reset_search(cx)
-                                },
-                            )))
-                            .child(chip("everywhere", "Entire server", s.wide).on_click(
-                                cx.listener(|v, _, _, cx| {
-                                    v.chat.browse.wide = true;
-                                    v.reset_search(cx)
                                 }),
-                            )),
+                            ))
+                            .child(
+                                chip("everywhere", self.tr("Entire server"), s.wide).on_click(
+                                    cx.listener(|v, _, _, cx| {
+                                        v.chat.browse.wide = true;
+                                        v.reset_search(cx)
+                                    }),
+                                ),
+                            ),
                     );
                 }
                 if !s.pending.is_empty() {
-                    d = d.child(muted("Loading…"))
+                    d = d.child(muted(self.tr("Loading…")))
                 } else if s.results.is_empty() && s.error.is_empty() {
                     d = d.child(
-                        muted(if page == Pins {
+                        muted(self.tr(if page == Pins {
                             "No pinned messages yet."
                         } else if s.filter.is_empty() {
                             "Search for a word or phrase to find a message."
+                        } else if !s.cursor.is_null() {
+                            "No matches in this part of the history."
                         } else {
-                            "No matching messages."
-                        })
+                            "No messages found."
+                        }))
                         .py_3(),
                     )
                 }
@@ -677,22 +798,40 @@ impl Desktop {
                                             .child(label(time_label(m.created_at)))
                                             .child(label(room).truncate()),
                                     )
-                                    .child(div().min_w_0().child(if m.content.is_empty() {
-                                        summary(m)
-                                    } else {
-                                        m.content.clone()
-                                    })),
+                                    .when(
+                                        !around
+                                            || !m.content.is_empty()
+                                            || m.attachments.is_empty()
+                                            || m.deleted,
+                                        |d| {
+                                            d.child(div().min_w_0().child(if m.deleted {
+                                                self.tr("Message deleted").to_owned()
+                                            } else if around {
+                                                m.content.clone()
+                                            } else {
+                                                summary(m).chars().take(240).collect()
+                                            }))
+                                        },
+                                    )
+                                    .when(around && !m.deleted, |d| {
+                                        d.children(m.attachments.iter().enumerate().map(
+                                            |(i, f)| {
+                                                div()
+                                                    .id(("context-file", i))
+                                                    .child(self.attachment(f, cx))
+                                            },
+                                        ))
+                                    }),
                             )
                             .when(
                                 page == Pins && (self.moderate_here() || self.server.is_empty()),
                                 |d| {
                                     d.child(
-                                        control("remove-pin", "pin-off", "Unpin", false).on_click(
-                                            cx.listener(move |v, _, _, cx| {
+                                        control("remove-pin", "pin-off", self.tr("Unpin"), false)
+                                            .on_click(cx.listener(move |v, _, _, cx| {
                                                 cx.stop_propagation();
                                                 v.pin(&unpin, false)
-                                            }),
-                                        ),
+                                            })),
                                     )
                                 },
                             )
@@ -705,40 +844,74 @@ impl Desktop {
                 }
                 if page == Search && !s.cursor.is_null() && s.pending.is_empty() {
                     d = d.child(
-                        button("more-results", "More results", false)
+                        button("more-results", self.tr("Search older messages"), false)
                             .on_click(cx.listener(|v, _, _, cx| v.search(true, cx))),
                     )
                 }
+                if page != Around
+                    && let Some((days, count)) = s.retention
+                {
+                    d=d.child(muted(self.tr("Messages are kept for up to {days} days. The server can also remove older messages when it reaches {count} stored messages.")
+                        .replace("{days}",&days.to_string()).replace("{count}",&count.to_string())));
+                }
             }
             Emoji | React => {
+                let keep = self.preferences.keep_picker_open;
+                let message = s
+                    .target
+                    .as_ref()
+                    .and_then(|target| self.message_for_action(&target.id, true));
+                let selected = |code: &str| {
+                    message
+                        .is_some_and(|m| emoji::reacted(&m.reactions, code, &self.snapshot.me.id))
+                };
                 let mut categories = row().flex_wrap();
                 for (key, name) in [
-                    ("", "All"),
-                    ("expressions", "Faces"),
+                    ("", "All emojis"),
+                    ("expressions", "Expressions"),
                     ("reactions", "Reactions"),
                     ("gaming", "Gaming"),
-                    ("dorham-exclusive", "Dorham"),
+                    ("dorham-exclusive", "Only Dorham"),
                 ] {
                     categories = categories.child(
-                        chip(format!("cat-{key}"), name, s.category == key).on_click(cx.listener(
-                            move |v, _, _, cx| {
+                        chip(format!("cat-{key}"), self.tr(name), s.category == key).on_click(
+                            cx.listener(move |v, _, _, cx| {
                                 v.chat.browse.category = key.into();
                                 cx.notify()
-                            },
-                        )),
+                            }),
+                        ),
                     );
                 }
                 if self.picker_items(page == React).next().is_some() {
                     categories = categories.child(
-                        chip("cat-custom", "Custom", s.category == "custom").on_click(cx.listener(
-                            |v, _, _, cx| {
-                                v.chat.browse.category = "custom".into();
-                                cx.notify()
-                            },
-                        )),
+                        chip(
+                            "cat-custom",
+                            self.tr("Custom packs"),
+                            s.category == "custom",
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.chat.browse.category = "custom".into();
+                            cx.notify()
+                        })),
                     );
                 }
-                d = d.child(categories);
+                d = d.child(categories).child(
+                    row()
+                        .flex_wrap()
+                        .child(
+                            chip("keep-open", self.tr("Keep picker open"), keep)
+                                .when(keep, |d| d.child(" ✓"))
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.preferences.keep_picker_open =
+                                        !v.preferences.keep_picker_open;
+                                    v.save_local(cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .when(!s.reaction_pending.is_empty(), |d| {
+                            d.child(muted(self.tr("Saving…")))
+                        }),
+                );
                 let q = norm(&self.nav_query(cx));
                 let mut grid = row().gap_1().flex_wrap().flex_none();
                 let mut any = false;
@@ -746,8 +919,9 @@ impl Desktop {
                     if !s.category.is_empty() && e.category != s.category {
                         continue;
                     }
+                    let title = format!("{} · {}", self.tr(e.label.as_str()), e.code());
                     if !q.is_empty() {
-                        let terms = norm(&format!("{} {} {}", e.label, e.id, e.tags.join(" ")));
+                        let terms = norm(&format!("{} {} {}", e.label, title, e.tags.join(" ")));
                         if !q.split_whitespace().all(|word| terms.contains(word)) {
                             continue;
                         }
@@ -756,20 +930,26 @@ impl Desktop {
                     grid = grid.child(
                         row()
                             .id(("emoji", idx))
+                            .when(selected(&e.reaction()), |d| {
+                                d.bg(rgb(0x444778)).border_1().border_color(rgb(0x8e92ff))
+                            })
                             .size(px(44.))
                             .rounded_md()
                             .justify_center()
                             .cursor_pointer()
                             .hover(|d| d.bg(rgb(0x3e4151)))
-                            .tooltip(move |w, cx| Tooltip::new(e.label.clone()).build(w, cx))
+                            .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
                             .child(e.render(32.))
                             .on_click(cx.listener(move |v, _, w, cx| {
-                                if let Some(m) = v.chat.browse.target.clone() {
-                                    v.react(&m, e.reaction(), w, cx)
-                                } else {
-                                    v.close_chat_view(w, cx);
-                                    v.composer.update(cx, |x, cx| x.insert(e.code(), w, cx));
-                                }
+                                v.pick_emoji(
+                                    if page == React {
+                                        e.reaction()
+                                    } else {
+                                        e.code()
+                                    },
+                                    w,
+                                    cx,
+                                )
                             })),
                     )
                 }
@@ -790,12 +970,16 @@ impl Desktop {
                         let usable = item["usable"] == true;
                         let mut title = panels::text(item, "label").to_owned();
                         if !usable {
-                            title.push_str(" · Locked")
+                            title.push_str(" · ");
+                            title.push_str(self.tr("Locked"));
                         }
                         any = true;
                         grid = grid.child(
                             row()
                                 .id(("custom-emoji", idx))
+                                .when(selected(&code), |d| {
+                                    d.bg(rgb(0x444778)).border_1().border_color(rgb(0x8e92ff))
+                                })
                                 .size(px(44.))
                                 .rounded_md()
                                 .justify_center()
@@ -814,14 +998,7 @@ impl Desktop {
                                 .when(usable, |d| {
                                     d.cursor_pointer().hover(|d| d.bg(rgb(0x3e4151))).on_click(
                                         cx.listener(move |v, _, w, cx| {
-                                            if let Some(m) = v.chat.browse.target.clone() {
-                                                v.react(&m, code.clone(), w, cx)
-                                            } else {
-                                                v.close_chat_view(w, cx);
-                                                v.composer.update(cx, |x, cx| {
-                                                    x.insert(code.clone(), w, cx)
-                                                });
-                                            }
+                                            v.pick_emoji(code.clone(), w, cx)
                                         }),
                                     )
                                 }),
@@ -831,149 +1008,10 @@ impl Desktop {
                 if any {
                     d = d.child(grid)
                 } else {
-                    d = d.child(muted("No emojis match your search."))
+                    d = d.child(muted(self.tr("No emojis found.")))
                 }
             }
-            Actions => {
-                if let Some(m) = &s.target {
-                    let item = m.clone();
-                    let writable = self
-                        .rooms
-                        .iter()
-                        .any(|r| r.id == self.current && r.writable);
-                    let own = self.snapshot.me.id == m.author.id;
-                    let moderate = self.moderate_here();
-                    if writable && !m.deleted {
-                        let target = m.clone();
-                        let editing = m.clone();
-                        d = d
-                            .child(
-                                option("reply", "reply", "Reply", false).on_click(cx.listener(
-                                    move |v, _, w, cx| v.message_context(&item, false, w, cx),
-                                )),
-                            )
-                            .child(
-                                option(
-                                    "reaction",
-                                    "face-slightly-smiling-plus",
-                                    "Add reaction",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |v, _, w, cx| {
-                                        v.chat_view(React, Some(target.clone()), w, cx)
-                                    },
-                                )),
-                            );
-                        if own && !m.content.is_empty() {
-                            d = d.child(option("edit", "pencil", "Edit message", false).on_click(
-                                cx.listener(move |v, _, w, cx| {
-                                    v.message_context(&editing, true, w, cx)
-                                }),
-                            ))
-                        }
-                        if self.server.is_empty() || moderate {
-                            let target = m.clone();
-                            let can_pin = !s.pin_ids.contains(&m.id);
-                            d = d.child(
-                                option(
-                                    "pin",
-                                    if can_pin { "pin" } else { "pin-off" },
-                                    if can_pin {
-                                        "Pin message"
-                                    } else {
-                                        "Unpin message"
-                                    },
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |v, _, w, cx| {
-                                        v.close_chat_view(w, cx);
-                                        v.pin(&target, can_pin)
-                                    },
-                                )),
-                            )
-                        }
-                    }
-                    if !m.deleted {
-                        let key = m.id.clone();
-                        let channel = m.conversation_id.clone();
-                        let marked = s.flagged.get(&channel) == Some(&key);
-                        let href = format!(
-                            "{}/?conversation={}&message={}",
-                            self.origin,
-                            encoded(&channel),
-                            encoded(&key)
-                        );
-                        d = d
-                            .child(
-                                option(
-                                    "flag",
-                                    "bookmark",
-                                    if marked {
-                                        "Clear unread marker"
-                                    } else {
-                                        "Mark unread in Inbox"
-                                    },
-                                    marked,
-                                )
-                                .on_click(cx.listener(
-                                    move |v, _, w, cx| {
-                                        if marked {
-                                            v.chat.browse.flagged.remove(&channel);
-                                        } else {
-                                            v.chat
-                                                .browse
-                                                .flagged
-                                                .insert(channel.clone(), key.clone());
-                                        }
-                                        v.save_local(cx);
-                                        v.close_chat_view(w, cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                option("copy-link", "link", "Copy message link", false).on_click(
-                                    cx.listener(move |v, _, w, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            href.clone(),
-                                        ));
-                                        v.close_chat_view(w, cx)
-                                    }),
-                                ),
-                            );
-                    }
-                    if !m.reactions.is_empty() {
-                        let item = m.clone();
-                        d = d.child(
-                            option("reactors", "users", "View reactions", false).on_click(
-                                cx.listener(move |v, _, w, cx| {
-                                    v.chat_view(Reactions, Some(item.clone()), w, cx)
-                                }),
-                            ),
-                        )
-                    }
-                    if !m.content.is_empty() {
-                        let text = m.content.clone();
-                        d = d.child(option("copy", "copy", "Copy text", false).on_click(
-                            cx.listener(move |v, _, w, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                v.close_chat_view(w, cx)
-                            }),
-                        ))
-                    }
-                    if writable && !m.deleted && (own || moderate) {
-                        let item = m.clone();
-                        d = d.child(separator()).child(
-                            option("remove", "trash", "Delete message", false)
-                                .text_color(rgb(0xff818d))
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    v.chat_view(Delete, Some(item.clone()), w, cx)
-                                })),
-                        )
-                    }
-                }
-            }
+            Actions => unreachable!(),
             Reactions => {
                 if let Some(m) = &s.target {
                     for group in &m.reactions {
@@ -991,29 +1029,59 @@ impl Desktop {
                 if let Some(m) = &s.target {
                     let id = m.id.clone();
                     d = d
-                        .child(muted(
+                        .child(muted(self.tr(
                             "The message and its attachments will be removed for everyone.",
-                        ))
+                        )))
                         .child(
                             row()
                                 .justify_end()
                                 .child(
-                                    button("keep", "Cancel", false).on_click(
+                                    button("keep", self.tr("Cancel"), false).on_click(
                                         cx.listener(|v, _, w, cx| v.close_chat_view(w, cx)),
                                     ),
                                 )
-                                .child(danger("delete", "Delete message").on_click(cx.listener(
-                                    move |v, _, w, cx| {
-                                        v.change_message(&id, json!({"delete":true}));
+                                .child(danger("delete", self.tr("Delete message")).on_click(
+                                    cx.listener(move |v, _, w, cx| {
+                                        if v.can_delete_message(&id) {
+                                            v.change_message(&id, json!({"delete":true}));
+                                        }
                                         v.close_chat_view(w, cx)
-                                    },
-                                ))),
+                                    }),
+                                )),
                         );
                 }
             }
         }
         overlay("chat-overlay").child(d)
     }
+    fn finder_tab(&mut self, page: View, w: &mut Window, cx: &mut Context<Self>) {
+        let s = &mut self.chat.browse;
+        if s.page == Some(page) {
+            return;
+        }
+        if page == View::Pins {
+            let saved = s.query.take().map(|q| (q, s.wide, !s.filter.is_empty()));
+            self.chat_view(page, None, w, cx);
+            self.chat.browse.saved_search = saved;
+        } else if let Some((q, wide, searched)) = s.saved_search.take() {
+            s.page = Some(View::Search);
+            s.wide = wide;
+            s.pending.clear();
+            s.results.clear();
+            s.error.clear();
+            s.cursor = Value::Null;
+            s.overlay_focus = None;
+            q.update(cx, |v, cx| v.focus(w, cx));
+            s.query = Some(q);
+            if searched {
+                self.search(false, cx);
+            }
+            cx.notify();
+        } else {
+            self.chat_view(page, None, w, cx);
+        }
+    }
+
     fn reset_search(&mut self, cx: &mut Context<Self>) {
         self.chat.browse.results.clear();
         self.chat.browse.pending.clear();
@@ -1068,13 +1136,25 @@ impl Desktop {
         if self.me.is_none() {
             return;
         }
-        if self.mention_shortcut(ev, w, cx) {
+        if self.files.review_active() {
+            if key.key == "escape" {
+                self.files.cancel_review();
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.video_key(&key.key, cx)
+            || self.activity_shortcut(ev, cx)
+            || self.message_menu_key(ev, w, cx)
+            || self.mention_shortcut(ev, w, cx)
+        {
             cx.stop_propagation();
             return;
         }
         if self.chat.browse.page == Some(View::Switch) && matches!(key.key.as_str(), "up" | "down")
         {
-            let n = self.match_rooms(cx).len();
+            let n = self.switch_entries(cx).len();
             if n > 0 {
                 let b = &mut self.chat.browse.inbox;
                 b.cursor = if key.key == "up" {

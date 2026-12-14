@@ -115,6 +115,229 @@ pub(super) fn persian(key: &str) -> &str {
         return value.as_str();
     }
     match key {
+        "Microphone privacy" => "دسترسی به میکروفون",
+        "Default" => "پیش‌فرض",
+        "Choose the original or a smaller image before uploading, and play supported videos in chat." => {
+            "قبل از بارگذاری، تصویر اصلی یا نسخهٔ کم‌حجم را انتخاب کنید و ویدیوهای پشتیبانی‌شده را در گفتگو پخش کنید."
+        }
+        "Loading video…" => "در حال بارگیری ویدیو…",
+        "Close video" => "بستن ویدیو",
+        "No audio" => "بدون صدا",
+        "Expand video" => "بزرگ کردن ویدیو",
+        "Restore video" => "بازگرداندن اندازهٔ ویدیو",
+        "Play video" => "پخش ویدیو",
+        "Reconnect to play this video." => "برای پخش این ویدیو دوباره متصل شوید.",
+        "Can’t play this video here. Save it and open it in a video player." => {
+            "پخش این ویدیو در اینجا ممکن نیست. آن را ذخیره و در پخش‌کنندهٔ ویدیو باز کنید."
+        }
+        "The file changed. Remove it and attach it again." => {
+            "فایل تغییر کرده است. آن را حذف و دوباره پیوست کنید."
+        }
+        "Set up later" => "بعداً تنظیم می‌کنم",
+        "Save your recovery codes" => "کدهای بازیابی خود را ذخیره کنید",
+        "Keep these codes somewhere safe. Each works once and is shown only now." => {
+            "کدها را جای امنی نگه دارید. هر کد یک‌بار مصرف است و تنها اکنون نمایش داده می‌شود."
+        }
+        "Save recovery codes so you can reset a forgotten password." => {
+            "برای بازنشانی رمز فراموش‌شده، کدهای بازیابی را ذخیره کنید."
+        }
+        "Try your mic privately and adjust noise removal, clarity and extra volume in Voice & audio." => {
+            "در بخش صدا و مکالمه، میکروفون را خصوصی آزمایش و حذف نویز، وضوح و تقویت بیشتر را تنظیم کنید."
+        }
+        "Group servers into folders and use Ctrl+K to find people, spaces and settings." => {
+            "سرورها را در پوشه‌ها گروه‌بندی کنید و با Ctrl+K افراد، سرورها و تنظیمات را پیدا کنید."
+        }
+        "Choose a screen sharing preset, adjust bandwidth and control a stream from the Mini Player." => {
+            "کیفیت و پهنای باند اشتراک صفحه را انتخاب کنید و پخش را از پخش‌کنندهٔ کوچک کنترل کنید."
+        }
+        "Windows now stops your share when you lock your PC or put it to sleep." => {
+            "با قفل شدن یا به خواب رفتن رایانه، اشتراک صفحه متوقف می‌شود."
+        }
+        "Audio software credits" => "مجوز نرم‌افزار پردازش صدا",
+        "Windows sound settings" => "تنظیمات صدای ویندوز",
+        "Private audio check" => "آزمایش خصوصی صدا",
+        "Recording locally" => "در حال ضبط روی این دستگاه",
+        "Playing locally" => "در حال پخش روی این دستگاه",
+        "Record 5 seconds" => "ضبط ۵ ثانیه",
+        "Tests pause call audio. Recordings stay on this PC until you close this page." => {
+            "هنگام آزمایش، صدای تماس موقتاً قطع می‌شود. ضبط فقط تا بستن این صفحه روی دستگاه می‌ماند."
+        }
+        "Only you can hear this test. Call audio is paused." => {
+            "فقط شما این آزمایش را می‌شنوید. صدای تماس موقتاً قطع است."
+        }
+        "Discard recording" => "حذف صدای ضبط‌شده",
+        "Adjust the controls and play again to compare." => {
+            "برای مقایسه، تنظیمات را تغییر دهید و دوباره پخش کنید."
+        }
+        "Strong mode filters more background noise and uses more CPU." => {
+            "حالت قوی نویز بیشتری را حذف می‌کند و پردازنده را بیشتر به‌کار می‌گیرد."
+        }
+        "Extra volume" => "تقویت بیشتر صدا",
+        "Allow playback up to 400%" => "امکان افزایش صدای پخش تا ۴۰۰٪",
+        "Raise volume gradually. Speaker and individual volume multiply." => {
+            "صدا را کم‌کم زیاد کنید. بلندی صدای بلندگو و هر فرد در هم ضرب می‌شوند."
+        }
+        "Applies to your speakers, individual voices and streams." => {
+            "برای بلندگو، صدای هر فرد و پخش زنده کاربرد دارد."
+        }
+        "No sound data from this device." => "داده‌ای از این دستگاه صوتی دریافت نشد.",
+        "The audio check stopped unexpectedly." => "آزمایش صدا به‌طور غیرمنتظره متوقف شد.",
+        "The audio output did not respond." => "دستگاه پخش صدا پاسخ نداد.",
+        "Fit entire screen" => "نمایش کل صفحه",
+        "Fill and crop" => "پر کردن و برش",
+        "Exit full screen" => "خروج از تمام‌صفحه",
+        "Expand call" => "بزرگ کردن تماس",
+        "Restore call layout" => "بازگشت به نمای تماس",
+        "Show participants" => "نمایش شرکت‌کنندگان",
+        "Hide participants" => "پنهان کردن شرکت‌کنندگان",
+        "Reset volume to 100%" => "بازنشانی صدا به ۱۰۰٪",
+        "Return to call" => "بازگشت به تماس",
+        "Change" => "تغییر",
+        "Chat" => "گفتگو",
+        "Leave" => "خروج",
+        "Mute for me" => "بی‌صدا برای من",
+        "Unmute for me" => "فعال کردن صدا برای من",
+        "The message and its attachments will be removed for everyone." => {
+            "این پیام و پیوست‌هایش برای همه حذف می‌شوند."
+        }
+        "Voice & calls" => "صدا و تماس‌ها",
+        "Shortcuts" => "میانبرها",
+        "Voice overlay" => "پوشش صوتی بازی",
+        "Startup & tray" => "راه‌اندازی و ناحیه اعلان",
+        "Updates" => "به‌روزرسانی‌ها",
+        "About Dorham" => "درباره دورهم",
+        "Preferences" => "ترجیحات",
+        "Account" => "حساب",
+        "Changes saved." => "تغییرات ذخیره شد.",
+        "Save or discard your changes before switching sections." => {
+            "پیش از تغییر بخش، تغییرات را ذخیره یا لغو کنید."
+        }
+        "Discard changes" => "لغو تغییرات",
+        "Save changes" => "ذخیره تغییرات",
+        "Reset shortcuts" => "بازنشانی میانبرها",
+        "Reset overlay" => "بازنشانی پوشش",
+        "Show overlay during calls" => "نمایش پوشش هنگام تماس",
+        "Active speakers only" => "فقط گویندگان فعال",
+        "Use a windowed or borderless game." => "بازی را در حالت پنجره‌ای یا بدون حاشیه اجرا کنید.",
+        "Refresh devices" => "تازه‌سازی دستگاه‌ها",
+        "Selected device unavailable" => "دستگاه انتخاب‌شده در دسترس نیست",
+        "Microphone processing" => "پردازش میکروفون",
+        "Filter quiet sounds" => "حذف صداهای ضعیف",
+        "Levels" => "سطح صدا",
+        "Reset input gain to 100%" => "بازنشانی تقویت صدای ورودی به ۱۰۰٪",
+        "Right-click a voice tile or a name for quick actions and volume." => {
+            "برای دسترسی سریع به گزینه‌ها و تنظیم صدا، روی کاشی تماس یا نام کاربر راست‌کلیک کنید."
+        }
+        "Find Shortcuts, Voice overlay and Updates directly in Settings." => {
+            "از بخش تنظیمات مستقیماً به میانبرها، پوشش صوتی بازی و به‌روزرسانی‌ها بروید."
+        }
+        "Adjust your microphone and speakers with sliders in Voice & audio." => {
+            "در بخش صدا و مکالمه، میکروفون و بلندگوها را با نوار لغزنده تنظیم کنید."
+        }
+        "Follow update progress at the top of the window and restart automatically when idle." => {
+            "پیشرفت به‌روزرسانی را بالای پنجره ببینید و هنگام بیکاری، برنامه را خودکار راه‌اندازی مجدد کنید."
+        }
+        "Listen for people joining and leaving voice, and share at 480p and 15 fps." => {
+            "ورود و خروج افراد را با اعلان صوتی بشنوید و صفحه را با کیفیت ۴۸۰ و نرخ ۱۵ فریم بر ثانیه به اشتراک بگذارید."
+        }
+        "Set Caps Lock and numpad shortcuts. Find recent direct messages first." => {
+            "کلید Caps Lock و کلیدهای عددی را به‌عنوان میانبر تنظیم کنید. جدیدترین گفتگوهای خصوصی در بالای فهرست قرار دارند."
+        }
+        "Preview unavailable" => "پیش‌نمایش در دسترس نیست",
+        "Follow Dorham" => "همراه دورهم",
+        "Classic" => "کلاسیک",
+        "Pills" => "کپسولی",
+        "Tiles" => "کاشی‌ها",
+        "Round avatars" => "آواتارهای گرد",
+        "Soft squares" => "مربع با گوشه‌های گرد",
+        "Scale" => "مقیاس",
+        "Opacity" => "کدری",
+        "Top left" => "بالا چپ",
+        "Top right" => "بالا راست",
+        "Bottom left" => "پایین چپ",
+        "Bottom right" => "پایین راست",
+        "Position" => "موقعیت",
+        "Display" => "نمایشگر",
+        "Saved display disconnected. The overlay follows Dorham until it returns." => {
+            "نمایشگر ذخیره‌شده قطع شده است. تا اتصال دوبارهٔ آن، پوشش همراه دورهم می‌ماند."
+        }
+        "Microphone mode" => "حالت میکروفون",
+        "Open mic" => "میکروفون باز",
+        "Push to talk" => "نگه داشتن برای صحبت",
+        "Toggle to talk" => "فشردن برای صحبت",
+        "Hold to speak" => "نگه داشتن برای صحبت",
+        "Toggle microphone" => "تغییر وضعیت میکروفون",
+        "Join muted. Release the shortcut to mute again." => {
+            "با میکروفون خاموش وارد شوید. با رها کردن کلید، میکروفون دوباره خاموش می‌شود."
+        }
+        "Press to toggle your mic. Voice channels keep your last choice." => {
+            "با فشردن کلید، میکروفون را روشن یا خاموش کنید. کانال‌های صوتی آخرین انتخاب شما را حفظ می‌کنند."
+        }
+        "Mute and deafen shortcuts" => "میانبرهای قطع میکروفون و صدای دریافتی",
+        "Mute / unmute" => "قطع یا وصل میکروفون",
+        "Deafen / undeafen" => "قطع یا وصل صدای دریافتی",
+        "Global shortcuts · work in games and other apps" => {
+            "میانبرهای سراسری در بازی‌ها و سایر برنامه‌ها"
+        }
+        "Press a key or combination now. Escape cancels." => {
+            "یک کلید یا ترکیبی از کلیدها را فشار دهید. برای لغو، Escape بزنید."
+        }
+        "Shortcuts only work when Dorham is in focus." => {
+            "میانبرها فقط وقتی پنجره دورهم فعال است کار می‌کنند."
+        }
+        "Click a shortcut to change it. Try Caps Lock, −, * or /. Numpad keys are separate." => {
+            "برای تغییر میانبر روی آن کلیک کنید. از Caps Lock یا − و * و / استفاده کنید. کلیدهای عددی جدا هستند."
+        }
+        "Closing the window quits Dorham and disconnects voice." => {
+            "بستن پنجره باعث خروج از دورهم و قطع تماس می‌شود."
+        }
+        "Your mic stays on or off when you leave, rejoin or switch voice channels. Push to talk still requires a fresh press." => {
+            "هنگام خروج، ورود دوباره یا تغییر کانال صوتی، میکروفون روشن یا خاموش می‌ماند. برای صحبت با نگه داشتن کلید باید دوباره آن را فشار دهید."
+        }
+        "Closing the window now keeps Dorham in the tray by default. Change this in Startup & tray." => {
+            "با بستن پنجره، دورهم به‌طور پیش‌فرض در ناحیه اعلان می‌ماند. این گزینه را در بخش راه‌اندازی و ناحیه اعلان تغییر دهید."
+        }
+        "During calls" => "هنگام تماس",
+        "Always" => "همیشه",
+        "Never" => "هرگز",
+        "When hidden, Dorham stays connected. Right-click its tray icon to reopen, manage voice or quit." => {
+            "دورهم هنگام پنهان شدن متصل می‌ماند. برای باز کردن، مدیریت صدا یا خروج، روی نماد آن کنار ساعت راست‌کلیک کنید."
+        }
+        "The tray icon is unavailable. Closing the window will quit Dorham." => {
+            "نماد ناحیه اعلان در دسترس نیست. با بستن پنجره از دورهم خارج می‌شوید."
+        }
+        "Start Dorham when I sign in to Windows" => "اجرای دورهم هنگام ورود به ویندوز",
+        "Copy diagnostics" => "کپی اطلاعات عیب‌یابی",
+        "No names, messages or sign-in data." => "بدون نام، پیام یا اطلاعات ورود.",
+        "Connection" => "اتصال",
+        "Keep Dorham in the tray when I close the window" => {
+            "با بستن پنجره، دورهم در ناحیه اعلان باقی بماند"
+        }
+        "Check and download automatically" => "بررسی و دانلود خودکار",
+        "Install after a 30-second countdown when idle" => {
+            "نصب در صورت بیکاری پس از شمارش معکوس ۳۰ ثانیه‌ای"
+        }
+        "Dorham verifies each download. Calls and transfers pause updates." => {
+            "دورهم هر دانلود را بررسی می‌کند. تماس‌ها و انتقال فایل به‌روزرسانی را متوقف می‌کنند."
+        }
+        "Close settings to start the automatic restart countdown, or install now." => {
+            "برای آغاز شمارش معکوس، تنظیمات را ببندید یا همین حالا نصب کنید."
+        }
+        "Pause download" => "توقف موقت دانلود",
+        "Reconnect to the official Dorham server to check for updates." => {
+            "برای بررسی به‌روزرسانی‌ها دوباره به سرور رسمی دورهم متصل شوید."
+        }
+        "Save your settings before restarting Dorham." => {
+            "پیش از راه‌اندازی مجدد دورهم تنظیمات را ذخیره کنید."
+        }
+        "Updates pause during calls, transfers and pending messages." => {
+            "هنگام تماس، انتقال فایل یا انتظار ارسال پیام، به‌روزرسانی متوقف می‌شود."
+        }
+        "Install and restart" => "نصب و راه‌اندازی مجدد",
+        "Resume download" => "ادامه دانلود",
+        "Download update" => "دانلود به‌روزرسانی",
+        "Check for updates" => "بررسی به‌روزرسانی‌ها",
+        "Dorham for Windows" => "دورهم برای ویندوز",
         "Settings" => "تنظیمات",
         "Save as…" => "ذخیره به نام…",
         "Copy codes" => "کپی کدها",
@@ -272,6 +495,25 @@ pub(super) fn persian(key: &str) -> &str {
         "Point on the stream" => "اشاره روی صفحهٔ اشتراکی",
         "Toggle fit or fill" => "تغییر بین نمایش کامل و پر کردن کادر",
         "Mini Player" => "پخش‌کنندهٔ کوچک",
+        "Save data" => "مصرف کمتر",
+        "Balanced" => "متعادل",
+        "High quality" => "کیفیت بالا",
+        "Full HD" => "فول اچ‌دی",
+        "Bandwidth" => "پهنای باند",
+        "30 fps is unavailable on this sharing slot." => {
+            "در این نوبت اشتراک‌گذاری، نرخ ۳۰ فریم بر ثانیه در دسترس نیست."
+        }
+        "Server limit for video and shared sound: {rate} kbps" => {
+            "سقف سرور برای تصویر و صدای اشتراکی {rate} کیلوبیت بر ثانیه است."
+        }
+        "Restart sharing to change bandwidth." => {
+            "برای تغییر پهنای باند، اشتراک‌گذاری را دوباره شروع کنید."
+        }
+        "Restore stream" => "بازگشت به پخش",
+        "No video yet. Check your connection or reopen the stream." => {
+            "تصویری دریافت نشد. اتصال را بررسی کنید یا پخش را دوباره باز کنید."
+        }
+        "Video interrupted. Showing the last frame." => "پخش قطع شده است. آخرین تصویر را می‌بینید.",
         "Hide preview" => "پنهان کردن پیش‌نمایش",
         "Stop watching" => "پایان تماشا",
         "Video" => "تصویر",
@@ -349,6 +591,14 @@ pub(super) fn persian(key: &str) -> &str {
         "View transfers" => "مشاهدهٔ انتقال‌ها",
         "Saved on this device" => "ذخیره شده روی این دستگاه",
         "Image cache" => "حافظهٔ موقت تصاویر",
+        "Only offline copies in listed conversations are cleared. Drafts and queued messages stay on this device." => {
+            "فقط نسخه‌های آفلاین گفت‌وگوهای فهرست‌شده پاک می‌شوند. پیش‌نویس‌ها و پیام‌های در صف روی دستگاه می‌مانند."
+        }
+        "Some cached messages were left untouched." => {
+            "برخی پیام‌های ذخیره‌شده بدون تغییر باقی ماندند."
+        }
+        "Could not access this account’s cache." => "دسترسی به حافظهٔ موقت این حساب ممکن نشد.",
+        "Could not save your storage settings." => "تنظیمات حافظه ذخیره نشد.",
         "Clear image previews" => "پاک کردن پیش‌نمایش تصاویر",
         "Your account, chats, drafts and pending messages stay on this device." => {
             "حساب، گفتگوها، پیش‌نویس‌ها و پیام‌های در انتظار شما در این دستگاه باقی می‌مانند."
@@ -375,6 +625,9 @@ pub(super) fn persian(key: &str) -> &str {
         "Account settings" => "تنظیمات حساب",
         "Choose a picture" => "انتخاب تصویر",
         "Use previous picture" => "استفاده از تصویر قبلی",
+        "Choose a profile picture from a compact grid or upload your own at the top." => {
+            "از میان تصاویر کوچک‌تر عکس پروفایل خود را انتخاب کنید یا از بالای صفحه عکس دلخواهتان را بارگذاری کنید."
+        }
         "New recovery codes" => "کدهای بازیابی جدید",
         "Setup code" => "کد راه‌اندازی",
         "Sign out everywhere" => "خروج از تمام دستگاه‌ها",
@@ -543,8 +796,184 @@ pub(super) fn persian(key: &str) -> &str {
         "Use a color such as #86e5bd." => "رنگ را به‌صورت کد شش‌رقمی مانند ‎#86e5bd وارد کنید.",
         "Banner" => "بنر",
         "Frame" => "قاب",
+        "Edit profile" => "ویرایش نمایه",
+        "Join voice" => "ورود به تماس صوتی",
+        "Show call" => "نمایش تماس",
+        "Open chat" => "باز کردن گفتگو",
+        "Copy channel name" => "کپی نام کانال",
+        "Edit channel" => "ویرایش کانال",
+        "Invite people" => "دعوت افراد",
+        "Channel unavailable" => "کانال در دسترس نیست",
+        "Volume and member actions" => "تنظیم صدا و گزینه‌های عضو",
+        "Manage member" => "مدیریت عضو",
+        "View profile" => "نمایش نمایه",
+        "Copy username" => "کپی نام کاربری",
+        "Voice volume" => "صدای کاربر",
+        "Stream volume" => "صدای پخش",
+        "Show in grid" => "بازگشت به نمای شبکه‌ای",
+        "Focus tile" => "بزرگ‌نمایی کاشی",
+        "Send message" => "ارسال پیام",
+        "Close direct message" => "بستن گفتگوی خصوصی",
         "Badge" => "نشان",
-        _ => key,
+        "Create or join a server" => "ساخت یا پیوستن به سرور",
+        "Explore public channels" => "جستجوی کانال‌های عمومی",
+        "More actions" => "گزینه‌های بیشتر",
+        "Edit category" => "ویرایش دسته",
+        "Create channel" => "ساخت کانال",
+        "Use up to 24 characters." => "حداکثر ۲۴ نویسه وارد کنید.",
+        "Server unavailable" => "سرور در دسترس نیست",
+        "The invited server is unavailable. Try another invitation." => {
+            "سروری که به آن دعوت شده‌اید در دسترس نیست. دعوت‌نامهٔ دیگری را امتحان کنید."
+        }
+        "The invited channel is unavailable. Choose another channel or ask for a new invite." => {
+            "کانالی که به آن دعوت شده‌اید در دسترس نیست. کانال دیگری انتخاب کنید یا دعوت‌نامهٔ تازه‌ای بخواهید."
+        }
+        "Current folder" => "پوشهٔ فعلی",
+        "Speak" => "صحبت کردن",
+        "Create invitations" => "ساخت دعوت‌نامه",
+        "Moderate" => "نظارت",
+        "Manage members" => "مدیریت اعضا",
+        "Allowed" => "مجاز",
+        "Denied" => "غیرمجاز",
+        "Server folders" => "پوشه‌های سرور",
+        "Add a server" => "افزودن سرور",
+        "Name your new server" => "نام سرور جدید",
+        "Server settings" => "تنظیمات سرور",
+        "Maximum uses" => "حداکثر دفعات استفاده",
+        "Public ID" => "شناسهٔ عمومی",
+        "Voice channel access" => "دسترسی کانال صوتی",
+        "Maximum people" => "حداکثر تعداد افراد",
+        "Voice tags" => "برچسب‌های صوتی",
+        "Voice tag" => "برچسب صوتی",
+        "Custom role" => "نقش سفارشی",
+        "Name" => "نام",
+        "Reload the current permissions first." => "ابتدا دسترسی‌های فعلی را دوباره بارگیری کنید.",
+        "Confirm the action with the red button." => "برای تأیید دکمهٔ قرمز را بزنید.",
+        "That link belongs to a different Dorham server." => {
+            "این پیوند مربوط به سرور دیگری از دورهم است."
+        }
+        "Enter an invitation link or code." => "پیوند یا کد دعوت را وارد کنید.",
+        "Public listing updated." => "وضعیت نمایش عمومی به‌روز شد.",
+        "No category" => "بدون دسته",
+        "Join with an invite" => "پیوستن با دعوت‌نامه",
+        "View invitation" => "نمایش دعوت‌نامه",
+        "Your new server starts with a text channel and a voice lounge." => {
+            "سرور جدید شما با یک کانال متنی و یک اتاق صوتی ساخته می‌شود."
+        }
+        "Create server" => "ساخت سرور",
+        "Join" => "پیوستن",
+        "Invite people & public ID" => "دعوت افراد و شناسهٔ عمومی",
+        "Banned users" => "کاربران محروم",
+        "You will need an invitation or a public channel to return to {name}." => {
+            "برای بازگشت به {name} به دعوت‌نامه یا کانال عمومی نیاز دارید."
+        }
+        "Refresh server" => "به‌روزرسانی سرور",
+        "Allow guest accounts" => "اجازهٔ ورود مهمان‌ها",
+        "Allow member invitations" => "اجازهٔ دعوت به اعضا",
+        "Upload server icon" => "بارگذاری نماد سرور",
+        "Your server will show its initials." => "حروف اول نام سرور نمایش داده می‌شود.",
+        "Delete server" => "حذف سرور",
+        "Permanently remove {name} and its channels for everyone." => {
+            "سرور {name} و همهٔ کانال‌هایش برای همه حذف می‌شوند. این کار برگشت‌پذیر نیست."
+        }
+        "Role permissions" => "دسترسی‌های نقش",
+        "Invitations & public ID" => "دعوت‌نامه‌ها و شناسهٔ عمومی",
+        "Voice access & capacity" => "دسترسی و ظرفیت کانال صوتی",
+        "Delete channel" => "حذف کانال",
+        "All messages in this channel will be removed." => "همهٔ پیام‌های این کانال حذف می‌شوند.",
+        "The channels in this category will remain available." => {
+            "کانال‌های این دسته همچنان در دسترس می‌مانند."
+        }
+        "Access shown includes role defaults and channel overrides. Custom roles can also affect access." => {
+            "دسترسی نمایش‌داده‌شده بر اساس نقش و تنظیمات این کانال است. نقش‌های سفارشی نیز می‌توانند دسترسی را تغییر دهند."
+        }
+        "Save permissions" => "ذخیرهٔ دسترسی‌ها",
+        "Lock this voice channel" => "قفل کردن این کانال صوتی",
+        "Required voice tags" => "برچسب‌های صوتی لازم",
+        "Any matching tag" => "حداقل یک برچسب",
+        "Create voice tags in server settings to restrict access." => {
+            "برای محدود کردن دسترسی در تنظیمات سرور برچسب صوتی بسازید."
+        }
+        "Save access" => "ذخیرهٔ دسترسی",
+        "Create custom role" => "ساخت نقش سفارشی",
+        "Create voice tag" => "ساخت برچسب صوتی",
+        "Color" => "رنگ",
+        "Delete voice tag" => "حذف برچسب صوتی",
+        "This removes the assignment from every member." => "این مورد از همهٔ اعضا برداشته می‌شود.",
+        "Confirm" => "تأیید",
+        "Invite to" => "مقصد دعوت",
+        "LISTED" => "عمومی",
+        "PRIVATE" => "خصوصی",
+        "Choose a searchable ID or clear it to remove the listing." => {
+            "برای نمایش در جستجو شناسه‌ای انتخاب کنید. برای حذف از جستجو آن را پاک کنید."
+        }
+        "Save ID" => "ذخیرهٔ شناسه",
+        "Link expires in" => "مدت اعتبار پیوند",
+        "Copy link" => "کپی پیوند",
+        "Link copied" => "پیوند کپی شد",
+        "Active invites" => "دعوت‌نامه‌های فعال",
+        "Revoke this invitation" => "لغو این دعوت‌نامه",
+        "Name or username" => "نام یا نام کاربری",
+        "Assign roles" => "تعیین نقش‌ها",
+        "Assign voice tags" => "تعیین برچسب‌های صوتی",
+        "Optional reason" => "دلیل اختیاری",
+        "Ban member" => "محروم کردن عضو",
+        "Remove ban" => "رفع محرومیت",
+        "Remove member" => "حذف عضو",
+        "Away" => "دور از دسترس",
+        "Instance administrator" => "مدیر سامانه",
+        "Block direct messages" => "مسدود کردن پیام‌های خصوصی",
+        "Assign custom roles" => "تعیین نقش‌های سفارشی",
+        "Server role" => "نقش در سرور",
+        "Voice moderation · affects everyone" => "مدیریت صدا برای همه",
+        "Disable sharing" => "لغو اجازهٔ اشتراک‌گذاری",
+        "Allow sharing" => "اجازهٔ اشتراک‌گذاری",
+        "Stop stream" => "توقف پخش",
+        "Time out" => "محدودیت موقت",
+        "Remove from server" => "حذف از سرور",
+        "Send a direct message" => "ارسال پیام خصوصی",
+        "No matching people." => "کسی پیدا نشد.",
+        "Create one in server settings first." => "ابتدا در تنظیمات سرور یک مورد بسازید.",
+        "Restore this member’s access now." => "دسترسی این عضو بلافاصله بازگردانده می‌شود.",
+        "They can join this server again." => "این کاربر می‌تواند دوباره به سرور بپیوندد.",
+        "Nothing to show." => "چیزی برای نمایش نیست.",
+        "1 min" => "۱ دقیقه",
+        "10 min" => "۱۰ دقیقه",
+        "6 hours" => "۶ ساعت",
+        "3 days" => "۳ روز",
+        "Voice active" => "گفتگوی صوتی فعال",
+        "Enter a whole number from {min} to {max}." => "یک عدد صحیح بین {min} و {max} وارد کنید.",
+        "Use 3–32 letters (a–z), digits or hyphens. Start with a letter or digit." => {
+            "۳ تا ۳۲ حرف انگلیسی، عدد یا خط تیره وارد کنید. با حرف یا عدد شروع کنید."
+        }
+        "Messages can contain up to 4,000 characters." => {
+            "پیام می‌تواند حداکثر ۴۰۰۰ نویسه داشته باشد."
+        }
+        "Direct message unavailable" => "پیام خصوصی در دسترس نیست",
+        "Call unavailable" => "تماس در دسترس نیست",
+        "Unavailable" => "در دسترس نیست",
+        "Chat round trip" => "زمان رفت‌وبرگشت چت",
+        "Checking devices…" => "در حال بررسی دستگاه‌ها…",
+        "Deafened by moderator" => "صدای دریافتی توسط ناظر قطع شده",
+        "Voice round trip" => "زمان رفت‌وبرگشت صدا",
+        "FPS unavailable" => "نرخ فریم در دسترس نیست",
+        "Could not start the connection. Please reopen Dorham." => {
+            "اتصال برقرار نشد. دورهم را دوباره باز کنید."
+        }
+        "Arrows to move · Enter to select · Esc to cancel" => {
+            "حرکت با کلیدهای جهت‌نما · انتخاب با Enter · لغو با Esc"
+        }
+        "Buy a piece with P, N, B, R or Q." => {
+            "برای خرید مهره از کلیدهای P، N، B، R یا Q استفاده کنید."
+        }
+        "Explicit tracks are disabled. Choose a different file." => {
+            "آهنگ‌های دارای محتوای صریح مجاز نیستند. فایل دیگری انتخاب کنید."
+        }
+        "Add first 100 tracks" => "افزودن ۱۰۰ آهنگ اول",
+        "Promote your pawn" => "مهرهٔ جایگزین سرباز را انتخاب کنید",
+        "Music on" => "موسیقی روشن",
+        "Music off" => "موسیقی خاموش",
+        _ => crate::navigation::persian(key),
     }
 }
 impl Desktop {

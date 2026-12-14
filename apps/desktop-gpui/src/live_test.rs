@@ -372,6 +372,8 @@ fn loopback_native_screen() {
         still: true,
         bitrate: 3_000_000,
     };
+    one.controls(true, false, false);
+    one.wait("publisher muted before sharing", |p| p.muted && !p.deaf);
     one.live.send(Action::Share(Command::Start(opt.clone())));
     one.wait("start native screen", |p| p.lease["id"].is_string());
     let lease = one.lease["id"].clone();
@@ -399,6 +401,23 @@ fn loopback_native_screen() {
             })
     };
     two.wait("receive 720p", |p| frame(p, 720));
+    two.silent();
+    one.controls(true, true, false);
+    one.wait("deafen publisher during stream", |p| p.muted && p.deaf);
+    two.live.frames.drain();
+    two.wait("receive video after self-deafen", |p| frame(p, 720));
+    one.silent();
+    one.controls(false, false, false);
+    one.wait("publisher listening and speaking", |p| !p.deaf && !p.muted);
+    two.receives();
+    one.controls(true, false, false);
+    one.wait("mute publisher during stream", |p| p.muted && !p.deaf);
+    two.silent();
+    two.live.frames.drain();
+    two.wait("receive video after self-mute", |p| frame(p, 720));
+    assert_eq!(one.lease["id"], lease);
+    one.controls(false, false, false);
+    one.wait("publisher unmuted", |p| !p.muted);
     two.live
         .rpc("preview", "share:preview:get", json!({"leaseId":lease}));
     two.wait("blurred preview", |p| {
@@ -438,7 +457,7 @@ fn loopback_native_screen() {
     two.wait("receive 480p at 15 fps", |p| frame(p, 480));
     assert_eq!(one.lease["id"], lease);
     opt.quality = Settings::quality(1080, 30);
-    one.live.send(Action::Share(Command::Change(opt)));
+    one.live.send(Action::Share(Command::Change(opt.clone())));
     one.wait("seamless resolution change", |p| {
         p.lease["maxHeight"] == 1080 && p.lease["requestedFrameRate"] == 30
     });
@@ -455,6 +474,27 @@ fn loopback_native_screen() {
     two.wait("remove share", |p| {
         p.shares.as_array().is_some_and(|s| s.is_empty())
     });
+    one.controls(true, true, false);
+    one.wait("publisher deafened before sharing", |p| p.muted && p.deaf);
+    opt.quality = Settings::quality(720, 15);
+    opt.still = false;
+    two.live.frames.drain();
+    one.live.send(Action::Share(Command::Start(opt)));
+    one.wait("start share while deafened", |p| {
+        p.lease["id"].is_string() && p.lease["id"] != lease
+    });
+    two.wait("discover new share", |p| {
+        p.shares[0]["id"] == one.lease["id"]
+    });
+    two.live
+        .send(Action::Watch(a.session.account.clone(), true));
+    two.wait("receive new video from deafened publisher", |p| {
+        frame(p, 720)
+    });
+    one.live.send(Action::Share(Command::Stop));
+    one.wait("stop share while deafened", |p| p.lease.is_null());
+    one.controls(false, false, false);
+    one.wait("resume voice after sharing", |p| !p.deaf && !p.muted);
     one.receives();
     two.receives();
     two.live.send(Action::Leave);
@@ -865,6 +905,35 @@ fn loopback_resume_transfer_moderation_and_ptt() {
     host.wait("host in SFU", |p| p.connected);
     first.wait("first device in SFU", |p| p.connected);
     host.controls(false, false, false);
+    first
+        .live
+        .send(Action::MicMode(crate::voice::MicMode::Toggle));
+    host.read();
+    host.cues.clear();
+    for muted in [false, true] {
+        first.controls(muted, false, false);
+        first.wait("mic choice applied", |p| p.muted == muted);
+        if muted {
+            host.silent();
+        } else {
+            host.receives();
+        }
+        first.live.send(Action::Leave);
+        first.wait("left voice", |p| !p.connected && p.channel.is_empty());
+        assert_eq!(first.muted, muted);
+        host.silent();
+        assert_eq!(host.cues, ["leave"]);
+        first.live.send(Action::Join(ch.clone(), None));
+        first.wait("rejoined voice", |p| p.connected);
+        assert_eq!(first.muted, muted);
+        if muted {
+            host.silent();
+        } else {
+            host.receives();
+        }
+        assert_eq!(host.cues, ["leave", "join"]);
+        host.cues.clear();
+    }
     first.controls(false, false, false);
     host.receives();
     first.receives();
@@ -880,12 +949,13 @@ fn loopback_resume_transfer_moderation_and_ptt() {
         first.epoch, initial,
         "recovery must preserve the voice lease"
     );
+    assert!(host.cues.is_empty(), "reconnect replayed {:?}", host.cues);
     host.live.send(Action::GetAudioStats("qa".into()));
     host.wait("measure inbound voice", |p| {
         p.received.get("loss/qa").is_some()
     });
     assert!(
-        host.received["loss/qa"]
+        host.received["loss/qa"]["packetLoss"]
             .as_f64()
             .is_some_and(|p| (0.0..=100.0).contains(&p)),
         "no audio packet stats"
@@ -897,7 +967,7 @@ fn loopback_resume_transfer_moderation_and_ptt() {
     });
     let target = next.received["transfer"]["target"].clone();
     assert_eq!(target["muted"], false);
-    next.live.send(Action::ManualMic(true));
+    next.live.send(Action::MicMode(crate::voice::MicMode::Push));
     next.live
         .send(Action::Join(ch.clone(), Some(target.clone())));
     next.wait("handoff joined", |p| p.connected);

@@ -10,6 +10,16 @@ const SONG_MAX: u64 = 30_000_000;
 pub(super) const CLIP_GUIDE: &str =
     "Choose a mono 16-bit PCM WAV file, 8–24 kHz, up to 3 seconds and 64 KiB.";
 const SONG_GUIDE: &str = "Choose an audio file up to 30 MB, from 1 second to 10 minutes.";
+const EXPLICIT_DISABLED: &str = "Explicit tracks are disabled. Choose a different file.";
+fn explicit_flag(policy: &Value, marked: bool) -> Result<&'static str, &'static str> {
+    if !marked {
+        Ok("no")
+    } else if policy["allowExplicit"] == true {
+        Ok("yes")
+    } else {
+        Err(EXPLICIT_DISABLED)
+    }
+}
 fn audio_file(path: PathBuf, clip: bool) -> anyhow::Result<Vec<u8>> {
     let extension = path
         .extension()
@@ -107,6 +117,9 @@ impl Desktop {
                 match selection {
                     Ok(Ok(Some(files))) => {
                         if let Some(source) = files.into_iter().next() {
+                            if v.activity.upload.as_ref() != Some(&source) {
+                                v.panel.choices["explicit"] = json!(false);
+                            }
                             v.activity.upload = Some(source);
                             v.panel.choices["rights"] = json!(false);
                             v.panel.error.clear();
@@ -149,11 +162,24 @@ impl Desktop {
                 },
             ))
             .when(!clip, |d| {
-                d.child(p.toggle("explicit", "Explicit lyrics", cx))
-                    .child(p.toggle("rights", "I have permission to share this audio", cx))
+                let policy = &p.data["state"]["policy"];
+                d.when(policy["allowExplicit"] == true, |d| {
+                    d.child(p.toggle("explicit", self.tr("Explicit audio"), cx))
+                })
+                .when(
+                    explicit_flag(policy, p.choices["explicit"] == true).is_err(),
+                    |d| d.child(muted(self.tr(EXPLICIT_DISABLED))),
+                )
+                .child(p.toggle(
+                    "rights",
+                    self.tr("I have permission to share this audio publicly."),
+                    cx,
+                ))
             })
             .child(p.submit(
-                if clip {
+                if clip && p.choices["manage-clips"] == true {
+                    "Add to server"
+                } else if clip {
                     "Submit sound for approval"
                 } else {
                     "Upload track"
@@ -170,8 +196,12 @@ impl Desktop {
         self.panel.choices["explicit"] = json!(false)
     }
     pub(super) fn submit_clip(&mut self, cx: &mut Context<Self>) {
-        if self.panel.choices["upload"] == true
-            && self.catalog["grants"].get("soundboardPlus").is_some()
+        if self.panel.choices["manage-clips"] == true
+            && self.panel.data["manageSounds"] == true
+            && self.panel.data["serverId"] == self.activity_server()
+            || self.panel.choices["manage-clips"] != true
+                && self.panel.choices["upload"] == true
+                && self.catalog["grants"].get("soundboardPlus").is_some()
         {
             self.submit_activity_audio(None, cx);
         }
@@ -205,10 +235,16 @@ impl Desktop {
                 cx.notify();
                 return;
             }
-            let explicit = if self.panel.choices["explicit"] == true {
-                "yes"
-            } else {
-                "no"
+            let explicit = match explicit_flag(
+                &self.panel.data["state"]["policy"],
+                self.panel.choices["explicit"] == true,
+            ) {
+                Ok(flag) => flag,
+                Err(message) => {
+                    self.panel.error = self.tr(message).into();
+                    cx.notify();
+                    return;
+                }
             };
             (
                 "act-music-upload",
@@ -219,7 +255,14 @@ impl Desktop {
                 ),
             )
         } else {
-            ("act-clip-upload", "/features/sounds".to_owned())
+            if self.panel.choices["manage-clips"] == true {
+                (
+                    "act-server-upload",
+                    format!("/features/servers/{}/sounds", self.activity_server()),
+                )
+            } else {
+                ("act-clip-upload", "/features/sounds".to_owned())
+            }
         };
         let tag = format!("ui/{}/{tag}", self.panel.id);
         let events = self.event_sender.clone();
@@ -237,6 +280,18 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicitly_marked_uploads_cannot_be_relabelled_on_policy_change() {
+        use super::{explicit_flag, json};
+        assert_eq!(
+            explicit_flag(&json!({"allowExplicit":true}), true),
+            Ok("yes")
+        );
+        for policy in [json!({"allowExplicit":false}), json!({})] {
+            assert!(explicit_flag(&policy, true).is_err());
+            assert_eq!(explicit_flag(&policy, false), Ok("no"));
+        }
+    }
     #[test]
     fn request_uses_form_data_for_sounds_only() {
         let (mime, body) = super::clip_form("صدای من", b"clip");

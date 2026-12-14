@@ -280,15 +280,23 @@ impl Desktop {
         source: &Value,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let name = text(source, "label").to_owned();
+        let mut name = text(source, "label").to_owned();
         let id = value.to_owned();
         let available = source["usable"] == true;
+        let compact = kind == "avatar";
+        if compact && !available {
+            name.push_str(" · ");
+            name.push_str(self.tr("Locked"));
+        }
         let mut d = column()
             .id(format!("asset-{kind}-{id}"))
             .gap_1()
             .items_center()
             .p_1()
             .w(px(if kind == "banner" { 144. } else { 90. }))
+            .when(compact, |d| {
+                d.relative().size(px(44.)).p(px(3.)).justify_center()
+            })
             .flex_none()
             .rounded_lg()
             .border_1()
@@ -299,20 +307,37 @@ impl Desktop {
                 img(art)
                     .w(px(if kind == "banner" { 132. } else { 52. }))
                     .h(px(52.))
+                    .when(compact, |img| img.size(px(36.)))
                     .object_fit(ObjectFit::Contain)
                     .rounded_md(),
             )
         } else {
-            d = d.child(icon("image", 38., 0x99a3be))
+            d = d.child(icon("image", if compact { 22. } else { 38. }, 0x99a3be))
         }
-        d.child(label(name.clone()).truncate().max_w_full())
-            .when(!available, |d| d.child(label(self.tr("Locked"))))
-            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(name.clone()).build(w, cx))
-            .when(available, |d| {
-                d.cursor_pointer()
-                    .hover(|d| d.bg(rgb(0x373a55)))
-                    .on_click(cx.listener(move |v, _, _, cx| v.update_asset(kind, id.clone(), cx)))
-            })
+        d.when(!compact, |d| {
+            d.child(label(name.clone()).truncate().max_w_full())
+        })
+        .when(!available && !compact, |d| {
+            d.child(label(self.tr("Locked")))
+        })
+        .when(!available && compact, |d| {
+            d.opacity(0.7).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .rounded_full()
+                    .bg(rgb(0x30294b))
+                    .p(px(2.))
+                    .child(icon("lock", 12., 0xe3d7ff)),
+            )
+        })
+        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(name.clone()).build(w, cx))
+        .when(available, |d| {
+            d.cursor_pointer()
+                .hover(|d| d.bg(rgb(0x373a55)))
+                .on_click(cx.listener(move |v, _, _, cx| v.update_asset(kind, id.clone(), cx)))
+        })
     }
     pub(super) fn update_asset(
         &mut self,
@@ -336,7 +361,7 @@ impl Desktop {
             if !pack.is_empty() {
                 gallery = gallery.child(label(pack.to_owned()).truncate());
             }
-            let mut line = row().gap_2().flex_wrap();
+            let mut line = row().when(kind == "avatar", |d| d.gap(px(4.))).flex_wrap();
             for item in group {
                 line = line.child(self.catalog_choice(
                     kind,
@@ -387,29 +412,31 @@ impl Desktop {
             .child(gallery)
     }
     pub(super) fn avatar_body(&self, cx: &Context<Self>) -> Div {
-        let mut grid = row().gap_2().flex_wrap();
+        let mut grid = row().gap(px(4.)).flex_wrap();
         for preset in &PRESETS {
             let selected = self.panel.choices["chosen"] == preset.id;
             let id = preset.id;
+            let title = self.tr(preset.title);
             grid = grid.child(
                 column()
                     .id(format!("picture-{id}"))
                     .flex_none()
                     .items_center()
-                    .gap_1()
+                    .justify_center()
                     .cursor_pointer()
-                    .w(px(74.))
-                    .p_1()
+                    .size(px(44.))
+                    .border_1()
+                    .border_color(rgb(if selected { 0x9ca5fc } else { 0x393b46 }))
                     .rounded_lg()
                     .bg(rgb(if selected { 0x393c67 } else { 0x262831 }))
                     .hover(|d| d.bg(rgb(0x363951)))
                     .child(
                         img(preset.picture())
-                            .size(px(52.))
+                            .size(px(36.))
                             .object_fit(ObjectFit::Cover)
                             .rounded_full(),
                     )
-                    .child(label(self.tr(preset.title)).truncate().max_w_full())
+                    .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(title).build(w, cx))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if !v.panel.busy {
                             v.panel.choices["pending-picture"] = json!(id);
@@ -427,7 +454,7 @@ impl Desktop {
             .gap_3()
             .child(
                 row()
-                    .child(self.portrait(&self.snapshot.me, 52., false))
+                    .child(self.portrait(&self.snapshot.me, 40., false))
                     .child(
                         column()
                             .flex_1()

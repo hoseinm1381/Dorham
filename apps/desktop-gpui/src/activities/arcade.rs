@@ -708,6 +708,11 @@ impl Desktop {
         p.icon = g.glyph;
         p.width = if g.key == "chess" { 860. } else { 750. };
         p.choices = json!({"ink":"#20232b","brush":7,"count":1,"music":false});
+        if g.key == "chess" {
+            let focus = cx.focus_handle();
+            focus.focus(w, cx);
+            p.menu_focus = Some(focus);
+        }
         let hint = match g.key {
             "drawing" => self.tr("Your guess"),
             "telephone" => "Enter a sentence or a guess",
@@ -793,6 +798,7 @@ impl Desktop {
             }
         }
         if rev > prev {
+            p.choices["confirm-clear"] = Value::Null;
             for key in ["promotion", "selected", "buy", "domino", "raise", "all-in"] {
                 p.choices[key] = Value::Null
             }
@@ -811,7 +817,18 @@ impl Desktop {
         if v["status"] != "playing" || number(v, "pausedUntil") != 0 || !self.activity_in_room() {
             return;
         }
-        if number(v, "deadline") > 0 {
+        if self.panel.target["game"] == "chess" {
+            let elapsed = self
+                .activity
+                .received
+                .map_or(0, |t| t.elapsed().as_millis() as i64);
+            if let Some(key) = chess::clock_warning(v, &self.snapshot.me.id, elapsed)
+                && key != self.activity.last_cue
+            {
+                self.activity.last_cue = key;
+                self.game_cue("tick");
+            }
+        } else if number(v, "deadline") > 0 {
             let remaining = number(v, "deadline") - clock(v, self.activity.received);
             if remaining <= -800
                 && self

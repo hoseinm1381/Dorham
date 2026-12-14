@@ -104,7 +104,25 @@ fn is_artist(v: &Value) -> bool {
         && (v["kind"] == "drawing" && s["phase"] == "drawing" && v["self"] == s["drawer"]
             || v["kind"] == "telephone" && s["phase"] == "draw" && s["submitted"] != true)
 }
+fn clear_request(v: &Value) -> Option<Value> {
+    let token = &v["state"]["token"];
+    (is_artist(v) && !token.is_null() && number(&v["state"]["picture"], "points") > 0)
+        .then(|| json!({"token":token,"revision":v["revision"]}))
+}
 impl Desktop {
+    fn request_clear(&mut self, request: &Value, confirm: bool, cx: &mut Context<Self>) {
+        let current = clear_request(&self.panel.data);
+        if self.play_allowed() && self.activity.scratch.empty() && current.as_ref() == Some(request)
+        {
+            if confirm && self.panel.choices["confirm-clear"] == *request {
+                self.panel.choices["confirm-clear"] = Value::Null;
+                self.game_action(json!({"type":"clear","token":request["token"]}), cx);
+            } else if !confirm {
+                self.panel.choices["confirm-clear"] = request.clone();
+            }
+        }
+        cx.notify();
+    }
     fn queued_paint(&self) -> impl Iterator<Item = &Value> {
         let sending = self.activity.pending.as_ref().map(|(_, _, b)| &b["action"]);
         sending
@@ -127,6 +145,9 @@ impl Desktop {
         )
     }
     fn paint_at(&mut self, point: [i64; 2], begin: bool, cx: &mut Context<Self>) {
+        if begin {
+            self.panel.choices["confirm-clear"] = Value::Null;
+        }
         if !self.activity_in_room() || !is_artist(&self.panel.data) {
             return;
         }
@@ -309,13 +330,26 @@ impl Desktop {
                 json!({"type":"undo","token":s["token"]}),
                 cx,
             ))
-            .child(move_button(
-                "clear",
-                self.tr("Clear"),
-                ready,
-                json!({"type":"clear","token":s["token"]}),
-                cx,
-            ))
+            .when_some(clear_request(&p.data).filter(|_| ready), |d, request| {
+                if p.choices["confirm-clear"] == request {
+                    d.child(label(self.tr("Clear this drawing?")))
+                        .child(
+                            widgets::danger("confirm-clear", self.tr("Clear drawing")).on_click(
+                                cx.listener(move |v, _, _, cx| v.request_clear(&request, true, cx)),
+                            ),
+                        )
+                        .child(chip("cancel-clear", self.tr("Cancel"), false).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.panel.choices["confirm-clear"] = Value::Null;
+                                cx.notify()
+                            }),
+                        ))
+                } else {
+                    d.child(chip("clear", self.tr("Clear"), false).on_click(
+                        cx.listener(move |v, _, _, cx| v.request_clear(&request, false, cx)),
+                    ))
+                }
+            })
             .child(indicator(
                 if full {
                     "Page full".into()
@@ -510,6 +544,22 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clear_confirmation_is_bound_to_the_current_drawing_and_artist() {
+        use serde_json::json;
+        let mut v = json!({"status":"playing","self":1,"kind":"drawing","revision":2,
+            "state":{"phase":"drawing","drawer":1,"token":"round-1","picture":{"points":8}}});
+        let expected = super::clear_request(&v).unwrap();
+        v["revision"] = json!(3);
+        assert_ne!(super::clear_request(&v).as_ref(), Some(&expected));
+        v["state"]["drawer"] = json!(0);
+        assert_eq!(super::clear_request(&v), None);
+        v["kind"] = json!("telephone");
+        v["state"]["phase"] = json!("draw");
+        assert!(super::clear_request(&v).is_some());
+        v["state"]["submitted"] = json!(true);
+        assert_eq!(super::clear_request(&v), None);
+    }
     #[test]
     fn segment_joins_and_taps() {
         let mut sketch = super::Sketch::default();

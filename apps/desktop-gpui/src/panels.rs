@@ -6,6 +6,8 @@ use widgets::*;
 
 #[derive(Default)]
 pub struct Panel {
+    pub anchor: Option<Point<Pixels>>,
+    pub menu_focus: Option<FocusHandle>,
     pub multiline: Option<Entity<TextareaState>>,
     pub id: String,
     pub kind: String,
@@ -186,6 +188,7 @@ impl Desktop {
                     return;
                 }
             }
+            "room-menu" => {}
             "windows" => self.windows_panel_init(&mut s, w, cx),
             "connection" => {
                 s.title = self.tr("Connection details").into();
@@ -216,6 +219,11 @@ impl Desktop {
                     return;
                 }
             }
+        }
+        if matches!(kind, "person-menu" | "room-menu") {
+            let focus = cx.focus_handle();
+            focus.focus(w, cx);
+            s.menu_focus = Some(focus);
         }
         self.panel = s;
         cx.notify()
@@ -348,6 +356,12 @@ impl Desktop {
     }
     pub fn render_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = &self.panel;
+        if let Some(position) = p.anchor {
+            if p.kind == "room-menu" {
+                return self.room_menu(position, cx);
+            }
+            return self.member_menu(position, cx);
+        }
         let mut d = sheet(p.title.clone(), p.icon, p.width, cx, |v, w, cx| {
             v.close_panel(w, cx)
         });
@@ -455,10 +469,62 @@ impl Desktop {
         self.panel = Default::default();
         self.rt.prompt = None;
         self.chat.browse.page = None;
-        if cmd == "my-profile" {
+        if cmd != "picture-review" {
+            self.files.cancel_review();
+        }
+        if cmd == "message-menu" {
+            let Some(message) = self.rows.last().cloned() else {
+                return;
+            };
+            self.chat_view(navigation::View::Actions, Some(message), w, cx);
+            self.chat.browse.menu_position = point(px(500.), px(120.));
+        } else if cmd == "channel-menu" {
+            self.open_panel("room-menu", json!(self.current), w, cx);
+            self.panel.anchor = Some(point(px(270.), px(180.)));
+        } else if cmd == "my-menu" {
+            self.show_member_menu(&self.snapshot.me.clone(), point(px(100.), px(900.)), w, cx)
+        } else if cmd == "peer-menu" {
+            let Some(user) = self
+                .members
+                .iter()
+                .find(|m| m.user.id != self.snapshot.me.id)
+                .map(|m| m.user.clone())
+            else {
+                return;
+            };
+            self.rt.call.channel = "fixture-display".into();
+            self.rt.call.room = json!({"members":[{"user":user},{"user":self.snapshot.me}]});
+            self.rt.stage = true;
+            self.show_member_menu(&user, point(px(1400.), px(700.)), w, cx)
+        } else if cmd == "my-profile" {
             self.profile(&self.snapshot.me.clone(), w, cx)
         } else if cmd == "audio" {
             self.audio_preferences()
+        } else if cmd == "audio-boost" {
+            self.rt.settings.mic_boost = true;
+            self.rt.settings.playback_boost = true;
+            self.rt.settings.gain = 500;
+            self.rt.settings.volume = 240;
+            self.rt.settings.strong = true;
+            self.open_panel("settings-audio", Value::Null, w, cx);
+        } else if cmd == "folder-menu" {
+            self.open_panel("folders", json!({"id":self.server}), w, cx);
+        } else if matches!(cmd.as_str(), "clip" | "clip-expanded" | "clip-close") {
+            if !self.fixture_clip(&cmd, w, cx) {
+                return;
+            }
+        } else if cmd == "picture-review" {
+            if !self.files.review_active() {
+                let path = dir.join("review.png");
+                if path.is_file() {
+                    self.stage_files(&[path], cx);
+                }
+                return;
+            }
+            if !self.files.review_ready() {
+                return;
+            }
+            assert!(!self.files.running());
         } else if cmd == "inbox" {
             self.chat_view(navigation::View::Inbox, None, w, cx)
         } else if cmd == "switch" {
@@ -468,7 +534,12 @@ impl Desktop {
         } else if cmd != "none" {
             self.open_panel(&cmd, Value::Null, w, cx)
         }
-        if self.panel.active() || self.chat.browse.page.is_some() || cmd == "none" || cmd == "audio"
+        if self.panel.active()
+            || self.chat.browse.page.is_some()
+            || matches!(
+                cmd.as_str(),
+                "none" | "audio" | "picture-review" | "clip" | "clip-expanded" | "clip-close"
+            )
         {
             std::fs::write(dir.join("panel-ready"), cmd).unwrap();
         }

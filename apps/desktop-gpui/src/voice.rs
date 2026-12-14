@@ -1,5 +1,6 @@
 //! The signaling socket, media engine and UI have independent queues. Only
 //! a completed media connection counts as a connected voice session.
+mod mic_mode;
 use crate::{
     broadcast::{self, Broadcast, Frames},
     media::{Media, uid},
@@ -8,6 +9,7 @@ use crate::{
     worker::Event,
 };
 use livekit::prelude::RoomEvent;
+pub use mic_mode::MicMode;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -37,7 +39,53 @@ pub struct Call {
     pub mic_error: String,
     pub watching: HashSet<String>,
 }
-fn participant_change(old: &Value, new: &Value, me: &str) -> Option<&'static str> {
+/// Keep the last audible session through transport retries and channel switches.
+#[derive(Default)]
+pub(crate) struct SessionCue(Option<String>);
+impl SessionCue {
+    pub(crate) fn update(&mut self, call: &Call) -> Option<&'static str> {
+        if call.connected {
+            let id = if call.channel.is_empty() {
+                call.dm["id"].as_str()?
+            } else {
+                &call.channel
+            };
+            if self.0.as_deref() != Some(id) {
+                self.0 = Some(id.to_owned());
+                return Some("join");
+            }
+        } else if !call.connecting && self.0.take().is_some() {
+            return Some("leave");
+        }
+        None
+    }
+}
+#[test]
+fn session_sounds_ignore_retries_and_only_confirm_completed_switches() {
+    let mut cues = SessionCue::default();
+    let mut c = Call::default();
+    for (channel, connected, connecting, expected) in [
+        ("a", false, true, None),
+        ("", false, false, None),
+        ("a", true, false, Some("join")),
+        ("a", true, false, None),
+        ("a", false, true, None),
+        ("a", true, false, None),
+        ("b", false, true, None),
+        ("b", true, false, Some("join")),
+        ("b", false, true, None),
+        ("", false, false, Some("leave")),
+        ("", false, false, None),
+        ("b", true, false, Some("join")),
+        ("", false, false, Some("leave")),
+    ] {
+        c.channel = channel.into();
+        c.connected = connected;
+        c.connecting = connecting;
+        assert_eq!(cues.update(&c), expected);
+    }
+}
+fn participant_change(old: &Value, new: &Value, me: &str) -> &'static [&'static str] {
     fn ids(room: &Value) -> Option<HashSet<&str>> {
         room["members"]
             .as_array()?
@@ -45,17 +93,17 @@ fn participant_change(old: &Value, new: &Value, me: &str) -> Option<&'static str
             .map(|m| m["user"]["id"].as_str().filter(|id| !id.is_empty()))
             .collect()
     }
-    let before = ids(old)?;
-    let after = ids(new)?;
+    let (Some(before), Some(after)) = (ids(old), ids(new)) else {
+        return &[];
+    };
     if me.is_empty() || !before.contains(me) || !after.contains(me) {
-        return None;
+        return &[];
     }
-    if !after.is_subset(&before) {
-        Some("join")
-    } else if !before.is_subset(&after) {
-        Some("leave")
-    } else {
-        None
+    match (before.is_subset(&after), after.is_subset(&before)) {
+        (true, true) => &[],
+        (true, false) => &["join"],
+        (false, true) => &["leave"],
+        (false, false) => &["leave", "join"],
     }
 }
 #[cfg(test)]
@@ -64,13 +112,21 @@ fn member_sounds_follow_identity_changes_only() {
     let a = json!({"members":[{"user":{"id":"a"}}]});
     let ab = json!({"members":[{"user":{"id":"a"}},{"user":{"id":"b"}}]});
     let ba = json!({"members":[{"user":{"id":"b"},"muted":true},{"user":{"id":"a"}}]});
-    assert_eq!(participant_change(&a, &ab, "a"), Some("join"));
-    assert_eq!(participant_change(&ab, &a, "a"), Some("leave"));
-    assert_eq!(participant_change(&ab, &ba, "a"), None);
-    assert_eq!(participant_change(&ab, &a, "b"), None);
-    assert_eq!(participant_change(&Value::Null, &ab, "a"), None);
+    let ac = json!({"members":[{"user":{"id":"a"}},{"user":{"id":"c"}}]});
+    assert_eq!(participant_change(&a, &ab, "a"), &["join"]);
+    assert_eq!(participant_change(&ab, &a, "a"), &["leave"]);
+    assert_eq!(participant_change(&ab, &ac, "a"), &["leave", "join"]);
+    assert!(participant_change(&ab, &ba, "a").is_empty());
+    assert!(participant_change(&ab, &ab, "a").is_empty());
+    assert!(participant_change(&a, &a, "a").is_empty());
+    assert!(participant_change(&ab, &a, "b").is_empty());
+    assert!(participant_change(&Value::Null, &ab, "a").is_empty());
 }
 impl Call {
+    /// Local microphone and speaker controls do not govern screen tracks.
+    pub(crate) fn screen_channel_connected(&self) -> bool {
+        self.connected && !self.channel.is_empty()
+    }
     pub fn active(&self) -> bool {
         !self.channel.is_empty() || self.dm["phase"] == "active"
     }
@@ -109,7 +165,7 @@ impl Call {
 pub enum Action {
     Activity(String, crate::activities::Audio),
     GetAudioStats(String),
-    ManualMic(bool),
+    MicMode(MicMode),
     SafetyMute,
     Speech(String, Option<crate::speech::Clip>),
     Join(String, Option<Value>),
@@ -133,7 +189,7 @@ impl Action {
                 | Self::Stop
                 | Self::Leave
                 | Self::Controls { muted: true, .. }
-                | Self::ManualMic(true)
+                | Self::MicMode(MicMode::Push)
         )
     }
 }
@@ -156,7 +212,7 @@ pub struct Live {
     cutoff: crate::sound::Cutoff,
     pub auth: watch::Sender<String>,
     pub frames: Frames,
-    tx: mpsc::UnboundedSender<Action>,
+    tx: mpsc::UnboundedSender<(Action, u64)>,
 }
 impl Live {
     pub fn in_call(&self) -> bool {
@@ -166,7 +222,7 @@ impl Live {
         if c.cuts_microphone() {
             self.cutoff.hold()
         }
-        let _ = self.tx.send(c);
+        let _ = self.tx.send((c, broadcast::capture_epoch()));
     }
     pub fn stop(&self) {
         self.send(Action::Stop);
@@ -233,7 +289,7 @@ pub fn start(
                 tone,
                 frames,
                 sharing: None,
-                manual_mic: false,
+                mic_mode: MicMode::Open,
                 settings: Settings::default(),
                 media: None,
                 connecting: None,
@@ -259,7 +315,7 @@ pub fn start(
 }
 struct Actor {
     cutoff: crate::sound::Cutoff,
-    manual_mic: bool,
+    mic_mode: MicMode,
     frames: Frames,
     sharing: Option<Broadcast>,
     wire: Wire,
@@ -413,11 +469,11 @@ impl Actor {
                 self.forget();
                 self.call.channel = id;
                 self.call.epoch = value(&data, "epoch");
-                if let Some(t) = target {
+                let transfer = target.map(|t| {
                     self.call.deaf = t["deafened"] == true;
-                    self.call.muted = t["muted"] == true || self.call.deaf
-                }
-                self.call.muted |= self.manual_mic;
+                    t["muted"] == true || self.call.deaf
+                });
+                self.call.muted = self.mic_mode.channel_muted(self.call.muted, transfer);
                 self.call.update(data["room"].clone(), &self.me);
                 if let Some(token) = data.get("resumeToken") {
                     self.resume = json!({"channelId":self.call.channel,"epoch":self.call.epoch,"resumeToken":token});
@@ -450,7 +506,7 @@ impl Actor {
         self.sync_state();
         self.render();
     }
-    async fn command(&mut self, c: Action) {
+    async fn command(&mut self, c: Action, capture_epoch: u64) {
         match c {
             Action::GetAudioStats(id) => {
                 if let Some(media) = &self.media {
@@ -469,6 +525,9 @@ impl Actor {
                 deaf,
                 confirmed,
             } => {
+                if !muted && !broadcast::capture_allowed(capture_epoch) {
+                    return;
+                }
                 if !muted && self.call.restricted {
                     self.error("A moderator has muted your microphone.");
                     return;
@@ -499,12 +558,12 @@ impl Actor {
                     media.mixer.speech(clip)
                 }
             }
-            Action::ManualMic(manual) => {
-                if !self.manual_mic && manual && !self.call.muted {
+            Action::MicMode(mode) => {
+                self.mic_mode = mode;
+                if mode.requires_hold() && !self.call.muted {
                     self.call.muted = true;
                     self.apply().await;
                 }
-                self.manual_mic = manual;
             }
             Action::SafetyMute => {
                 if !self.call.muted {
@@ -513,10 +572,8 @@ impl Actor {
                 }
             }
             Action::Configure(settings) => {
-                let mut adjusted = self.settings.clone();
-                adjusted.levels.clone_from(&settings.levels);
-                adjusted.volume = settings.volume;
-                let reapply = adjusted != settings;
+                let reapply = self.settings.requires_capture_restart(&settings)
+                    || self.settings.output != settings.output;
                 self.settings = settings.clone();
                 if let Some(media) = &mut self.media
                     && let Err(e) = media.configure(settings).await
@@ -530,9 +587,11 @@ impl Actor {
             Action::Rpc(tag, name, body) => self.rpc(tag, name, body),
             Action::Share(c) => match c {
                 broadcast::Command::Start(opt) => {
-                    let Some(media) = self.media.as_ref().filter(|_| {
-                        self.call.connected && self.online && !self.call.channel.is_empty()
-                    }) else {
+                    let Some(media) = self
+                        .media
+                        .as_ref()
+                        .filter(|_| self.call.screen_channel_connected() && self.online)
+                    else {
                         self.error("Connect to a voice channel before sharing.");
                         return;
                     };
@@ -547,6 +606,7 @@ impl Actor {
                         self.wire.clone(),
                         opt,
                         self.frames.clone(),
+                        capture_epoch,
                         move |result| match result {
                             Ok(data) => out.send(Signal::Publishing(epoch.clone(), data)),
                             Err(e) => out.send(Signal::Error(e)),
@@ -637,10 +697,11 @@ impl Actor {
                         && self.call.connected
                         && !self.call.channel.is_empty()
                         && !self.call.deaf()
-                        && let Some(cue) = participant_change(&self.call.room, &data, &self.me)
                     {
-                        self.out
-                            .send(Signal::MemberCue(self.call.epoch.clone(), cue));
+                        for &cue in participant_change(&self.call.room, &data, &self.me) {
+                            self.out
+                                .send(Signal::MemberCue(self.call.epoch.clone(), cue));
+                        }
                     }
                     self.call.update(data, &self.me);
                     if let Some(m) = self.media.as_mut()
@@ -664,7 +725,7 @@ impl Actor {
                     Some("active") => {
                         self.forget();
                         self.call.dm = data;
-                        self.call.muted |= self.manual_mic;
+                        self.call.muted |= self.mic_mode != MicMode::Open;
                         self.connect_media();
                     }
                     Some("incoming" | "outgoing") => {
@@ -708,7 +769,7 @@ impl Actor {
     }
     async fn run(
         &mut self,
-        mut cmds: mpsc::UnboundedReceiver<Action>,
+        mut cmds: mpsc::UnboundedReceiver<(Action, u64)>,
         mut events: mpsc::UnboundedReceiver<Incoming>,
     ) {
         let mut tick = interval(Duration::from_millis(250));
@@ -717,7 +778,14 @@ impl Actor {
         let mut last_renew = Instant::now() - Duration::from_secs(60);
         loop {
             tokio::select! {
-                c=cmds.recv()=>match c{None|Some(Action::Stop)=>break,Some(c)=>{let cut=c.cuts_microphone();self.command(c).await;if cut{self.cutoff.release()}}},
+                c=cmds.recv()=>match c {
+                    None | Some((Action::Stop, _)) => break,
+                    Some((c, epoch)) => {
+                        let cut = c.cuts_microphone();
+                        self.command(c, epoch).await;
+                        if cut { self.cutoff.release() }
+                    }
+                },
                 c=events.recv()=>if let Some(c)=c{
                     if matches!(c,Incoming::Reauth){
                         if last_renew.elapsed()<Duration::from_secs(30){continue}
@@ -787,6 +855,24 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn self_mute_and_deafen_never_disable_screen_sharing() {
+        let mut call = Call {
+            connected: true,
+            channel: "voice".into(),
+            ..Default::default()
+        };
+        for (muted, deaf) in [(false, false), (true, false), (true, true), (false, true)] {
+            call.muted = muted;
+            call.deaf = deaf;
+            assert!(call.screen_channel_connected());
+        }
+        call.connected = false;
+        assert!(!call.screen_channel_connected());
+        call.connected = true;
+        call.channel.clear();
+        assert!(!call.screen_channel_connected());
+    }
     #[test]
     fn moderation_always_wins() {
         let mut c = Call {

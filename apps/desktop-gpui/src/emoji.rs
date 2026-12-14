@@ -97,6 +97,21 @@ mod tests {
 
 use serde_json::Value;
 
+pub fn fits(text: &str, selection: std::ops::Range<usize>, code: &str) -> bool {
+    text.get(selection).is_some_and(|selected| {
+        text.encode_utf16().count() - selected.encode_utf16().count() + code.encode_utf16().count()
+            <= 4000
+    })
+}
+
+pub fn reacted(reactions: &[Value], code: &str, me: &str) -> bool {
+    reactions.iter().any(|r| {
+        let value = r["emoji"].as_str().unwrap_or_default();
+        (value == code || find(code).is_some_and(|e| find(value).is_some_and(|v| e.id == v.id)))
+            && panels::items(&r["userIds"]).iter().any(|id| id == me)
+    })
+}
+
 pub fn custom_id(key: &str) -> Option<&str> {
     let id = key.strip_prefix(":dx-")?.strip_suffix(':')?;
     if id.len() != 36 || uuid::Uuid::try_parse(id).ok()?.to_string() != id {
@@ -180,6 +195,25 @@ impl Desktop {
 mod custom_tests {
     use super::{custom_id, offered};
     use serde_json::json;
+    #[test]
+    fn picker_replaces_selection_within_utf16_budget() {
+        let text = format!("{}💜", "ی".repeat(3998));
+        assert!(!super::fits(&text, 0..0, ":emoji-heart:"));
+        assert!(super::fits(&text, 0..26, ":emoji-heart:"));
+        assert!(!super::fits(&text, 0..24, ":emoji-heart:"));
+        assert!(!super::fits(&text, 0..25, ":emoji-heart:"));
+    }
+
+    #[test]
+    fn picker_highlights_only_my_reactions_in_both_formats() {
+        let reactions = [
+            json!({"emoji":"👍","userIds":["me"]}),
+            json!({"emoji":":emoji-heart:","userIds":["other"]}),
+        ];
+        assert!(super::reacted(&reactions, ":emoji-thumbs-up:", "me"));
+        assert!(!super::reacted(&reactions, "❤️", "me"));
+        assert!(super::reacted(&reactions, "❤️", "other"));
+    }
     #[test]
     fn account_and_server_emoji_permissions() {
         assert_eq!(
