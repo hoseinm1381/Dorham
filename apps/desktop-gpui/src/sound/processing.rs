@@ -68,21 +68,20 @@ pub(super) struct Processor {
     apm: AudioProcessingModule,
     denoiser: Option<Box<DenoiseState<'static>>>,
     eq: [Filter; 2],
-    quiet: f32,
+    deep: Option<super::deep::Worker>,
     tail: u8,
 }
 
 impl Processor {
     pub fn new(params: Controls) -> Self {
-        let mut apm =
-            AudioProcessingModule::new(params.echo, params.automatic, true, params.suppress);
+        let mut apm = AudioProcessingModule::new(params.echo, params.automatic, true, false);
         let _ = apm.set_stream_delay_ms(40);
         Self {
             params,
             apm,
-            denoiser: params.strong.then(DenoiseState::new),
+            denoiser: params.suppress.then(DenoiseState::new),
             eq: clarity(),
-            quiet: 0.,
+            deep: params.strong.then(super::deep::Worker::start).flatten(),
             tail: 0,
         }
     }
@@ -102,7 +101,7 @@ impl Processor {
                 self.eq = clarity();
             }
             if old.strong != next.strong {
-                self.denoiser = next.strong.then(DenoiseState::new);
+                self.deep = next.strong.then(super::deep::Worker::start).flatten();
             }
             if old.sensitivity != next.sensitivity {
                 self.tail = 0;
@@ -124,7 +123,17 @@ impl Processor {
                     *sample = presence.step(low.step(*sample as f32)).round() as i16;
                 }
             }
-            if let Some(model) = &mut self.denoiser {
+            let filtered = match &mut self.deep {
+                Some(worker) => match worker.step(pcm) {
+                    Some(ok) => ok,
+                    None => {
+                        self.deep = None;
+                        false
+                    }
+                },
+                None => false,
+            };
+            if !filtered && let Some(model) = &mut self.denoiser {
                 // Help the model detect faint voices before boosting. Keep its input
                 // inside the PCM range and compensate before applying final gain.
                 let gain = (next.gain as f32 / 100.).max(1.);
@@ -133,13 +142,6 @@ impl Processor {
                 model.process_frame(&mut out, &input);
                 for (s, x) in pcm.iter_mut().zip(out) {
                     *s = (x / gain).round() as i16;
-                }
-            } else if next.suppress && next.gain > 1000 {
-                // Smooth expander for the noise floor on a highly boosted input.
-                for s in pcm.iter_mut() {
-                    self.quiet += 0.0016 * (s.unsigned_abs() as f32 - self.quiet);
-                    let x = ((self.quiet / 10.36 - 0.25) * 2.).clamp(0., 1.);
-                    *s = (*s as f32 * (0.01 + 0.99 * x * x * (3. - 2. * x))).round() as i16;
                 }
             }
         }
@@ -232,6 +234,23 @@ mod tests {
         };
         assert!(energy(20.) < 10.);
         assert!((1700.0..2000.).contains(&energy(2500.)));
+    }
+    #[test]
+    fn standard_is_rnnoise_and_off_drops_both_models() {
+        let mut settings = Settings::default();
+        let mut p = Processor::new(Controls::from(&settings));
+        assert!(p.denoiser.is_some() && p.deep.is_none());
+        let start = std::time::Instant::now();
+        for n in 0..500 {
+            let mut pcm =
+                std::array::from_fn(|i| (((n * 480 + i) as f32 * 0.042).sin() * 5200.) as i16);
+            p.process(&mut pcm, Controls::from(&settings), true, None);
+            std::hint::black_box(pcm);
+        }
+        eprintln!("Standard 500 frames {:?}", start.elapsed());
+        settings.suppress = false;
+        p.process(&mut [0; 480], Controls::from(&settings), true, None);
+        assert!(p.denoiser.is_none() && p.deep.is_none());
     }
     #[test]
     fn strong_noise_processing_handles_real_frames_and_remains_mutable() {

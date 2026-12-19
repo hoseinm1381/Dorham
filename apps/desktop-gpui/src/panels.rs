@@ -472,7 +472,10 @@ impl Desktop {
         if cmd != "picture-review" {
             self.files.cancel_review();
         }
-        if cmd == "message-menu" {
+        self.close_picker(w, cx);
+        if matches!(cmd.as_str(), "share-picker" | "share-advanced") {
+            self.fixture_picker(cmd == "share-advanced");
+        } else if cmd == "message-menu" {
             let Some(message) = self.rows.last().cloned() else {
                 return;
             };
@@ -534,7 +537,8 @@ impl Desktop {
         } else if cmd != "none" {
             self.open_panel(&cmd, Value::Null, w, cx)
         }
-        if self.panel.active()
+        if self.picker_open()
+            || self.panel.active()
             || self.chat.browse.page.is_some()
             || matches!(
                 cmd.as_str(),

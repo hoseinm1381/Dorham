@@ -4,7 +4,12 @@ const WEB: u8 = 1;
 const ANDROID: u8 = 2;
 const WINDOWS: u8 = 4;
 const ALL: u8 = WEB | ANDROID | WINDOWS;
-const CURRENT: &[&str] =
+const CURRENT: &[&str] = &["Fixed loud static in shared sound and improved stream reconnection."];
+const FILTERS: &[&str] = &[
+    "Standard uses RNNoise. Strong loads DeepFilterNet3 when needed.",
+    "Screen sharing reduces video frame rate to protect sound on weak connections.",
+];
+const AVATARS: &[&str] =
     &["Choose a profile picture from a compact grid or upload your own at the top."];
 const MIC: &[&str] = &[
     "Your mic stays on or off when you leave, rejoin or switch voice channels. Push to talk still requires a fresh press.",
@@ -95,6 +100,8 @@ impl Desktop {
         if platform == WINDOWS {
             d = d
                 .child(self.changes_for(env!("CARGO_PKG_VERSION"), CURRENT, true))
+                .child(self.changes_for("2.6.7", FILTERS, false))
+                .child(self.changes_for("2.6.4", AVATARS, false))
                 .child(self.changes_for("2.6.3", MIC, false))
                 .child(self.changes_for("2.6.2", TRAY, false))
                 .child(self.changes_for("2.6.1", SOUNDS, false))
@@ -110,11 +117,17 @@ impl Desktop {
             ));
             if credits {
                 d = d.child(
-                    column().child(label("nnnoiseless · 0.5.2")).child(
-                        div()
-                            .text_xs()
-                            .child(include_str!("../../nnnoiseless-LICENSE.txt")),
-                    ),
+                    column()
+                        .child(label("DeepFilterNet3 · 0.5.6"))
+                        .child(div().text_xs().child(include_str!(
+                            "../../vendor/DeepFilterNet-0.5.6/libDF/LICENSE-MIT"
+                        )))
+                        .child(label("nnnoiseless · 0.5.2"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .child(include_str!("../../nnnoiseless-LICENSE.txt")),
+                        ),
                 );
             }
         }

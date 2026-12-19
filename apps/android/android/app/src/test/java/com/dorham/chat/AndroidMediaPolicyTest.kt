@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AndroidMediaPolicyTest {
+    @Test fun retryOnlyVisibleSharesWithoutAFirstFrame() {
+        val join = ScreenJoin()
+        assertFalse(join.retry(1, true, false))
+        assertFalse(join.retry(6000, true, false))
+        assertTrue(join.retry(6001, true, false))
+        assertFalse(join.retry(12001, true, false))
+        assertTrue(join.retry(18001, true, false))
+        assertFalse(join.retry(60000, true, true))
+        assertFalse(join.retry(90000, false, false))
+        assertFalse(join.retry(95000, true, false))
+        assertTrue(join.retry(101000, true, false))
+    }
     @Test fun onlySelectedLiveScreenSourcesAreSubscribed() {
         val selected = setOf("live")
         assertTrue(AndroidMediaPolicy.shouldSubscribe("MICROPHONE", null, selected, false))

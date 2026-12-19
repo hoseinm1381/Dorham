@@ -12,13 +12,48 @@ use std::{
 };
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
+#[derive(Default)]
+struct StreamJoin {
+    started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    retry_at: Option<std::time::Instant>,
+    attempts: u8,
+}
+
+impl StreamJoin {
+    fn retry(&mut self, now: std::time::Instant) -> bool {
+        if self.started.load(Ordering::Relaxed) {
+            return false;
+        }
+        let deadline = *self.retry_at.get_or_insert(now + Duration::from_secs(5));
+        if now < deadline {
+            return false;
+        }
+        self.attempts = (self.attempts + 1).min(3);
+        self.retry_at = Some(now + Duration::from_secs(4 << self.attempts));
+        true
+    }
+}
+
+#[test]
+fn missing_video_retries_with_backoff_until_first_frame() {
+    let mut join = StreamJoin::default();
+    let now = std::time::Instant::now();
+    for (sec, retry) in [(0, false), (4, false), (5, true), (6, false), (13, true)] {
+        assert_eq!(join.retry(now + Duration::from_secs(sec)), retry);
+    }
+    join.started.store(true, Ordering::Relaxed);
+    assert!(!join.retry(now + Duration::from_secs(100)));
+}
+
 pub struct Media {
     cutoff: sound::Cutoff,
     pub frames: crate::broadcast::Frames,
     pub room: std::sync::Arc<Room>,
     pub events: mpsc::UnboundedReceiver<RoomEvent>,
-    pub errors: mpsc::UnboundedReceiver<String>,
-    fail: mpsc::UnboundedSender<String>,
+    mic_errors: Option<mpsc::UnboundedReceiver<String>>,
+    output_errors: Option<mpsc::UnboundedReceiver<String>>,
+    last_output: std::time::Instant,
+    output_retry: Option<std::time::Instant>,
     pub mixer: Mixer,
     output: Option<cpal::Stream>,
     pub mic: Option<Mic>,
@@ -27,6 +62,7 @@ pub struct Media {
     pub settings: Settings,
     pub watching: HashSet<String>,
     selected: HashSet<String>,
+    joins: HashMap<String, StreamJoin>,
     test: Option<u32>,
 }
 pub fn uid(identity: &str) -> &str {
@@ -97,8 +133,10 @@ impl Media {
             cutoff,
             room: std::sync::Arc::new(room),
             events,
-            errors,
-            fail,
+            mic_errors: None,
+            output_errors: Some(errors),
+            last_output: std::time::Instant::now(),
+            output_retry: None,
             mixer,
             output,
             mic: None,
@@ -108,6 +146,7 @@ impl Media {
             settings,
             watching: Default::default(),
             selected: Default::default(),
+            joins: Default::default(),
             test,
         };
         m.update_subscriptions();
@@ -146,10 +185,11 @@ impl Media {
                     tokio::time::sleep(Duration::from_millis(60)).await;
                 }
             }).await.map_err(|_|anyhow!("The voice server has not granted microphone access yet. Check speaking permissions and try again."))?;
+            let (fail, errors) = mpsc::unbounded_channel();
             let mic = Mic::start(
                 self.settings.clone(),
                 self.mixer.clone(),
-                self.fail.clone(),
+                fail,
                 self.test,
                 self.cutoff.clone(),
             )
@@ -173,6 +213,7 @@ impl Media {
             .map_err(|_| {
                 anyhow!("The voice server rejected your microphone. Check speaking permissions.")
             })?;
+            self.mic_errors = Some(errors);
             self.mic = Some(mic);
             self.published = Some(track);
         }
@@ -187,6 +228,7 @@ impl Media {
     pub async fn discard_mic(&mut self) {
         self.disable();
         self.mic = None;
+        self.mic_errors = None;
         if let Some(track) = self.published.take() {
             let _ = timeout(
                 Duration::from_secs(3),
@@ -195,10 +237,56 @@ impl Media {
             .await;
         }
     }
-    pub async fn configure(&mut self, s: Settings) -> Result<()> {
-        if s.output != self.settings.output && self.test.is_none() {
-            self.output = Some(sound::speaker(&s, self.mixer.clone(), self.fail.clone())?);
+    #[cfg(test)]
+    pub fn fixture_mic_loss(&mut self) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send("fixture mic lost".to_owned()).unwrap();
+        self.mic_errors = Some(rx);
+    }
+    pub fn mic_failure(&mut self) -> Option<String> {
+        self.mic_errors.as_mut()?.try_recv().ok()
+    }
+
+    fn reopen_output(&mut self) -> Result<()> {
+        // Replace the error queue too, so a late callback cannot retire a new device.
+        self.output = None;
+        self.output_errors = None;
+        self.output_retry = Some(std::time::Instant::now() + Duration::from_secs(3));
+        let (fail, errors) = mpsc::unbounded_channel();
+        self.output = Some(sound::speaker(&self.settings, self.mixer.clone(), fail)?);
+        self.output_errors = Some(errors);
+        self.last_output = std::time::Instant::now();
+        self.output_retry = None;
+        Ok(())
+    }
+
+    pub fn check_output(&mut self) -> Option<String> {
+        if self.test.is_some() {
+            return None;
         }
+        let now = std::time::Instant::now();
+        if self.mixer.output_alive.swap(false, Ordering::Relaxed) {
+            self.last_output = now;
+        }
+        let failed = self
+            .output_errors
+            .as_mut()
+            .and_then(|rx| rx.try_recv().ok());
+        if failed.is_some()
+            || self.output.is_some() && self.last_output.elapsed() >= Duration::from_secs(4)
+        {
+            self.output = None;
+            self.output_errors = None;
+            self.output_retry = Some(now + Duration::from_secs(1));
+        }
+        if self.output_retry.is_some_and(|at| now >= at) {
+            let _ = self.reopen_output();
+        }
+        failed
+    }
+
+    pub async fn configure(&mut self, s: Settings) -> Result<()> {
+        let output_changed = s.output != self.settings.output && self.test.is_none();
         self.mixer.configure(&s);
         let restart = self.settings.requires_capture_restart(&s);
         if !restart && let Some(mic) = &self.mic {
@@ -207,6 +295,9 @@ impl Media {
         self.settings = s;
         if restart {
             self.discard_mic().await;
+        }
+        if output_changed {
+            self.reopen_output()?;
         }
         Ok(())
     }
@@ -226,7 +317,51 @@ impl Media {
                     _ => false,
                 };
                 let sid = track.sid().to_string();
-                if should != self.selected.contains(&sid) {
+                if track.source() == TrackSource::Screenshare && track.is_subscribed() {
+                    // Keep the negotiated receiver for this publication. A full detach
+                    // can race SFU transceiver reuse on an immediate reopen.
+                    track.set_enabled(should);
+                    if !should {
+                        if let Some(pump) = self.pumps.remove(&sid) {
+                            pump.abort()
+                        }
+                        continue;
+                    }
+                }
+                if should && track.source() == TrackSource::Screenshare {
+                    let join = self.joins.entry(sid.clone()).or_default();
+                    if self.pumps.get(&sid).is_some_and(|p| p.is_finished()) {
+                        self.pumps.remove(&sid);
+                        join.started.store(false, Ordering::Relaxed);
+                    }
+                    if !self.pumps.contains_key(&sid)
+                        && let Some(RemoteTrack::Video(video)) = track.track()
+                    {
+                        self.pumps.insert(
+                            sid.clone(),
+                            self.frames.receive(
+                                uid(&identity).to_owned(),
+                                &video,
+                                join.started.clone(),
+                            ),
+                        );
+                    }
+                    if join.retry(std::time::Instant::now()) {
+                        // Only reset a stuck video subscription, leaving voice and other viewers alone.
+                        if track.is_subscribed() {
+                            track.set_enabled(false);
+                        } else {
+                            // Wait until the next check before resubscribing. Two
+                            // concurrent signaling tasks can arrive out of order.
+                            track.set_subscribed(false);
+                            self.selected.remove(&sid);
+                            continue;
+                        }
+                    }
+                }
+                if should != self.selected.contains(&sid)
+                    && !(track.source() == TrackSource::Screenshare && track.is_subscribed())
+                {
                     track.set_subscribed(should)
                 }
                 if should {
@@ -234,6 +369,7 @@ impl Media {
                 }
             }
         }
+        self.joins.retain(|sid, _| current.contains(sid));
         self.selected = current;
     }
     pub fn handle(&mut self, e: &RoomEvent) {
@@ -241,17 +377,36 @@ impl Media {
             RoomEvent::Connected { .. }
             | RoomEvent::TrackPublished { .. }
             | RoomEvent::TrackUnpublished { .. }
-            | RoomEvent::ParticipantConnected(_)
-            | RoomEvent::Reconnected => self.update_subscriptions(),
+            | RoomEvent::ParticipantConnected(_) => self.update_subscriptions(),
+            RoomEvent::Reconnected => {
+                self.selected.clear();
+                self.update_subscriptions();
+            }
             RoomEvent::TrackSubscribed {
                 track: RemoteTrack::Video(track),
                 participant,
                 publication,
             } => {
                 let id = uid(&participant.identity().to_string()).to_owned();
+                if publication.source() == TrackSource::Screenshare && !self.watching.contains(&id)
+                {
+                    publication.set_enabled(false);
+                    return;
+                }
                 if publication.source() == TrackSource::Screenshare && self.watching.contains(&id) {
                     let sid = publication.sid().to_string();
-                    if let Some(pump) = self.pumps.insert(sid, self.frames.receive(id, track)) {
+                    if let Some(pump) = self.pumps.insert(
+                        sid,
+                        self.frames.receive(
+                            id,
+                            track,
+                            self.joins
+                                .entry(publication.sid().to_string())
+                                .or_default()
+                                .started
+                                .clone(),
+                        ),
+                    ) {
                         pump.abort();
                     }
                 }
@@ -263,6 +418,9 @@ impl Media {
             } => {
                 let identity = participant.identity().to_string();
                 let key = if publication.source() == TrackSource::ScreenshareAudio {
+                    if !self.watching.contains(uid(&identity)) {
+                        return;
+                    }
                     format!("stream:{}", uid(&identity))
                 } else {
                     uid(&identity).to_string()
@@ -293,6 +451,9 @@ impl Media {
             }
             RoomEvent::TrackUnsubscribed { publication, .. } => {
                 let sid = publication.sid().to_string();
+                if let Some(j) = self.joins.get_mut(&sid) {
+                    j.started.store(false, Ordering::Relaxed);
+                }
                 if let Some(handle) = self.pumps.remove(&sid) {
                     handle.abort()
                 }

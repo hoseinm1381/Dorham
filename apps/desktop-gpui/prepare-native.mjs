@@ -74,3 +74,29 @@ if(!existsSync(target)||!readFileSync(target,"utf8").endsWith(patch)){
     writeFileSync(target,raw.replace(x,"Content::Text(line) => bidi_stops(line).and_then(|v| v.into_iter().rev().find(|(i,_)| *i <= ix)).map_or_else(|| line.x_for_index(ix), |(_,x)| x),")
         .replace(hit,"Content::Text(line) => bidi_stops(line).and_then(|v| v.into_iter().min_by(|a,b| f32::from(a.1-x).abs().total_cmp(&f32::from(b.1-x).abs()))).map_or_else(|| line.closest_index_for_x(x), |(i,_)| i),")+"\n"+patch);
 }
+
+// Expose the local senders for in-place bandwidth adjustment.
+const sdk = "livekit-0.13.0";
+const sdkHash = "f165c34523d3ce90c548da82a3cea4f8380524c6758bf9d84b4b4fa3b7e02398";
+let input = resolve(dirname(source),sdk+".crate");
+if (!existsSync(input)) {
+    input = resolve(parent,sdk+".crate");
+    if (!existsSync(input)) {
+        assert.ok(!process.argv.includes("--offline"),"Missing pinned livekit");
+        const response = await fetch("https://static.crates.io/crates/livekit/"+sdk+".crate");
+        assert.ok(response.ok);
+        const data = Buffer.from(await response.arrayBuffer());
+        assert.equal(createHash("sha256").update(data).digest("hex"),sdkHash);
+        writeFileSync(input,data);
+    }
+}
+assert.equal(createHash("sha256").update(readFileSync(input)).digest("hex"),sdkHash);
+const files = ["audio","video"].map(kind=>resolve(parent,sdk,"src/room/track/local_"+kind+"_track.rs"));
+if (files.some(file=>!existsSync(file)||!readFileSync(file,"utf8").includes("pub fn transceiver("))) {
+    execFileSync("tar",["-xzf",input,"-C",parent],{windowsHide:true});
+    for (const file of files) {
+        const original=readFileSync(file,"utf8");
+        assert.equal(original.split("pub(crate) fn transceiver(").length,2);
+        writeFileSync(file,original.replace("pub(crate) fn transceiver(","// Modified for Dorham Windows adaptive screen sharing.\n    pub fn transceiver("));
+    }
+}

@@ -1182,7 +1182,7 @@ impl Desktop {
             } else if self.chat.browse.page.is_some() {
                 self.close_chat_view(w, cx)
             } else if self.screens.expanded {
-                self.expand_screen(w, false)
+                self.expand_screen(w, self.screens.full)
             } else if self.chat.edits.contains_key(&self.current)
                 || self.chat.replies.contains_key(&self.current)
             {

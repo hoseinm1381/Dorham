@@ -39,6 +39,10 @@ pub struct Screens {
     pub expanded: bool,
     pub full: bool,
     pub hidden_strip: bool,
+    pub cinema: Option<String>,
+    pub controls_since: Option<Instant>,
+    pub last_pointer: Option<Point<Pixels>>,
+    restore_expanded: bool,
     pub menu: Option<String>,
     level_drag: Option<String>,
     unmuted_levels: HashMap<String, u16>,
@@ -46,6 +50,42 @@ pub struct Screens {
     fixture: u8,
     mini: Option<(String, WindowHandle<Mini>)>,
 }
+impl Screens {
+    pub fn pointer_moved(&mut self, position: Point<Pixels>, now: Instant) -> bool {
+        if self.last_pointer == Some(position) {
+            return false;
+        }
+        self.last_pointer = Some(position);
+        self.controls_since.replace(now).is_none()
+    }
+
+    fn hide_idle_controls(&mut self, now: Instant) -> bool {
+        if self.cinema.is_some()
+            && self.menu.is_none()
+            && self
+                .controls_since
+                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(2400))
+        {
+            self.controls_since = None;
+            return true;
+        }
+        false
+    }
+}
+
+fn choose_stream<T>(streams: &HashMap<String, T>, focus: &str, me: &str) -> Option<String> {
+    // Preserve an explicit selection. From the grid prefer a remote stream.
+    if streams.contains_key(focus) {
+        return Some(focus.to_owned());
+    }
+    streams
+        .keys()
+        .filter(|id| id.as_str() != me)
+        .min()
+        .or_else(|| streams.keys().next())
+        .cloned()
+}
+
 // Reserve most of the boosted mic track for ordinary adjustments. A linear
 // 0–17,783% track would squeeze the useful 0–250% range into two pixels.
 fn level_limit(settings: &sound::Settings, key: &str) -> u16 {
@@ -122,6 +162,7 @@ fn initial_sound(kind: Kind, available: bool) -> AudioScope {
 }
 
 struct Picker {
+    advanced: bool,
     window_sound: AudioScope,
     items: Vec<Source>,
     tab: Kind,
@@ -140,8 +181,8 @@ impl Picker {
         self.items
             .iter()
             .filter(|s| s.kind == self.tab)
-            .skip(self.page * 6)
-            .take(6)
+            .skip(self.page * capture::preview::MAX_SOURCES)
+            .take(capture::preview::MAX_SOURCES)
             .collect()
     }
     fn reset(&mut self, cx: &mut App, w: &mut Window) {
@@ -357,17 +398,17 @@ fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> St
         .id(id)
         .rounded_md()
         .px_3()
-        .py_2()
-        .text_size(px(13.))
+        .h(px(30.))
+        .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .flex()
         .gap_1()
         .justify_center()
         .items_center()
-        .text_color(rgb(0xffffff))
-        .bg(rgb(if on { 0x5865f2 } else { 0x2d303a }))
-        .hover(move |d| d.bg(rgb(if on { 0x6774ff } else { 0x3c404b })))
+        .text_color(rgb(if on { 0xffffff } else { 0xc3c8d8 }))
+        .bg(rgb(if on { 0x494e9e } else { 0x282b35 }))
+        .hover(move |d| d.bg(rgb(if on { 0x575ec0 } else { 0x373b48 })))
         .child(text.into())
 }
 impl Desktop {
@@ -387,6 +428,9 @@ impl Desktop {
         .detach()
     }
     fn screen_tick(&mut self, w: &mut Window, cx: &mut Context<Self>) -> u64 {
+        if self.screens.hide_idle_controls(Instant::now()) {
+            cx.notify();
+        }
         if let Some(pick) = &mut self.screens.pick
             && pick.tick(w, cx)
         {
@@ -524,6 +568,15 @@ impl Desktop {
             }
             keep
         });
+        if self
+            .screens
+            .cinema
+            .as_ref()
+            .is_some_and(|id| !self.screens.surface.contains_key(id))
+        {
+            self.expand_screen(w, true);
+            cx.notify();
+        }
         if let Some((key, _)) = &self.screens.mini
             && !self.screens.surface.contains_key(key)
         {
@@ -760,12 +813,13 @@ impl Desktop {
                     .position(|v| s.id == v.id)
             })
             .unwrap_or_default()
-            / 6;
+            / capture::preview::MAX_SOURCES;
         let sound = current.as_ref().map_or_else(
             || initial_sound(tab, capture::app_sound_available()),
             |o| o.selection.audio_scope,
         );
         let mut pick = Picker {
+            advanced: false,
             window_sound: sound,
             items,
             tab,
@@ -993,6 +1047,7 @@ impl Desktop {
     pub fn picker(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.screens.pick.as_ref().unwrap();
         let running = self.rt.sending.is_some();
+        let short = self.viewport.height < px(580.);
         let mut tabs = div().flex().items_center().gap_2();
         for (i, (kind, title)) in [(Kind::Window, "Applications"), (Kind::Screen, "Screens")]
             .into_iter()
@@ -1087,14 +1142,15 @@ impl Desktop {
                 );
             }
         }
-        let mut grid = div().flex().flex_col().gap_2();
+        let mut grid = div().flex().flex_col().flex_none().gap_2();
         let page = p.page_items();
         if page.is_empty() {
             grid = grid.child(muted(self.tr(
                 "No capture sources here. Open an application and refresh, or choose Screens.",
             )))
         }
-        for chunk in page.chunks(3) {
+        let columns = page.len().clamp(2, 3);
+        for chunk in page.chunks(columns) {
             let mut row = div().flex().gap_2();
             for item in chunk {
                 let source = (*item).clone();
@@ -1104,7 +1160,15 @@ impl Desktop {
                     .justify_center()
                     .items_center()
                     .rounded_md()
-                    .h(px(96.))
+                    .h(px(if columns == 2 {
+                        128.
+                    } else if short && p.advanced {
+                        44.
+                    } else if short {
+                        64.
+                    } else {
+                        90.
+                    }))
                     .overflow_hidden()
                     .bg(rgb(0x101115));
                 if let Some(image) = p.images.get(&source.id) {
@@ -1137,18 +1201,27 @@ impl Desktop {
                         .gap_1()
                         .rounded_lg()
                         .p_1()
-                        .border_2()
+                        .border_1()
                         .cursor_pointer()
                         .bg(rgb(if selected { 0x2d3357 } else { 0x22242d }))
-                        .border_color(rgb(if selected { 0x7785ff } else { 0x30333e }))
+                        .border_color(rgb(if selected { 0x99a3ff } else { 0x30333e }))
                         .hover(|d| d.border_color(rgb(0x9ca5fc)))
                         .child(preview)
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .truncate()
+                                .flex()
+                                .items_center()
+                                .gap_1()
                                 .px_1()
-                                .child(title.clone()),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_size(px(12.))
+                                        .truncate()
+                                        .child(title.clone()),
+                                )
+                                .when(selected, |d| d.child(icon("check", 15., 0xaeb8ff))),
                         )
                         .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
                         .on_click(cx.listener(move |v, _, _, cx| {
@@ -1160,7 +1233,7 @@ impl Desktop {
                         })),
                 );
             }
-            for _ in chunk.len()..3 {
+            for _ in chunk.len()..columns {
                 row = row.child(div().flex_1())
             }
             grid = grid.child(row);
@@ -1169,7 +1242,7 @@ impl Desktop {
             .flex()
             .items_center()
             .gap_2()
-            .child(label(self.tr("QUALITY")).w(px(90.)));
+            .child(label(self.tr("Video")).w(px(76.)).flex_none());
         for (i, (h, r)) in [
             (480, 15),
             (480, 30),
@@ -1209,7 +1282,7 @@ impl Desktop {
             .flex()
             .gap_2()
             .items_center()
-            .child(label(self.tr("SOUND")).w(px(90.)));
+            .child(label(self.tr("Sound")).w(px(76.)).flex_none());
         let mode = self
             .rt
             .sending
@@ -1234,9 +1307,11 @@ impl Desktop {
             });
             sound = sound.child(
                 chip(("sound", i), self.tr(title), k == p.sound)
+                    .px_1()
                     .flex_1()
                     .when(!supported, |d| {
                         d.opacity(0.4)
+                            .cursor_default()
                             .tooltip(move |w, cx| Tooltip::new(unavailable_tip).build(w, cx))
                     })
                     .when(supported, |d| {
@@ -1249,10 +1324,44 @@ impl Desktop {
                     }),
             )
         }
+        let rate = self
+            .rt
+            .sending
+            .as_ref()
+            .and_then(|s| s.lease["maxBitrate"].as_u64())
+            .unwrap_or(self.bandwidth_cap())
+            .min(p.bandwidth);
+        let preview_tip = self.tr("Blurred preview for this voice room");
         let footer = div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap_2()
+            .gap_3()
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(0x343744))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(p.chosen.as_ref().map(|s| s.name.clone()).unwrap_or_else(
+                                || self.tr("Choose a window or screen to share.").into(),
+                            )),
+                    )
+                    .child(label(format!(
+                        "{}p · {} fps · {} kbps",
+                        p.quality.height,
+                        p.quality.fps,
+                        rate / 1000
+                    ))),
+            )
             .child(
                 div()
                     .id("share-still")
@@ -1260,13 +1369,18 @@ impl Desktop {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .flex_1()
+                    .flex_none()
                     .child(icon(
                         if p.still { "square-check" } else { "square" },
                         16.,
                         0xa3adff,
                     ))
-                    .child(label(self.tr("Blurred preview for this voice room")).text_size(px(12.)))
+                    .child(
+                        label(self.tr("Blurred preview"))
+                            .text_size(px(12.))
+                            .text_color(rgb(0xc3c8d8)),
+                    )
+                    .tooltip(move |w, cx| Tooltip::new(preview_tip).build(w, cx))
                     .on_click(cx.listener(|v, _, _, cx| {
                         if let Some(p) = &mut v.screens.pick {
                             p.still = !p.still;
@@ -1280,25 +1394,52 @@ impl Desktop {
                     self.tr(if running { "Apply changes" } else { "Go live" }),
                     true,
                 )
-                .when(p.chosen.is_none(), |d| d.opacity(0.55))
-                .on_click(cx.listener(|v, _, w, cx| v.apply_picker(w, cx))),
+                .flex_none()
+                .when(p.chosen.is_none(), |d| d.opacity(0.5).cursor_default())
+                .when(p.chosen.is_some(), |d| {
+                    d.on_click(cx.listener(|v, _, w, cx| v.apply_picker(w, cx)))
+                }),
             );
         let title = self.tr(if running {
             "Change your screen"
         } else {
             "Share your screen"
         });
+        let content = div()
+            .id("share-content")
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(grid)
+            .when(!running, |d| d.child(self.share_presets(p, cx)))
+            .when(running || p.advanced, |d| {
+                d.child(quality.flex_none())
+                    .child(self.share_bandwidth(p, cx))
+            })
+            .when(
+                !running && p.advanced && self.bandwidth_cap() < 1_500_000,
+                |d| {
+                    d.child(muted(
+                        self.tr("Server limit for video and shared sound: {rate} kbps")
+                            .replace("{rate}", &(self.bandwidth_cap() / 1000).to_string()),
+                    ))
+                },
+            )
+            .child(sound.flex_none());
         let body = div()
             .id("source-panel")
             .rounded_xl()
-            .p_5()
+            .p_4()
+            .when(short, |d| d.p_2())
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .w(px(694.))
             .max_w_full()
             .max_h_full()
-            .overflow_y_scroll()
+            .overflow_hidden()
             .bg(rgb(0x191b22))
             .text_color(rgb(0xf1f2fa))
             .border_1()
@@ -1325,16 +1466,8 @@ impl Desktop {
                             })),
                     ),
             )
-            .child(tabs)
-            .child(grid)
-            .when(!running, |d| d.child(self.share_presets(p, cx)))
-            .child(quality)
-            .child(self.share_bandwidth(p, cx))
-            .when(!running && self.bandwidth_cap() < 1_500_000, |d| {
-                d.child(muted(self.tr("Server limit for video and shared sound: {rate} kbps")
-                    .replace("{rate}", &(self.bandwidth_cap() / 1000).to_string())))
-            })
-            .child(sound)
+            .child(tabs.flex_none())
+            .child(content)
             .when(p.sound == AudioScope::System, |d| {
                 let warning = if capture::app_sound_available() {
                     "Everyone watching will hear other apps, including notifications."
@@ -1354,6 +1487,7 @@ impl Desktop {
             .occlude()
             .bg(rgba(0x07080dc9))
             .p_4()
+            .when(short, |d| d.p_2())
             .flex()
             .justify_center()
             .items_center()
@@ -1475,10 +1609,17 @@ impl Desktop {
                     }),
             );
         }
-        tile = tile.child(badge.when(surface.is_some() && !compact, |d| {
-            d.invisible().group_hover("stream", |d| d.visible())
-        }));
-        if !compact {
+        let cinema = self.screens.cinema.as_ref() == Some(&id);
+        let clean = cinema && self.screens.controls_since.is_none() && self.screens.menu.is_none();
+        if cinema {
+            tile = tile.rounded_none().bg(rgb(0x000000));
+        }
+        tile = tile.when(!cinema, |tile| {
+            tile.child(badge.when(surface.is_some() && !compact, |d| {
+                d.invisible().group_hover("stream", |d| d.visible())
+            }))
+        });
+        if !compact && !cinema {
             tile = tile.child(
                 div()
                     .absolute()
@@ -1521,18 +1662,17 @@ impl Desktop {
                 }
                 v.rt.focus = focus.clone();
             } else if e.click_count() == 2 {
-                v.rt.focus = focus.clone();
+                if !v.screens.full {
+                    v.screens.cinema = Some(focus.clone());
+                }
                 v.expand_screen(w, true);
-            } else {
-                v.rt.focus = if v.rt.focus == focus {
-                    String::new()
-                } else {
-                    focus.clone()
-                };
+            } else if !v.screens.full {
+                v.rt.focus = focus.clone();
             }
             cx.notify()
         }));
         if let Some(surface) = surface
+            && !clean
             && !compact
         {
             let target = surface.clone();
@@ -1912,12 +2052,26 @@ impl Desktop {
             )
     }
     pub fn expand_screen(&mut self, w: &mut Window, fullscreen: bool) {
+        if fullscreen && !self.screens.full {
+            self.screens.restore_expanded = self.screens.expanded;
+            if self.screens.cinema.is_none() {
+                self.screens.cinema =
+                    choose_stream(&self.screens.surface, &self.rt.focus, &self.snapshot.me.id);
+            }
+            self.screens.last_pointer = Some(w.mouse_position());
+            self.screens.controls_since = None;
+            self.screens.menu = None;
+        } else {
+            self.screens.cinema = None;
+            self.screens.controls_since = None;
+            self.screens.last_pointer = None;
+        }
         if fullscreen {
             if self.screens.full || !w.is_fullscreen() {
                 w.toggle_fullscreen()
             }
             self.screens.full = !self.screens.full;
-            self.screens.expanded = self.screens.full;
+            self.screens.expanded = self.screens.full || self.screens.restore_expanded;
         } else {
             if self.screens.full && w.is_fullscreen() {
                 w.toggle_fullscreen()
@@ -1983,6 +2137,53 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Bounds, fitted, normalized, point, px, size};
+    #[test]
+    fn fullscreen_selects_one_watched_stream_before_self_preview() {
+        let mut streams = super::HashMap::new();
+        assert_eq!(super::choose_stream(&streams, "", "me"), None);
+        streams.insert(String::from("me"), ());
+        assert_eq!(
+            super::choose_stream(&streams, "", "me").as_deref(),
+            Some("me")
+        );
+        streams.insert(String::from("peer"), ());
+        assert_eq!(
+            super::choose_stream(&streams, "listener", "me").as_deref(),
+            Some("peer")
+        );
+        assert_eq!(
+            super::choose_stream(&streams, "me", "me").as_deref(),
+            Some("me")
+        );
+        streams.insert(String::from("another"), ());
+        assert_eq!(
+            super::choose_stream(&streams, "peer", "me").as_deref(),
+            Some("peer")
+        );
+    }
+
+    #[test]
+    fn fullscreen_controls_wake_only_on_motion_and_hide_after_idle() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut s = super::Screens {
+            cinema: Some("peer".into()),
+            ..Default::default()
+        };
+        let pos = point(px(100.), px(10.));
+        assert!(s.controls_since.is_none());
+        assert!(s.pointer_moved(pos, now));
+        assert!(!s.hide_idle_controls(now + Duration::from_millis(2399)));
+        assert!(!s.pointer_moved(pos, now + Duration::from_secs(2)));
+        assert!(s.hide_idle_controls(now + Duration::from_millis(2400)));
+        assert!(!s.pointer_moved(pos, now + Duration::from_secs(4)));
+        assert!(s.pointer_moved(point(px(110.), px(10.)), now + Duration::from_secs(5)));
+        s.menu = Some("peer".into());
+        assert!(!s.hide_idle_controls(now + Duration::from_secs(10)));
+        s.menu = None;
+        assert!(s.hide_idle_controls(now + Duration::from_secs(11)));
+    }
+
     #[test]
     fn local_volume_sliders_keep_peer_and_stream_levels_independent() {
         let mut settings = crate::sound::Settings::default();
@@ -2067,6 +2268,44 @@ mod tests {
 
 #[cfg(feature = "loopback-test")]
 impl Desktop {
+    pub(crate) fn fixture_picker(&mut self, advanced: bool) {
+        let items: Vec<_> = [
+            "Notes",
+            "Browser",
+            "Calendar",
+            "A long project title for checking truncation in the picker",
+            "Documents",
+            "Music",
+            "Photos",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| Source {
+            id: format!("fixture-{i}"),
+            name: name.into(),
+            kind: Kind::Window,
+            minimized: i == 0,
+            handle: 0,
+            pid: 0,
+        })
+        .collect();
+        self.screens.pick = Some(Picker {
+            advanced,
+            chosen: advanced.then(|| items[3].clone()),
+            items,
+            tab: Kind::Window,
+            page: 0,
+            quality: Settings::quality(720, 15),
+            bandwidth: 750_000,
+            sound: AudioScope::Application,
+            window_sound: AudioScope::Application,
+            batch: None,
+            images: Default::default(),
+            error: String::new(),
+            still: true,
+        });
+    }
+
     fn test_sources(mut items: Vec<Source>) -> Vec<Source> {
         let Ok(pid) = std::env::var("DORHAM_CAPTURE_PID")
             .unwrap_or_default()

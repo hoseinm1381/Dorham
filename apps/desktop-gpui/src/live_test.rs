@@ -30,6 +30,7 @@ struct Peer {
     audio: u32,
     cues: Vec<&'static str>,
     connected: bool,
+    mic_fault: bool,
     muted: bool,
     deaf: bool,
     channel: String,
@@ -61,6 +62,7 @@ impl Peer {
             audio: 0,
             cues: Vec::new(),
             connected: false,
+            mic_fault: false,
             muted: true,
             deaf: false,
             moderated: false,
@@ -93,7 +95,12 @@ impl Peer {
                     self.channel = call.channel;
                     self.dm = call.dm;
                     self.shares = call.room["shares"].clone();
-                    assert!(call.mic_error.is_empty(), "{}", call.mic_error);
+                    self.mic_fault = call.mic_error == "fixture mic lost";
+                    assert!(
+                        self.mic_fault || call.mic_error.is_empty(),
+                        "{}",
+                        call.mic_error
+                    );
                 }
                 Signal::Publishing(_, data) => {
                     self.lease = data.map(|s| s.lease).unwrap_or_default()
@@ -401,6 +408,12 @@ fn loopback_native_screen() {
             })
     };
     two.wait("receive 720p", |p| frame(p, 720));
+    two.live.send(Action::Watch(a.session.account.clone(), false));
+    two.wait("unwatch without leaving voice", |p| p.connected && p.channel==ch);
+    std::thread::sleep(Duration::from_millis(450));
+    two.live.frames.drain();
+    two.live.send(Action::Watch(a.session.account.clone(), true));
+    two.wait("reopen without leaving voice", |p| frame(p, 720));
     two.silent();
     one.controls(true, true, false);
     one.wait("deafen publisher during stream", |p| p.muted && p.deaf);
@@ -478,6 +491,7 @@ fn loopback_native_screen() {
     one.wait("publisher deafened before sharing", |p| p.muted && p.deaf);
     opt.quality = Settings::quality(720, 15);
     opt.still = false;
+    opt.selection.audio_scope = AudioScope::Application;
     two.live.frames.drain();
     one.live.send(Action::Share(Command::Start(opt)));
     one.wait("start share while deafened", |p| {
@@ -491,6 +505,11 @@ fn loopback_native_screen() {
     two.wait("receive new video from deafened publisher", |p| {
         frame(p, 720)
     });
+    one.wait("apply critical link limits in place", |_| {
+        crate::broadcast::WEAK_APPLIED.load(std::sync::atomic::Ordering::Acquire)
+    });
+    // The microphone is muted, only the synthetic shared track can be heard.
+    two.receives();
     one.live.send(Action::Share(Command::Stop));
     one.wait("stop share while deafened", |p| p.lease.is_null());
     one.controls(false, false, false);
@@ -950,6 +969,23 @@ fn loopback_resume_transfer_moderation_and_ptt() {
         "recovery must preserve the voice lease"
     );
     assert!(host.cues.is_empty(), "reconnect replayed {:?}", host.cues);
+    first.live.send(Action::FixtureMicLoss);
+    first.wait("mic failed", |p| p.mic_fault);
+    first.wait("mic recovered", |p| !p.mic_fault && !p.muted);
+    host.receives();
+    first.live.send(Action::FixtureMicLoss);
+    first.wait("second mic fault", |p| p.mic_fault);
+    first.controls(true, false, false);
+    first.wait("manual mute overrides retry", |p| p.muted && !p.mic_fault);
+    host.silent();
+    first.controls(false, false, false);
+    host.receives();
+    first.live.send(Action::FixtureMediaLoss);
+    first.wait("media down", |p| !p.connected);
+    first.wait("media restored", |p| p.connected);
+    assert_eq!(first.epoch, initial);
+    host.receives();
+    first.receives();
     host.live.send(Action::GetAudioStats("qa".into()));
     host.wait("measure inbound voice", |p| {
         p.received.get("loss/qa").is_some()

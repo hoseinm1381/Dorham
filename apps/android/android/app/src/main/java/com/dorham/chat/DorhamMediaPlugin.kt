@@ -103,6 +103,7 @@ class DorhamMediaPlugin : Plugin() {
     private val renderers = mutableListOf<Pair<SurfaceViewRenderer, () -> Unit>>()
     private val volumes = mutableMapOf<String, Double>()
     private val peers = mutableMapOf<String, Peer>()
+    private val streamJoins = mutableMapOf<String, ScreenJoin>()
     private val sfuVideos = mutableMapOf<String, LiveVideoTrack>()
     private val watched = mutableSetOf<String>()
     private val streamVolumes = mutableMapOf<String, Double>()
@@ -334,7 +335,9 @@ class DorhamMediaPlugin : Plugin() {
             val shares = room.optJSONArray("shares") ?: JSONArray()
             !(0 until shares.length()).any { shares.getJSONObject(it).optString("id") == lease }
         }
+        streamJoins.keys.retainAll(watched)
         val live = sfu ?: return
+        val available = mutableMapOf<String, LiveVideoTrack>()
         val relayLeases = if (SystemClock.elapsedRealtime() < lowBandwidthUntil) {
             live.remoteParticipants.values.mapNotNull { participant ->
                 if (participant.trackPublications.values.none { it.source == LiveTrack.Source.CAMERA && !it.muted }) null
@@ -349,10 +352,29 @@ class DorhamMediaPlugin : Plugin() {
                 val lease = video?.optString("id")
                 val wanted = if (lease != null) lease in watched && (lease in relayLeases) == (publication.source == LiveTrack.Source.CAMERA)
                     else AndroidMediaPolicy.shouldSubscribe(publication.source.name, share?.optString("id"), watched, share?.optBoolean("includeAudio") == true)
+                if (wanted && lease != null && video != null) {
+                    val track = publication.track as? LiveVideoTrack
+                    val join = streamJoins.getOrPut(lease) { ScreenJoin() }
+                    if (join.retry(SystemClock.elapsedRealtime(), videoViews.showing(lease), videoViews.rendered(track))) {
+                        publication.setSubscribed(false)
+                        // Re-evaluate the current room and watch list before requesting again.
+                        val epoch = generation
+                        main.postDelayed({ if (sfu === live && generation == epoch) updateSubscriptions() }, 350)
+                        continue
+                    }
+                    if (track != null && publication.subscribed) available[video.optString("userId")] = track
+                }
                 publication.setSubscribed(wanted)
                 if (wanted) applySfuScreenPriority(publication)
                 (publication.track as? RemoteAudioTrack)?.setVolume(sfuVolume(id, publication.source))
             }
+        }
+        // A watch can race TrackSubscribed or re-use a track after a rapid close.
+        // Reattach the current publication even if no new event fires.
+        if (sfuVideos != available) {
+            sfuVideos.clear()
+            sfuVideos.putAll(available)
+            videoViews.refresh()
         }
     }
 
@@ -497,14 +519,13 @@ class DorhamMediaPlugin : Plugin() {
 
     private fun applySfuScreenPriority(publication: RemoteTrackPublication) {
         if (!publication.subscribed) return
-        val full = sfuScreenPriority == ScreenPlayback.FULL
         when (publication.source) {
             LiveTrack.Source.SCREEN_SHARE, LiveTrack.Source.CAMERA -> {
                 publication.setVideoQuality(VideoQuality.HIGH)
                 publication.setVideoFps(receiveScreenFps)
                 publication.setEnabled(true)
             }
-            LiveTrack.Source.SCREEN_SHARE_AUDIO -> publication.setEnabled(full)
+            LiveTrack.Source.SCREEN_SHARE_AUDIO -> publication.setEnabled(true)
             else -> {}
         }
     }
@@ -731,7 +752,7 @@ class DorhamMediaPlugin : Plugin() {
         voiceSamples = emptyMap()
         speechLoss = 0.0
         subscriberQuality = JSONObject()
-        speechPlayer.stop(); soundboardPlayer.stop(); generation++; videoViews.clear(); watched.clear(); streamVolumes.clear(); speakingStates.clear(); closeViewer(); main.removeCallbacks(meter); stopCapture(); peers.values.forEach { it.pc.close(); it.pc.dispose() }; peers.clear(); microphone?.dispose(); microphone = null; audioSource?.dispose(); audioSource = null; factory?.dispose(); factory = null; egl?.release(); egl = null; sfuReady = false; sfu?.disconnect(); sfu?.release(); sfu = null; sfuVideos.clear()
+        speechPlayer.stop(); soundboardPlayer.stop(); generation++; videoViews.clear(); watched.clear(); streamJoins.clear(); streamVolumes.clear(); speakingStates.clear(); closeViewer(); main.removeCallbacks(meter); stopCapture(); peers.values.forEach { it.pc.close(); it.pc.dispose() }; peers.clear(); microphone?.dispose(); microphone = null; audioSource?.dispose(); audioSource = null; factory?.dispose(); factory = null; egl?.release(); egl = null; sfuReady = false; sfu?.disconnect(); sfu?.release(); sfu = null; sfuVideos.clear()
         networkCallback?.let { try { context.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (_: Exception) {} }; networkCallback = null
         val audio = context.getSystemService(AudioManager::class.java); audio.unregisterAudioDeviceCallback(routesCallback); audioFocus?.let { audio.abandonAudioFocusRequest(it) }; audioFocus = null; if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice() else { audio.stopBluetoothSco(); audio.isBluetoothScoOn = false; audio.isSpeakerphoneOn = previousSpeaker }; if (active === this) audio.mode = previousAudioMode
         if (active === this && stopService) active = null

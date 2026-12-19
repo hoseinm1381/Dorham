@@ -1,5 +1,9 @@
 //! Screen media runs independently from the voice command loop. A selected
 //! window, a lease from Dorham and a matching LiveKit grant are all required.
+mod protect;
+#[cfg(test)]
+pub(crate) static WEAK_APPLIED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 use crate::{
     capture::{AudioScope, Selection, Settings, Video},
     wire::Wire,
@@ -89,7 +93,12 @@ impl Frames {
         self.drain();
         self.preview(false)
     }
-    pub fn receive(&self, id: String, track: &RemoteVideoTrack) -> JoinHandle<()> {
+    pub fn receive(
+        &self,
+        id: String,
+        track: &RemoteVideoTrack,
+        started: Arc<AtomicBool>,
+    ) -> JoinHandle<()> {
         let mut stream = NativeVideoStream::new(track.rtc_track());
         let target = self.clone();
         tokio::spawn(async move {
@@ -97,6 +106,7 @@ impl Frames {
                 if let Ok(Some(image)) =
                     tokio::task::spawn_blocking(move || Frame::render(frame.buffer.as_ref())).await
                 {
+                    started.store(true, Ordering::Relaxed);
                     target.push(&id, image)
                 }
             }
@@ -245,6 +255,7 @@ impl Broadcast {
                     options,
                     lease: Value::Null,
                 },
+                protection: Default::default(),
                 pump: None,
                 audio_task: None,
                 preview: None,
@@ -293,10 +304,40 @@ struct Publisher {
     sound: Option<LocalAudioTrack>,
     frames: Frames,
     state: State,
+    protection: protect::Protection,
     pump: Option<JoinHandle<()>>,
     audio_task: Option<JoinHandle<()>>,
     preview: Option<JoinHandle<()>>,
 }
+// ShareAudio.cpp writes 48 kHz interleaved stereo IEEE floats, including
+// zero-filled silent frames. A 7,680 byte packet contains two 10 ms frames.
+fn shared_pcm(bytes: &[u8]) -> [i16; 960] {
+    debug_assert_eq!(bytes.len(), 3840);
+    std::array::from_fn(|i| {
+        let v = f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        if v.is_finite() {
+            (v.clamp(-1., 1.) * 32768.).round() as i16
+        } else {
+            0
+        }
+    })
+}
+
+#[test]
+fn helper_float_stereo_retains_duration_channels_and_silence() {
+    let mut packet = [0u8; 7680];
+    for (i, v) in [0.25f32, -0.5, 1.2, -1.2, f32::NAN, f32::INFINITY]
+        .into_iter()
+        .enumerate()
+    {
+        packet[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let frames: Vec<_> = packet.chunks_exact(3840).map(shared_pcm).collect();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(&frames[0][..6], &[8192, -16384, 32767, -32768, 0, 0]);
+    assert_eq!(frames[1], [0; 960]);
+}
+
 fn screen_grant(can_publish: bool, sources: &[i32], audio: bool) -> bool {
     can_publish && (sources.is_empty() || sources.contains(&3) && (!audio || sources.contains(&4)))
 }
@@ -397,6 +438,7 @@ impl Publisher {
             h.abort()
         }
         let capture = source.clone();
+        let cap = self.protection.fps.clone();
         let epoch = self.epoch;
         let mut rx = video.frames.clone();
         let frames = self.frames.clone();
@@ -405,6 +447,7 @@ impl Publisher {
         }
         self.pump = Some(tokio::spawn(async move {
             let mut last = Instant::now() - Duration::from_secs(1);
+            let mut sent = last;
             loop {
                 let Some(raw) = rx.borrow_and_update().clone() else {
                     break;
@@ -413,7 +456,12 @@ impl Publisher {
                 if !capture_allowed(epoch) {
                     break;
                 }
-                capture.capture_frame(&frame);
+                let limit = cap.load(Ordering::Relaxed);
+                if limit == 0 || limit >= 30 || sent.elapsed().as_micros() >= 950000 / limit as u128
+                {
+                    capture.capture_frame(&frame);
+                    sent = Instant::now();
+                }
                 if frames.preview.load(Ordering::Relaxed)
                     && last.elapsed() >= Duration::from_millis(75)
                 {
@@ -428,15 +476,36 @@ impl Publisher {
             }
         }));
     }
-    fn feed_sound(&mut self, source: &NativeAudioSource, audio: crate::capture::audio::Audio) {
+    fn feed_sound(
+        &mut self,
+        source: &NativeAudioSource,
+        audio: Option<crate::capture::audio::Audio>,
+    ) {
         if let Some(h) = self.audio_task.take() {
             h.abort()
         }
         let audio_source = source.clone();
+        let mono = self.protection.mono.clone();
+        let mut width = protect::Width(1.);
+        let mut pace = tokio::time::interval(Duration::from_millis(10));
+        pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let epoch = self.epoch;
         self.audio_task = Some(tokio::spawn(async move {
             loop {
-                let Ok(bytes) = audio.packet() else { break };
+                let bytes = if let Some(device) = &audio {
+                    let Ok(bytes) = device.packet() else { break };
+                    bytes
+                } else {
+                    #[cfg(test)]
+                    {
+                        (0..1920)
+                            .map(|i| ((i / 2) as f32 * std::f32::consts::TAU / 48.).sin() * 0.25)
+                            .flat_map(f32::to_le_bytes)
+                            .collect::<Vec<_>>()
+                    }
+                    #[cfg(not(test))]
+                    break;
+                };
                 if crate::sound::check::active() && !bytes.is_empty() {
                     // Private speaker tests must never go out over system loopback.
                     continue;
@@ -445,11 +514,13 @@ impl Publisher {
                     sleep(Duration::from_millis(4)).await;
                     continue;
                 }
-                let samples: Vec<_> = bytes
-                    .chunks_exact(2)
-                    .map(|p| i16::from_le_bytes([p[0], p[1]]))
-                    .collect();
-                for slice in samples.chunks_exact(960) {
+                for raw in bytes.chunks_exact(3840) {
+                    let mut slice = shared_pcm(raw);
+                    pace.tick().await;
+                    if crate::sound::check::active() {
+                        break;
+                    }
+                    width.frame(&mut slice, mono.load(Ordering::Relaxed));
                     if !capture_allowed(epoch) {
                         return;
                     }
@@ -457,7 +528,7 @@ impl Publisher {
                         sample_rate: 48000,
                         num_channels: 2,
                         samples_per_channel: 480,
-                        data: Cow::Borrowed(slice),
+                        data: Cow::Borrowed(&slice),
                     };
                     if audio_source.capture_frame(&frame).await.is_err() {
                         return;
@@ -478,6 +549,7 @@ impl Publisher {
             )
             .await;
         }
+        self.protection.fps.store(0, Ordering::Relaxed);
         self.state.options.selection.audio_scope = AudioScope::None;
         if self.state.lease["includeAudio"] == true {
             self.update(json!({"includeAudio":false})).await?
@@ -492,7 +564,16 @@ impl Publisher {
         let opts = &self.state.options;
         let mut video = Video::start(&opts.selection, opts.quality)?;
         video.ready().await?;
-        let sound = opts.selection.sound().await?;
+        #[cfg(test)]
+        let synthetic =
+            opts.selection.source.id == "fixture" && opts.selection.audio_scope != AudioScope::None;
+        #[cfg(not(test))]
+        let synthetic = false;
+        let sound = if synthetic {
+            None
+        } else {
+            opts.selection.sound().await?
+        };
         self.acquire().await?;
         let opts = &self.state.options;
         video.change(opts.quality)?;
@@ -506,7 +587,7 @@ impl Publisher {
         let (video_rate, audio_rate) = encoding_budget(
             opts.bitrate,
             self.state.lease["maxBitrate"].as_u64(),
-            sound.is_some(),
+            sound.is_some() || synthetic,
         );
         let publishing = TrackPublishOptions {
             source: TrackSource::Screenshare,
@@ -523,7 +604,7 @@ impl Publisher {
         timeout(
             Duration::from_secs(12),
             self.participant
-                .publish_track(LocalTrack::Video(track), publishing),
+                .publish_track(LocalTrack::Video(track.clone()), publishing),
         )
         .await
         .context("Timed out publishing your screen.")?
@@ -538,7 +619,7 @@ impl Publisher {
             2,
             0,
         );
-        if let Some(sound) = sound {
+        if sound.is_some() || synthetic {
             let audio = LocalAudioTrack::create_audio_track(
                 "screen-audio",
                 RtcAudioSource::Native(audio_source.clone()),
@@ -560,11 +641,28 @@ impl Publisher {
             .await
             .context("Application sound timed out.")?
             .context("Could not publish application sound.")?;
+            self.protection
+                .mono
+                .store(audio_rate < 48000, Ordering::Relaxed);
             self.feed_sound(&audio_source, sound);
         }
         update(Ok(Some(self.state.clone())));
+        #[cfg(test)]
+        if synthetic {
+            WEAK_APPLIED.store(false, Ordering::Release);
+            self.protection.inject_loss = true;
+        }
+        let mut protection_tick = tokio::time::interval(Duration::from_secs(1));
+        protection_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
+                _=protection_tick.tick(),if self.sound.is_some()=>{
+                    if let Some(audio) = self.sound.as_ref() {
+                        let cap = self.state.lease["maxBitrate"].as_u64().unwrap_or(u64::MAX);
+                        let total = self.state.options.bitrate.min(cap);
+                        self.protection.update(&track, audio, total).await;
+                    }
+                }
                 _=sleep(Duration::from_millis(250))=>{
                     if self.pump.as_ref().is_some_and(|h|h.is_finished()){bail!("The selected screen or window closed.")}
                     if self.audio_task.as_ref().is_some_and(|h|h.is_finished()){
@@ -597,7 +695,7 @@ impl Publisher {
                             self.state.options=next;
                             if let Some(v)=replacement{
                                 video=v;self.feed(&source,&video);
-                                if let Some(audio)=audio{self.feed_sound(&audio_source,audio)}
+                                if let Some(audio)=audio{self.feed_sound(&audio_source,Some(audio))}
                             } else if enable_still && let Some(raw)=video.frames.borrow().clone() {
                                 self.post_still(raw);
                             }

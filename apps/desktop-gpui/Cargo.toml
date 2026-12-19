@@ -1,6 +1,6 @@
 [package]
 name = "dorham-native"
-version = "2.6.4"
+version = "2.6.8"
 edition = "2024"
 publish = false
 
@@ -9,6 +9,8 @@ loopback-test = []
 installed = []
 
 [dependencies]
+deep_filter = { path = "vendor/DeepFilterNet-0.5.6/libDF" }
+ndarray = "0.15"
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time", "io-util", "macros"] }
 async-trait = "0.1"
@@ -53,3 +55,4 @@ incremental = false
 webrtc-sys = { path = "../../artifacts/gpui-native/webrtc-sys-0.4.0" }
 
 gpui-base = { path = "../../artifacts/gpui-native/gpui-base-0.13.0" }
+livekit = { path = "../../artifacts/gpui-native/livekit-0.13.0" }

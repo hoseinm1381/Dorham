@@ -8,7 +8,7 @@ use crate::{
     wire::{self, Incoming, Reply, Wire},
     worker::Event,
 };
-use livekit::prelude::RoomEvent;
+use livekit::{DisconnectReason, prelude::RoomEvent};
 pub use mic_mode::MicMode;
 use serde_json::{Value, json};
 use std::{
@@ -163,6 +163,10 @@ impl Call {
     }
 }
 pub enum Action {
+    #[cfg(test)]
+    FixtureMicLoss,
+    #[cfg(test)]
+    FixtureMediaLoss,
     Activity(String, crate::activities::Audio),
     GetAudioStats(String),
     MicMode(MicMode),
@@ -300,6 +304,7 @@ pub fn start(
                 resume: Value::Null,
                 online: false,
                 heartbeat: None,
+                recovery: Recovery::default(),
             };
             s.render();
             s.run(cmd, events).await;
@@ -329,6 +334,39 @@ struct Actor {
     resume: Value,
     online: bool,
     heartbeat: Option<JoinHandle<()>>,
+    recovery: Recovery,
+}
+
+#[derive(Default)]
+struct Recovery {
+    mic: Option<Instant>,
+    media: Option<Instant>,
+    resume: Option<Instant>,
+    reconnecting: Option<Instant>,
+    failures: u32,
+}
+fn transient_disconnect(reason: DisconnectReason) -> bool {
+    use DisconnectReason::*;
+    matches!(
+        reason,
+        UnknownReason
+            | ServerShutdown
+            | StateMismatch
+            | JoinFailure
+            | Migration
+            | SignalClose
+            | ConnectionTimeout
+            | MediaFailure
+    )
+}
+fn retryable_socket_error(e: &str) -> bool {
+    matches!(
+        e,
+        "Connection busy. Try again."
+            | "The room did not respond."
+            | "Dorham disconnected. Try again."
+            | "Reconnecting. Try again in a moment."
+    )
 }
 fn value(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().into()
@@ -353,11 +391,15 @@ impl Actor {
         });
     }
     fn sync_state(&self) {
-        if !self.call.channel.is_empty() && !self.call.epoch.is_empty() && self.online {
+        if !self.call.channel.is_empty()
+            && !self.call.epoch.is_empty()
+            && self.online
+            && self.recovery.resume.is_none()
+        {
             self.rpc(
                 "voice-state".into(),
                 "voice:state".into(),
-                json!({"muted":self.call.muted(),"deafened":self.call.deaf()}),
+                json!({"muted":self.call.muted() || self.recovery.mic.is_some(),"deafened":self.call.deaf()}),
             );
         }
     }
@@ -383,6 +425,7 @@ impl Actor {
         }));
     }
     fn forget(&mut self) {
+        self.recovery = Recovery::default();
         self.sharing.take();
         self.frames.clear();
         if let Some(h) = self.heartbeat.take() {
@@ -489,17 +532,117 @@ impl Actor {
             }
         }
     }
+    fn retry_media(&mut self) {
+        if let Some(task) = self.connecting.take() {
+            task.abort();
+        }
+        if let Some(mut media) = self.media.take() {
+            media.disable();
+            media.mixer.deafen(true);
+            tokio::task::spawn_local(media.close());
+        }
+        if self.sharing.take().is_some() {
+            self.out
+                .send(Signal::Publishing(self.call.epoch.clone(), None));
+        }
+        self.frames.clear();
+        self.call.connecting = true;
+        self.call.connected = false;
+        self.call.speakers.clear();
+        self.recovery.reconnecting = None;
+        self.recovery.mic = None;
+        self.recovery.media =
+            Some(Instant::now() + Duration::from_secs(1 << self.recovery.failures.min(3)));
+        self.recovery.failures = self.recovery.failures.saturating_add(1);
+        self.render();
+    }
+
+    async fn resume_voice(&mut self) {
+        self.recovery.resume = None;
+        match self.wire.call("voice:resume", self.resume.clone()).await {
+            Ok(data) => {
+                self.call.update(data["room"].clone(), &self.me);
+                self.pulse();
+                if self.media.is_none() && self.connecting.is_none() {
+                    self.recovery.media = None;
+                    self.connect_media();
+                } else {
+                    self.apply().await;
+                }
+            }
+            Err(e) if retryable_socket_error(&e) => {
+                self.recovery.resume = Some(Instant::now() + Duration::from_secs(1));
+            }
+            Err(e) => {
+                // Refused leases may have been kicked or transferred. Never force a fresh join.
+                self.forget();
+                self.render();
+                self.error(e)
+            }
+        }
+    }
+
+    async fn check_audio(&mut self) {
+        let now = Instant::now();
+        if self.online && self.recovery.resume.is_some_and(|at| now >= at) {
+            self.resume_voice().await;
+            return;
+        }
+        if self.online && self.recovery.resume.is_none() {
+            if self.recovery.reconnecting.is_some_and(|at| now >= at) {
+                self.retry_media();
+                return;
+            }
+            if self.recovery.media.is_some_and(|at| now >= at)
+                && self.call.active()
+                && self.connecting.is_none()
+            {
+                self.recovery.media = None;
+                self.connect_media();
+                return;
+            }
+        }
+        if let Some(error) = self.media.as_mut().and_then(Media::check_output) {
+            self.error(error);
+        }
+        if let Some(error) = self.media.as_mut().and_then(Media::mic_failure) {
+            if let Some(m) = &mut self.media {
+                m.discard_mic().await;
+            }
+            if !self.call.muted() {
+                self.call.mic_error = error;
+                self.recovery.mic = Some(Instant::now() + Duration::from_secs(1));
+                self.sync_state();
+                self.render();
+            }
+        }
+        if self.online
+            && self.call.connected
+            && self.recovery.resume.is_none()
+            && self.recovery.mic.is_some_and(|at| now >= at)
+            && !self.cutoff.active()
+        {
+            self.apply().await;
+        }
+    }
+
     async fn apply(&mut self) {
         if let Some(media) = self.media.as_mut() {
             media.mixer.deafen(self.call.deaf());
+            if !self.online || self.recovery.resume.is_some() {
+                media.disable();
+                self.render();
+                return;
+            }
             if self.call.restricted || self.call.silenced {
                 media.discard_mic().await;
             }
             if let Err(e) = media.set_muted(self.call.muted()).await {
-                self.call.muted = true;
+                self.recovery.mic = Some(Instant::now() + Duration::from_secs(3));
                 self.call.mic_error = e.to_string();
                 media.discard_mic().await;
-            } else if !self.call.muted() {
+            } else {
+                self.recovery.mic = None;
                 self.call.mic_error.clear();
             }
         }
@@ -508,6 +651,19 @@ impl Actor {
     }
     async fn command(&mut self, c: Action, capture_epoch: u64) {
         match c {
+            #[cfg(test)]
+            Action::FixtureMicLoss => {
+                assert!(self.tone.is_some());
+                self.media.as_mut().unwrap().fixture_mic_loss();
+            }
+            #[cfg(test)]
+            Action::FixtureMediaLoss => {
+                assert!(self.tone.is_some());
+                self.event(RoomEvent::Disconnected {
+                    reason: DisconnectReason::MediaFailure,
+                })
+                .await;
+            }
             Action::GetAudioStats(id) => {
                 if let Some(media) = &self.media {
                     let room = media.room.clone();
@@ -652,24 +808,22 @@ impl Actor {
                 self.online = true;
                 self.out.send(Signal::Online(true));
                 if self.resume.is_object() {
-                    match self.wire.call("voice:resume", self.resume.clone()).await {
-                        Ok(data) => {
-                            self.call.update(data["room"].clone(), &self.me);
-                            self.pulse();
-                            self.apply().await;
-                        }
-                        Err(e) => {
-                            self.forget();
-                            self.render();
-                            self.error(e)
-                        }
-                    }
+                    self.resume_voice().await;
                 } else {
                     self.rpc("transfer".into(), "voice:transfer-target".into(), json!({}));
                 }
             }
             Incoming::Down => {
                 self.online = false;
+                if self.resume.is_object() {
+                    self.recovery.resume = Some(Instant::now());
+                    if let Some(m) = self.media.as_mut() {
+                        m.disable();
+                    }
+                }
+                if self.resume.is_object() && self.connecting.is_some() {
+                    self.retry_media();
+                }
                 if let Some(share) = &self.sharing {
                     share.change(broadcast::Command::Stop);
                 }
@@ -750,16 +904,27 @@ impl Actor {
                     .collect();
                 self.render();
             }
+            RoomEvent::Disconnected { reason }
+                if self.resume.is_object() && transient_disconnect(reason) =>
+            {
+                self.retry_media();
+            }
             RoomEvent::Disconnected { .. } => {
                 self.leave(false).await;
                 self.error("Voice connection ended. Select the channel to rejoin.");
             }
             RoomEvent::Reconnecting => {
+                if self.resume.is_object() {
+                    self.recovery
+                        .reconnecting
+                        .get_or_insert_with(|| Instant::now() + Duration::from_secs(15));
+                }
                 self.call.connecting = true;
                 self.call.connected = false;
                 self.render()
             }
             RoomEvent::Reconnected => {
+                self.recovery.reconnecting = None;
                 self.call.connecting = false;
                 self.call.connected = true;
                 self.apply().await;
@@ -773,8 +938,8 @@ impl Actor {
         mut events: mpsc::UnboundedReceiver<Incoming>,
     ) {
         let mut tick = interval(Duration::from_millis(250));
+        let mut screen_check=interval(Duration::from_secs(2));
         let mut last_level = 0;
-        let mut down = None;
         let mut last_renew = Instant::now() - Duration::from_secs(60);
         loop {
             tokio::select! {
@@ -791,8 +956,6 @@ impl Actor {
                         if last_renew.elapsed()<Duration::from_secs(30){continue}
                         last_renew=Instant::now()
                     }
-                    if matches!(c,Incoming::Down){down.get_or_insert_with(Instant::now);}
-                    if matches!(c,Incoming::Up){down=None;}
                     self.incoming(c).await
                 }else{break},
                 data=async{self.connecting.as_mut().unwrap().await},if self.connecting.is_some()=>{
@@ -801,40 +964,33 @@ impl Actor {
                         Ok(Ok(mut media))=>{
                             media.frames=self.frames.clone();media.watching=self.call.watching.clone();media.update_subscriptions();
                             if media.settings!=self.settings && let Err(e)=media.configure(self.settings.clone()).await{self.error(e.to_string())}
+                            self.recovery.failures=0;
                             self.media=Some(media);self.call.connecting=false;self.call.connected=true;
                             self.apply().await;
                         }
                         other=>{
                             let msg=match other{Ok(Err(e))=>e,_=>"Voice engine closed unexpectedly".into()};
-                            self.leave(false).await;self.error(msg);
+                            if self.resume.is_object() && self.recovery.failures < 6 {
+                                self.retry_media();
+                            } else {self.leave(false).await;self.error(msg);}
                         }
                     }
                 }
-                ev=async{
-                    let m=self.media.as_mut().unwrap();
-                    tokio::select!{
-                        ev=m.events.recv()=>Ok(ev),
-                        error=m.errors.recv()=>Err(error)
-                    }
-                }, if self.media.is_some()=>match ev{
-                    Ok(Some(e))=>self.event(e).await,
-                    Err(Some(e)) if e.starts_with("Speaker")=>self.error(e),
-                    Err(Some(e))=>{
-                        self.call.mic_error=e;self.call.muted=true;
-                        if let Some(m)=&mut self.media{m.discard_mic().await}
-                        self.sync_state();self.render();
-                    }
-                    _=>{self.leave(false).await;self.error("Voice engine disconnected.")}
+                ev=async{self.media.as_mut().unwrap().events.recv().await}, if self.media.is_some()=>match ev{
+                    Some(e)=>self.event(e).await,
+                    None if self.resume.is_object()=> self.retry_media(),
+                    None=>{self.leave(false).await;self.error("Voice engine disconnected.")}
                 },
+                _=screen_check.tick()=>{
+                    if let Some(m)=&mut self.media && !m.watching.is_empty(){m.update_subscriptions()}
+                }
                 _=tick.tick()=>{
                     if self.out.pipe.is_closed(){break}
                     let level=self.media.as_ref().and_then(|m|m.mic.as_ref())
                         .filter(|_|!self.call.muted()&&!self.cutoff.active())
                         .map(|mic|((mic.level.load(Ordering::Relaxed)*100)/32768).min(100)).unwrap_or_default();
                     if last_level!=level{last_level=level;self.out.send(Signal::Meter(level))}
-                    if self.call.active() && down.is_some_and(|t:Instant|t.elapsed()>Duration::from_secs(27)){
-                        self.forget();self.render();self.error("The room timed out. Rejoin once you’re online.");
-                    }
+                    self.check_audio().await;
                     #[cfg(any(test,feature="loopback-test"))]
                     if let Some(m)=&self.media && self.tone.is_some(){
                         self.out.send(Signal::Audio(m.mixer.received.load(Ordering::Relaxed)));
@@ -855,6 +1011,15 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_recover_transient_disconnects() {
+        use DisconnectReason::*;
+        assert!(transient_disconnect(MediaFailure));
+        assert!(transient_disconnect(SignalClose));
+        assert!(!transient_disconnect(ParticipantRemoved));
+        assert!(!transient_disconnect(DuplicateIdentity));
+        assert!(!transient_disconnect(ClientInitiated));
+    }
     #[test]
     fn self_mute_and_deafen_never_disable_screen_sharing() {
         let mut call = Call {

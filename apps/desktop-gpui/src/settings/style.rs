@@ -169,6 +169,10 @@ pub(super) fn persian(key: &str) -> &str {
         "Adjust the controls and play again to compare." => {
             "برای مقایسه، تنظیمات را تغییر دهید و دوباره پخش کنید."
         }
+        "Fixed loud static in shared sound and improved stream reconnection." => "نویز شدید صدای اشتراک‌گذاری برطرف شد و اتصال مجدد به پخش بهبود یافت.",
+        "Shared audio packet loss" => "بسته‌های از دست رفتهٔ صدای اشتراک‌گذاری",
+        "Standard uses RNNoise. Strong loads DeepFilterNet3 when needed." => "حالت استاندارد از RNNoise استفاده می‌کند. حالت قوی در صورت نیاز DeepFilterNet3 را بارگذاری می‌کند.",
+        "Screen sharing reduces video frame rate to protect sound on weak connections." => "در اتصال ضعیف، نرخ فریم اشتراک‌گذاری صفحه برای حفظ کیفیت صدا کاهش می‌یابد.",
         "Strong mode filters more background noise and uses more CPU." => {
             "حالت قوی نویز بیشتری را حذف می‌کند و پردازنده را بیشتر به‌کار می‌گیرد."
         }
@@ -474,6 +478,10 @@ pub(super) fn persian(key: &str) -> &str {
         }
         " Minimized" => " کوچک‌شده",
         "QUALITY" => "کیفیت",
+        "Quality" => "کیفیت",
+        "Custom" => "سفارشی",
+        "Sound" => "صدا",
+        "Blurred preview" => "پیش‌نمایش تار",
         "SOUND" => "صدا",
         "No sound" => "بدون صدا",
         "Application" => "صدای برنامه",
@@ -532,6 +540,9 @@ pub(super) fn persian(key: &str) -> &str {
         }
         "Another app is using this microphone exclusively. Close it or disable exclusive mode." => {
             "برنامهٔ دیگری میکروفون را در اختیار گرفته است. آن برنامه را ببندید یا حالت انحصاری را غیرفعال کنید."
+        }
+        "Microphone audio stopped. Reconnecting automatically…" => {
+            "صدای میکروفون قطع شد. در حال اتصال دوباره…"
         }
         "Microphone disconnected. Reconnect your input device or select another microphone." => {
             "ارتباط میکروفون قطع شد. آن را دوباره وصل کنید یا میکروفون دیگری انتخاب کنید."

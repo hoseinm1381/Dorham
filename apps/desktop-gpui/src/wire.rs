@@ -196,6 +196,10 @@ async fn pump(
         tokio::select! {
             _=tick.tick()=>{
                 if last.elapsed()>Duration::from_secs(if ready{50}else{10}){bail!("Socket timed out")}
+                // A black-holed TCP connection can otherwise outlive the 30s voice lease.
+                if pending.values().any(|c| c.name=="voice:heartbeat" && c.expires <= Instant::now()+Duration::from_secs(4)) {
+                    bail!("Voice heartbeat timed out");
+                }
                 pending.retain(|_,c|c.expires>Instant::now() && !c.reply.is_closed());
             }
             call=calls.recv(), if ready=>{
@@ -215,7 +219,7 @@ async fn pump(
                 last=Instant::now();
                 match m {
                     Message::Text(s)=>match parse(&s){
-                        Packet::Ping(data)=>ws.send(Message::text(format!("3{data}"))).await?,
+                        Packet::Ping(data)=>timeout(Duration::from_secs(5),ws.send(Message::text(format!("3{data}")))).await??,
                         Packet::Ready=>{ready=true;events.send(Incoming::Up)?;}
                         Packet::Denied=>{events.send(Incoming::Reauth)?;break}
                         Packet::Close=>break,

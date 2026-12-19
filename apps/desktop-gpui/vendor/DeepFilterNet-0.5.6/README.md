@@ -1,0 +1,1 @@
+Inference-only subset of https://github.com/Rikorose/DeepFilterNet/tree/v0.5.6 with the original DeepFilterNet3 ONNX archive. The Cargo manifest omits training, dataset and CLI dependencies. See libDF/LICENSE-MIT.

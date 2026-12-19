@@ -54,6 +54,16 @@ internal class NotificationStore(context: Context) {
         require(chats.size <= 4096)
         require(prefs.edit().putStringSet("mutedChats.${chatScope(origin, account)}", chats).commit())
     }
+    fun replaceRules(origin:String,account:String,muted:Set<String>,times:JSONObject) = synchronized(guard) {
+        require(muted.size<=4096 && muted.all { NotificationPolicy.identifier(it) })
+        val quiet=JSONObject()
+        for(id in times.keys()) {
+            require(NotificationPolicy.identifier(id))
+            if(times.getLong(id)>System.currentTimeMillis())quiet.put(id,times.getLong(id))
+        }
+        val suffix=chatScope(origin,account)
+        prefs.edit().putStringSet("mutedChats.$suffix",muted).putString("quietTimes.$suffix",quiet.toString()).apply()
+    }
     fun setQuietTimes(origin: String, account: String, times: JSONObject) = synchronized(guard) {
         val safe = JSONObject()
         for (conversation in times.keys()) {

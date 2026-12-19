@@ -10,6 +10,7 @@ use livekit::webrtc::{
     audio_source::{AudioSourceOptions, native::NativeAudioSource},
 };
 pub mod check;
+mod deep;
 mod processing;
 use processing::{Controls, Processor};
 use serde::{Deserialize, Serialize};
@@ -151,6 +152,10 @@ pub fn device_error(message: &str) -> String {
 struct InputQueue {
     samples: VecDeque<[f32; 2]>,
     key: String,
+    buffering: bool,
+    target: usize,
+    ramp: f32,
+    last: [f32; 2],
 }
 struct Mix {
     activity: crate::activities::Mix,
@@ -183,6 +188,9 @@ impl Mix {
             .or_insert_with(|| InputQueue {
                 samples: VecDeque::with_capacity(9600),
                 key: key.into(),
+                buffering: key.starts_with("stream:"),
+                target: 960,
+                ..Default::default()
             });
         for frame in pcm.chunks_exact(channels) {
             queue.samples.push_back([
@@ -198,7 +206,12 @@ impl Mix {
     fn next(&mut self) -> [f32; 2] {
         let mut v = [0.; 2];
         for q in self.inputs.values_mut() {
-            if let Some(frame) = q.samples.pop_front() {
+            if q.buffering && q.samples.len() >= q.target {
+                q.buffering = false
+            }
+            if !q.buffering
+                && let Some(frame) = q.samples.pop_front()
+            {
                 let level = (self
                     .settings
                     .levels
@@ -207,8 +220,23 @@ impl Mix {
                     .unwrap_or(if q.key == "dorham-music" { 30 } else { 100 }))
                 .min(self.settings.volume_limit()) as f32
                     / 100.;
-                v[0] += frame[0] * level;
-                v[1] += frame[1] * level;
+                q.last = [frame[0] * level, frame[1] * level];
+                q.ramp = if q.key.starts_with("stream:") {
+                    (q.ramp + 1. / 240.).min(1.)
+                } else {
+                    1.
+                };
+            } else if q.key.starts_with("stream:") {
+                if !q.buffering {
+                    q.target = (q.target + 480).min(2880);
+                    q.buffering = true;
+                }
+                q.ramp = (q.ramp - 1. / 240.).max(0.);
+            } else {
+                continue;
+            }
+            for (dest, sample) in v.iter_mut().zip(q.last) {
+                *dest += sample * q.ramp;
             }
         }
         while let Some(clip) = self.speech.front_mut() {
@@ -241,6 +269,7 @@ pub struct Mixer {
     mix: Arc<Mutex<Mix>>,
     private: bool,
     pub deaf: Arc<AtomicBool>,
+    pub output_alive: Arc<AtomicBool>,
     #[cfg(any(test, feature = "loopback-test"))]
     pub received: Arc<AtomicU32>,
 }
@@ -250,6 +279,7 @@ impl Mixer {
             mix: Arc::new(Mutex::new(Mix::new(settings))),
             private: false,
             deaf: Arc::new(AtomicBool::new(false)),
+            output_alive: Arc::new(AtomicBool::new(false)),
             #[cfg(any(test, feature = "loopback-test"))]
             received: Arc::new(AtomicU32::new(0)),
         }
@@ -305,6 +335,7 @@ impl Mixer {
         }
     }
     fn play<T: Sample + FromSample<f32>>(&self, output: &mut [T], channels: usize, rate: u32) {
+        self.output_alive.store(true, Ordering::Relaxed);
         output.fill(T::from_sample(0f32));
         if self.deaf.load(Ordering::Acquire) {
             return;
@@ -563,7 +594,25 @@ impl Mic {
         };
         let pump = tokio::spawn(async move {
             let mut processor = None;
-            while let Some(mut pcm) = rx.recv().await {
+            loop {
+                // Capture intentionally stops yielding PCM while muted. Silence still produces frames.
+                let was_muted = gate.load(Ordering::Acquire);
+                if was_muted {
+                    processor = None;
+                }
+                let mut pcm = match tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
+                    Ok(Some(frame)) => frame,
+                    Err(_) if was_muted || gate.load(Ordering::Acquire) => {
+                        processor = None;
+                        continue;
+                    }
+                    _ => {
+                        gate.store(true, Ordering::Release);
+                        let _ = fail
+                            .send("Microphone audio stopped. Reconnecting automatically…".into());
+                        break;
+                    }
+                };
                 if gate.load(Ordering::Acquire) || cutoff.active() || check::active() {
                     meter.store(0, Ordering::Relaxed);
                     processor = None;
@@ -584,10 +633,13 @@ impl Mic {
                     processor = None;
                     continue;
                 }
-                if src.capture_frame(&frame).await.is_err() {
+                if !matches!(
+                    tokio::time::timeout(Duration::from_secs(3), src.capture_frame(&frame)).await,
+                    Ok(Ok(_))
+                ) {
                     gate.store(true, Ordering::Release);
                     let _ =
-                        fail.send("Microphone frames stopped. Try enabling your mic again.".into());
+                        fail.send("Microphone audio stopped. Reconnecting automatically…".into());
                     break;
                 }
             }
@@ -645,6 +697,27 @@ mod tests {
         c.put(&[1_f32; 1440], 1, 48000);
         assert!(rx.try_recv().is_err());
         assert_eq!(c.at, 0);
+    }
+    #[test]
+    fn shared_audio_rebuffers_and_fades_without_delaying_speech() {
+        let mut mix = Mix::new(Settings::default());
+        mix.push("s", "stream:1", &[8192; 960], 2);
+        mix.push("mic", "1", &[4096; 1], 1);
+        assert_eq!(mix.next(), [0.125; 2]);
+        mix.push("s", "stream:1", &[8192; 960], 2);
+        for _ in 0..960 {
+            mix.next();
+        }
+        assert!(mix.next()[0] > 0.);
+        for _ in 0..241 {
+            mix.next();
+        }
+        assert_eq!(mix.next(), [0.; 2]);
+        assert_eq!(mix.inputs["s"].target, 1440);
+        mix.push("s", "stream:1", &[8192; 1920], 2);
+        assert_eq!(mix.next(), [0.; 2]);
+        mix.push("s", "stream:1", &[8192; 960], 2);
+        assert!(mix.next()[0] > 0.);
     }
     #[test]
     fn mix_volume_and_deafen() {

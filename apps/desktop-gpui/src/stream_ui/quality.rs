@@ -53,7 +53,13 @@ impl Desktop {
     }
 
     pub(super) fn share_presets(&self, p: &Picker, cx: &Context<Self>) -> Div {
-        let mut row = div().flex().flex_none().items_center().gap_2();
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(label(self.tr("Quality")).w(px(76.)).flex_none());
+        let mut custom = true;
         for (i, (name, h, f, b)) in PRESETS.into_iter().enumerate() {
             let q = self.bounded_quality(Settings::quality(h, f));
             if h == 720 && f == 30 && q.fps != f && self.bandwidth_cap() <= 750_000 {
@@ -61,10 +67,15 @@ impl Desktop {
             }
             let rate = b.min(self.bandwidth_cap());
             let selected = p.quality == q && p.bandwidth == rate;
+            custom &= !selected;
             row = row.child(
                 chip(("share-preset", i), self.tr(name), selected)
                     .px_1()
                     .flex_1()
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(format!("{h}p · {} fps · {} kbps", q.fps, rate / 1000))
+                            .build(w, cx)
+                    })
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if let Some(p) = &mut v.screens.pick {
                             p.quality = q;
@@ -74,7 +85,29 @@ impl Desktop {
                     })),
             );
         }
-        row
+        row.child(
+            chip(
+                "share-advanced",
+                self.tr(if custom { "Custom" } else { "Advanced" }),
+                custom,
+            )
+            .px_2()
+            .child(icon(
+                if p.advanced {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                },
+                14.,
+                0xcdd1ff,
+            ))
+            .on_click(cx.listener(|v, _, _, cx| {
+                if let Some(p) = &mut v.screens.pick {
+                    p.advanced = !p.advanced;
+                    cx.notify()
+                }
+            })),
+        )
     }
 
     pub(super) fn share_bandwidth(&self, p: &Picker, cx: &Context<Self>) -> Div {
@@ -84,7 +117,7 @@ impl Desktop {
             .flex_none()
             .items_center()
             .gap_1()
-            .child(label(self.tr("Bandwidth")).w(px(90.)));
+            .child(label(self.tr("Bandwidth")).w(px(80.)).flex_none());
         if let Some(s) = &self.rt.sending {
             let rate = s.lease["maxBitrate"]
                 .as_u64()

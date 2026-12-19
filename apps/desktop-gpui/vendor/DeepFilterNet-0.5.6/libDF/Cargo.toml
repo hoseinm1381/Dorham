@@ -1,0 +1,38 @@
+[package]
+name = "deep_filter"
+version = "0.5.6"
+authors = ["Hendrik Schröter"]
+edition = "2021"
+description = "Noise supression using deep filtering"
+repository = "https://github.com/Rikorose/DeepFilterNet"
+license = "MIT/Apache-2.0"
+readme = "../README.md"
+rust-version = "1.60"
+
+[lib]
+name = "df"
+
+[features]
+default = ["tract","transforms","logging","default-model"]
+tract=[]
+transforms=[]
+logging=[]
+default-model=[]
+
+[dependencies]
+rustfft = "^6.1.0"
+realfft = "^3.1.0"
+itertools = "0.10"
+num-complex = { version = "^0.4", features = ["serde"] }
+log = { version = "0.4", features = ["std"] }
+rubato = { version = "0.14" }
+thiserror = { version = "1.0" }
+anyhow = { version = "1.0", features = ["backtrace"] }
+ndarray = { version = "^0.15", features = ["serde"] }
+rust-ini = { version = "^0.19" }
+tract-core = { version = "^0.19.4" }
+tract-onnx = { version = "^0.19.4" }
+tract-pulse = { version = "^0.19.4" }
+tract-hir="0.19.4"
+flate2="1"
+tar="0.4"

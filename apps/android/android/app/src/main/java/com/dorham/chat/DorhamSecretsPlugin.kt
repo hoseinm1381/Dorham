@@ -1,38 +1,29 @@
 package com.dorham.chat
 
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 @CapacitorPlugin(name = "DorhamSecrets")
 class DorhamSecretsPlugin : Plugin() {
-    private val alias = "dorham.refresh.v1"
-    private fun key(create: Boolean): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        check(create) { "Saved device key is temporarily unavailable" }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-        }.generateKey()
+    // 2.7 used a fixed server and had its own account cache. Never expose
+    // a saved credential here, or rotate it until the normal refresh request.
+    @PluginMethod fun previousClient(call: PluginCall) {
+        val ui = context.getSharedPreferences("native.ui", 0)
+        val migrated = java.io.File(context.noBackupFilesDir, "native-chat").isDirectory || ui.all.isNotEmpty()
+        val result = JSObject().put("nativeClient", migrated)
+        if (migrated) {
+            result.put("signedIn", context.getSharedPreferences("dorham.secrets", 0).contains("value"))
+            if (ui.contains("autoUpdate")) result.put("autoUpdate", ui.getBoolean("autoUpdate", true))
+        }
+        call.resolve(result)
     }
     @PluginMethod fun get(call: PluginCall) {
         try {
-            val prefs = context.getSharedPreferences("dorham.secrets", 0)
-            val ciphertext = prefs.getString("value", null)
-            if (ciphertext == null) { call.resolve(JSObject().put("value", org.json.JSONObject.NULL)); return }
-            val bytes = Base64.decode(ciphertext, Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, bytes.copyOfRange(0, 12))) }
-            call.resolve(JSObject().put("value", String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)))
+            val saved = DeviceSession(context).read()
+            call.resolve(JSObject().put("value", saved ?: org.json.JSONObject.NULL))
         } catch (e: Exception) {
             // Android can briefly lock Keystore while resuming or unlocking. A failed
             // read must never destroy the only copy of a pending token rotation.
@@ -41,16 +32,7 @@ class DorhamSecretsPlugin : Plugin() {
     }
     @PluginMethod fun set(call: PluginCall) {
         try {
-            val prefs = context.getSharedPreferences("dorham.secrets", 0)
-            val value = call.getString("value")
-            val stored = if (value == null) { prefs.edit().remove("value").commit() }
-            else {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) }
-                val bytes = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-                prefs.edit().putString("value", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
-            }
-            check(stored) { "Failed to write the device credential" }
-            if (value == null) DorhamNotificationService.reset(context)
+            DeviceSession(context).write(call.getString("value"))
             call.resolve()
         } catch (e: Exception) { call.reject("Protected storage is unavailable", e) }
     }

@@ -48,7 +48,7 @@ class VoiceService : Service() {
     }
     fun details(locale: String, channel: String, silent: Boolean, listeningOff: Boolean) { language = locale; name = channel; muted = silent; deafened = listeningOff; getSystemService(NotificationManager::class.java).notify(ID, notification()) }
     private fun refreshTypes() {
-        val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or (if (microphoneActive) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or (if (projectionActive) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
+        val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or (if (microphoneActive && android.os.Build.VERSION.SDK_INT>=30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or (if (projectionActive) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
         startForeground(ID, notification(), types)
     }
     fun microphone(active: Boolean) { microphoneActive = active; refreshTypes() }

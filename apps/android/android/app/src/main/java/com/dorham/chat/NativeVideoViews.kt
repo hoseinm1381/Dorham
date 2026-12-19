@@ -8,7 +8,6 @@ import android.util.Rational
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.WebView
 import android.widget.FrameLayout
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.track.VideoTrack as LiveVideoTrack
@@ -18,14 +17,14 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
-/** Video pixels stay native. The WebView owns controls, accessibility and layout. */
+/** The host view supplies the viewport for native video surfaces. */
 internal class NativeVideoViews(
-    private val activity: Activity, private val web: WebView,
+    private val activity: Activity, private val web: View,
     private val initialize: (TextureViewRenderer) -> Unit,
     private val resolve: (String, String, Boolean) -> Any?,
     private val ready: (String, Boolean, Int, Int) -> Unit
 ) {
-    private data class Entry(val id: String, var value: JSONObject, val view: TextureViewRenderer, val holder: FrameLayout, val pointer: PointerView, var track: Any? = null, var detach: (() -> Unit)? = null)
+    private data class Entry(val id: String, var value: JSONObject, val view: TextureViewRenderer, val holder: FrameLayout, val pointer: PointerView, var rendered: Boolean = false, var track: Any? = null, var detach: (() -> Unit)? = null)
     private val entries = mutableMapOf<String, Entry>()
     private var visible = true
     private var miniId: String? = null
@@ -126,7 +125,7 @@ internal class NativeVideoViews(
     private fun bind(entry: Entry) {
         val track = resolve(entry.value.optString("userId"), entry.value.optString("leaseId"), entry.value.optBoolean("local"))
         if (track === entry.track) return
-        entry.detach?.invoke(); entry.detach = null; entry.track = track; ready(entry.id, false, 0, 0)
+        entry.detach?.invoke(); entry.detach = null; entry.track = track; entry.rendered = false; ready(entry.id, false, 0, 0)
         val dimensions = AtomicLong()
         val sink = VideoSink { frame ->
             entry.view.onFrame(frame)
@@ -138,6 +137,7 @@ internal class NativeVideoViews(
                     entry.pointer.videoWidth = width
                     entry.pointer.videoHeight = height
                     entry.pointer.invalidate()
+                    entry.rendered = true
                     ready(entry.id, true, width, height)
                 }
             }
@@ -161,6 +161,12 @@ internal class NativeVideoViews(
         miniActive = active
         if (!active) miniId = null
         entries.values.forEach(::place)
+    }
+    fun showing(lease: String) = entries.values.any {
+        it.value.optString("leaseId") == lease && it.holder.visibility == View.VISIBLE
+    }
+    fun rendered(track: LiveVideoTrack?) = track != null && entries.values.any {
+        it.track === track && it.rendered && it.holder.visibility == View.VISIBLE
     }
     fun refresh() { entries.values.toList().forEach { bind(it) } }
     fun remove(id: String) { entries.remove(id)?.let { it.detach?.invoke(); (it.holder.parent as? ViewGroup)?.removeView(it.holder); it.view.release() } }

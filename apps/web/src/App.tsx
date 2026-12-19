@@ -1,5 +1,6 @@
 import { RouteIndicator } from './RouteIndicator';
 import { launchRoute, onBackup, routeState } from './launch-route';
+import { restoringAndroidAccount } from './android-return';
 import { syncQuietTimes } from './AndroidNotifications';
 import { CallContext, CallStrip, VoiceCheck, ScreenMetrics } from './CallTools';
 declare const __APP_VERSION__: string;
@@ -142,7 +143,7 @@ export function App() {
   const [sharedImage, setSharedImage] = useState<File>();
   const routedMessage = useRef<{ conversation: string; message: string } | null>(null);
   const [authReady, setAuthReady] = useState(false), [cachedView, setCachedView] = useState(false);
-  const [restoringSession, setRestoringSession] = useState(false);
+  const [restoringSession, setRestoringSession] = useState(restoringAndroidAccount);
   const openedHistory = useRef(''), sessionGeneration = useRef(0);
   const synchronizing = useRef(new Set<string>());
   const [invitedVoice, setInvitedVoice] = useState<Channel | null>(null);
@@ -458,7 +459,7 @@ export function App() {
       if (!await connection || !active) return;
       try { await request('/auth/me'); if (active) await refresh(); }
      catch (cause: any) {
-       if (active && generation === sessionGeneration.current && !(cause?.status === 401 && cause?.code === 'UNAUTHENTICATED')) setRestoringSession(true);
+       if (active && generation === sessionGeneration.current) setRestoringSession(!(cause?.status === 401 && cause?.code === 'UNAUTHENTICATED'));
      }
     }).catch(() => {}).finally(() => { if (active) setLoading(false); });
     window.addEventListener('online', resume);

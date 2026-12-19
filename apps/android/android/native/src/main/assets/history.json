@@ -1,0 +1,177 @@
+[
+  {
+    "version": "2.3.1",
+    "en": "Check connection details or switch routes from your profile bar.\nThe connection timer stays hidden for the first 2.5 seconds.",
+    "fa": "جزئیات اتصال را ببینید یا مسیر را از نوار پروفایل تغییر دهید.\nزمان‌سنج اتصال در ۲٫۵ ثانیهٔ اول پنهان می‌ماند."
+  },
+  {
+    "version": "2.3.0",
+    "en": "Dorham tries a backup connection if the main server is unreachable.\nMinimize the connection timer while you wait.",
+    "fa": "اگر سرور اصلی در دسترس نباشد، دورهم اتصال جایگزین را امتحان می‌کند.\nهنگام انتظار می‌توانید زمان‌سنج اتصال را کوچک کنید."
+  },
+  {
+    "version": "2.2.0",
+    "en": "Open the inbox to catch up, switch chats, manage alerts and follow transfers.\nReturn to your reading position and search settings in English or Persian.\nCheck your voice connection and live share quality from the call controls.",
+    "fa": "در مرکز فعالیت پیام‌ها را بخوانید، گفتگو را عوض کنید و اعلان‌ها و انتقال‌ها را مدیریت کنید.\nبه محل قبلی مطالعه برگردید و تنظیمات را فارسی یا انگلیسی جستجو کنید.\nاز کنترل‌های تماس، وضعیت صدا و کیفیت اشتراک صفحه را بررسی کنید."
+  },
+  {
+    "version": "2.1.4",
+    "en": "Call tiles fill the space as people join, leave, or open chat.\nSee a blurred snapshot of a live share before choosing to watch. You can turn it off in sharing settings.\nWhen Dorham cannot open your microphone, the help button explains the problem and how to fix it.",
+    "fa": "کاشی‌های تماس با ورود یا خروج افراد و باز شدن گفتگو خود را با فضای موجود تنظیم می‌کنند.\nپیش از تماشا، تصویری تار از اشتراک‌گذاری زنده ببینید. می‌توانید آن را در تنظیمات اشتراک‌گذاری خاموش کنید.\nاگر دورهم نتواند میکروفون شما را باز کند، دکمهٔ راهنما دلیل و راه رفع مشکل را نشان می‌دهد."
+  },
+  {
+    "version": "2.1.3",
+    "en": "Adjust quality while live. On web and Windows, you can also change the shared screen or window.\nScreen video starts more gently to leave bandwidth for voice.",
+    "fa": "کیفیت را هنگام پخش تنظیم کنید. در وب و ویندوز می‌توانید صفحه یا پنجرهٔ در حال اشتراک‌گذاری را هم تغییر دهید.\nویدیوی اشتراک‌گذاری با نرخ پایین‌تری شروع می‌شود تا پهنای باند برای صدا باقی بماند."
+  },
+  {
+    "version": "2.1.2",
+    "en": "The call grid expands when you close voice chat and makes room smoothly when you open it.\nThe call toolbar is simpler, and advanced sharing controls are grouped under LIVE.",
+    "fa": "با بستن گفت‌وگوی صوتی، نمای تماس بزرگ می‌شود و هنگام باز کردن گفت‌وگو، به‌آرامی برای آن جا باز می‌کند.\nنوار ابزار تماس ساده‌تر شده و تنظیمات پیشرفتهٔ اشتراک صفحه در بخش «زنده» قرار دارند."
+  },
+  {
+    "version": "2.1.1",
+    "en": "Screen shares open in Focus with a larger player. Switch to Grid to watch streams side by side.\nHide the participant strip for more room, or choose another stream from Screen shares.\nHover over a stream on desktop or tap it on mobile to reveal player controls.",
+    "fa": "صفحهٔ اشتراکی در نمای تمرکز با پخش‌کنندهٔ بزرگ‌تر باز می‌شود. برای تماشای چند صفحه کنار هم، نمای شبکه‌ای را انتخاب کنید.\nبرای فضای بیشتر نوار افراد را پنهان کنید یا از فهرست صفحه‌های اشتراکی، صفحهٔ دیگری را انتخاب کنید.\nبرای دیدن کنترل‌های پخش، در رایانه نشانگر را روی تصویر ببرید یا در گوشی روی تصویر بزنید."
+  },
+  {
+    "version": "2.1.0",
+    "en": "Open a dedicated call view with Grid and Focus in the Discord-style layout or a compact list in Legacy.\nSee occupied voice channels, watch directly from a LIVE badge, and see who is watching each stream in your room.\nChoose which stream to replace in multiview. Open voice chat and adjust voice and stream volume independently.\nReturn to your call from the dock and keep your focused stream in the Mini Player when browsing another server.",
+    "fa": "نمای تماس را با چیدمان شبکه‌ای یا متمرکز در ظاهر جدید و با فهرست فشرده در ظاهر قدیمی باز کنید.\nکانال‌های صوتی فعال را ببینید، از نشان زنده وارد تماشا شوید و بینندگان هر اشتراک صفحه را در کانال خود ببینید.\nدر نمای چندگانه اشتراک صفحهٔ دلخواه را جایگزین کنید. گفت‌وگوی کانال صوتی را باز کنید و صدای افراد و اشتراک صفحه را جداگانه تنظیم کنید.\nاز نوار تماس برگردید و هنگام مرور سرور دیگر، اشتراک صفحهٔ متمرکز را در پخش‌کنندهٔ کوچک تماشا کنید."
+  },
+  {
+    "version": "2.0.3",
+    "en": "Everyone in a voice channel can now freely control the Music Bot without DJ restrictions.\nAdded an Update popup and a Cancel / Disable Auto-Update option on Windows and Android.\nImproved Windows app branding in Task Manager and audio mixer.",
+    "fa": "همه افراد داخل کانال صوتی حالا بدون محدودیت می‌توانند بات موزیک را کنترل کنند.\nپاپ‌آپ سوال برای آپدیت و گزینه لغو/غیرفعال‌سازی آپدیت خودکار در ویندوز و اندروید اضافه شد.\nبهبود نمایش نام دورهم در Task Manager و بخش صدای ویندوز."
+  },
+  {
+    "version": "2.0.2",
+    "en": "Completely rebuilt the Android mobile layout for Discord 2.0: full-width chat, clean slide-out server and channel drawer, Discord-style bottom navigation, pill message composer, and polished voice/call controls.",
+    "fa": "بازطراحی کامل چیدمان نسخه اندروید برای دیسکورد ۲.۰: چت تمام‌عرض، منوی کشویی تمیز سرورها و کانال‌ها، نوار پایین دیسکوردی، نوار ارسال پیام مدرن و کنترل‌های تماس صوتی."
+  },
+  {
+    "version": "2.0.1",
+    "en": "Fixed user profile popout layout so avatars, action buttons, and roles display cleanly without overlapping the banner.\nRefined voice stage, screen sharing cards, mini player, composer, and unread indicators to match Discord’s modern style.",
+    "fa": "اصلاح چیدمان کارت پروفایل کاربران تا آواتار، دکمه‌های سریع و نقش‌ها بدون هم‌پوشانی با بنر نمایش داده شوند.\nبهبود ظاهر بخش ویس، کارت‌های اشتراک صفحه، پخش‌کننده کوچک، نوار ارسال پیام و جداکننده پیام‌های جدید مطابق سبک مدرن دیسکورد."
+  },
+  {
+    "version": "2.0.0",
+    "en": "Brand-new Discord-style 2.0 interface with Dark, Ash, Onyx, and Light themes, plus a setting to switch back to the Legacy UI anytime.\nOrganize servers with Server Folders and group server channels into collapsible Channel Categories.\nChat inside every voice channel with dedicated Voice Text Chat, floating User Profile Popouts, and a Discord-style Friends & Active Now home.",
+    "fa": "ظاهر کاملاً جدید ۲.۰ به سبک دیسکورد با تم‌های Dark، Ash، Onyx و Light و امکان بازگشت به ظاهر قدیمی در تنظیمات.\nمرتب‌سازی سرورها با پوشه‌های سرور و دسته‌بندی کانال‌ها در گروه‌های تاشو.\nچت متنی اختصاصی برای هر کانال صوتی، کارت پروفایل شناور کاربران و صفحه اصلی دوستان و فعالیت‌های زنده."
+  },
+  {
+    "version": "1.6.6",
+    "en": "Tap a shared screen on your phone to show or hide player controls.",
+    "fa": "برای نمایش یا پنهان کردن کنترل‌های پخش، روی صفحهٔ اشتراکی بزنید."
+  },
+  {
+    "version": "1.6.5",
+    "en": "See how long an active voice channel has been going. The timer clears when everyone leaves.",
+    "fa": "مدت گفت‌وگوی جاری را کنار کانال صوتی ببینید. با خروج همه، زمان‌سنج ناپدید می‌شود."
+  },
+  {
+    "version": "1.6.3",
+    "en": "Drop files anywhere in a chat on web or Windows, then review them before sending.\nCancel file uploads while they’re in progress.",
+    "fa": "در وب یا ویندوز، فایل‌ها را در گفتگو رها کنید و پیش از ارسال بررسی کنید.\nآپلود فایل‌ها را حین انجام لغو کنید."
+  },
+  {
+    "version": "1.6.2",
+    "en": "Screen share controls fit in a compact toolbar, leaving more room for the stream.\nChoose screen share presets in a shorter setup dialog.",
+    "fa": "کنترل‌های اشتراک صفحه در نوار کوچک‌تری جا می‌گیرند تا فضای بیشتری برای تصویر بماند.\nحالت‌های آمادهٔ اشتراک صفحه را در پنجرهٔ کوتاه‌تری انتخاب کنید."
+  },
+  {
+    "version": "1.6.1",
+    "en": "On weak connections, Dorham sends fewer frames to keep text readable.\nEveryone can choose 1080p at 30 FPS for screen sharing.",
+    "fa": "در اتصال ضعیف، دورهم فریم‌های کمتری می‌فرستد تا متن خوانا بماند.\nهمه می‌توانند صفحه‌نمایش را با وضوح ۱۰۸۰p و ۳۰ فریم‌برثانیه به اشتراک بگذارند."
+  },
+  {
+    "version": "1.6.0",
+    "en": "Keep watching a screen share in the mini player while you browse Dorham.\nMove a voice call to the device you are using.\nAllow live pointers so viewers can show where they are pointing.",
+    "fa": "هنگام جابه‌جایی در دورهم، تماشای تصویر مشترک را در پخش‌کنندهٔ کوچک ادامه دهید.\nتماس صوتی را به دستگاهی که استفاده می‌کنید منتقل کنید.\nبه بینندگان اجازه دهید روی تصویر مشترک اشاره کنند."
+  },
+  {
+    "version": "1.5.11",
+    "en": "Watch screen shares with chat below in portrait or beside the stream in landscape. Rotate your phone without closing the stream.",
+    "fa": "صفحه‌های اشتراکی را با گفتگو در پایین در حالت عمودی یا در کنار تصویر در حالت افقی تماشا کنید. با چرخاندن گوشی، پخش بسته نمی‌شود."
+  },
+  {
+    "version": "1.5.10",
+    "en": "The TTS checkbox stays checked after you send a message.\nSpoken messages get priority over video and downloads when your connection is slow.",
+    "fa": "گزینهٔ خواندن پیام پس از ارسال پیام همچنان فعال می‌ماند.\nوقتی اینترنت کند است، پیام‌های گفتاری نسبت به ویدیو و دانلودها اولویت دارند."
+  },
+  {
+    "version": "1.5.7",
+    "en": "On a weak connection, screen shares can switch to smaller video while keeping voice clear.\nSave files while you move between chats, and open them from Downloads when they finish.\nShare a photo from your phone directly to Dorham.\nTest notifications from Settings and see when background notifications need attention.\nFind old messages with search, reply links, and pins.",
+    "fa": "وقتی اینترنت ضعیف است، تصویر اشتراک صفحه می‌تواند با کیفیت پایین‌تر پخش شود تا صدا واضح بماند.\nهنگام جابه‌جایی میان گفت‌وگوها، ذخیره فایل‌ها ادامه دارد. پس از پایان، آن‌ها را از بخش دانلودها باز کنید.\nعکس را مستقیماً از گوشی به دورهم هم‌رسانی کنید.\nاز تنظیمات اعلان آزمایشی بفرستید و وضعیت اعلان‌های پس‌زمینه را ببینید.\nپیام‌های قدیمی را با جست‌وجو، پیوند پاسخ‌ها و سنجاق‌ها پیدا کنید."
+  },
+  {
+    "version": "1.5.6",
+    "en": "Save chat photos and videos directly to your gallery or keep them as files.\nOpen photos and videos full screen and pinch or double-tap to zoom.",
+    "fa": "عکس‌ها و ویدیوهای گفتگو را مستقیماً در گالری ذخیره کنید یا به‌صورت فایل نگه دارید.\nعکس‌ها و ویدیوها را تمام‌صفحه باز کنید و با دو انگشت یا دو بار لمس، بزرگ‌نمایی کنید."
+  },
+  {
+    "version": "1.5.5",
+    "en": "Tap + in chat to share photos and videos from Gallery or browse your files. You can pick up to four attachments at once.",
+    "fa": "در گفتگو + را بزنید تا عکس و ویدیو از گالری یا فایل‌های دیگر را بفرستید. می‌توانید هم‌زمان تا چهار پیوست انتخاب کنید."
+  },
+  {
+    "version": "1.5.4",
+    "en": "Notification sounds are louder. Change the volume in Notifications.\nChoose where to save chat attachments in Storage & Downloads.",
+    "fa": "صدای اعلان‌ها بلندتر شده است. بلندی آن را در تنظیمات اعلان‌ها تغییر دهید.\nمحل ذخیرهٔ پیوست‌های گفتگو را در بخش حافظه و دانلودها انتخاب کنید."
+  },
+  {
+    "version": "1.5.1",
+    "en": "Assign member tags and custom roles from the same screen.\nScan and edit channels in a more compact list.\nPreview five refreshed themes in Appearance.\nFind Voice input & hotkeys at the top of Audio settings.",
+    "fa": "برچسب‌های اعضا و نقش‌های سفارشی را از یک صفحه اختصاص دهید.\nکانال‌ها را در فهرستی جمع‌وجورتر مرور و ویرایش کنید.\nپیش‌نمایش پنج تم بازطراحی‌شده را در تنظیمات ظاهر ببینید.\nورودی صدا و کلیدهای میان‌بر را در بالای تنظیمات صدا پیدا کنید."
+  },
+  {
+    "version": "1.5.0",
+    "en": "Find account and server settings in organized sections. On phones, open each section from the settings list.\nRestoring a role’s speaking permission now lets members talk again during the call.",
+    "fa": "تنظیمات حساب و سرور بخش‌بندی شده‌اند. روی گوشی هر بخش را از فهرست تنظیمات باز کنید.\nبا بازگرداندن مجوز صحبت برای یک نقش، اعضا می‌توانند دوباره در همان تماس صحبت کنند."
+  },
+  {
+    "version": "1.4.10",
+    "en": "Screen shares adjust picture quality as your connection changes. Sharing uses one video upload.",
+    "fa": "کیفیت تصویر با تغییر اتصال تنظیم می‌شود و فقط یک جریان ویدئو ارسال می‌شود."
+  },
+  {
+    "version": "1.4.9",
+    "en": "Screen shares switch to lower quality when your connection is weak, so you can keep watching.",
+    "fa": "وقتی اتصال ضعیف می‌شود، کیفیت پخش صفحه پایین می‌آید تا بتوانید همچنان تماشا کنید."
+  },
+  {
+    "version": "1.4.7",
+    "en": "See who is watching while you share your screen.\nChoose 30 FPS for 1080p sharing when a slot is available.\nChoose from four new color palettes in Appearance.",
+    "fa": "هنگام اشتراک صفحه ببینید چه کسانی تماشا می‌کنند.\nChoose 30 FPS for 1080p sharing when a slot is available.\nدر بخش ظاهر از بین چهار ترکیب رنگ تازه انتخاب کنید."
+  },
+  {
+    "version": "1.4.6",
+    "en": "Find games by category, follow clearer turns and results, and adjust game sound while you play.",
+    "fa": "بازی‌ها را بر اساس دسته‌بندی پیدا کنید، نوبت‌ها و نتایج را راحت‌تر دنبال کنید و هنگام بازی بلندی صدا را تنظیم کنید."
+  },
+  {
+    "version": "1.4.5",
+    "en": "Space owners can find Hide and Show in the member menu. Right-click a name or press and hold on a touchscreen.",
+    "fa": "مالک سرور می‌تواند گزینه‌های پنهان کردن و نمایش را در منوی اعضا پیدا کند. روی نام راست‌کلیک کنید یا در صفحهٔ لمسی انگشتتان را روی آن نگه دارید."
+  },
+  {
+    "version": "1.4.4",
+    "en": "Space owners can hide people from the member list while keeping their access to voice and chat.",
+    "fa": "مالک سرور می‌تواند افراد را از فهرست اعضا پنهان کند. دسترسی آن‌ها به گفت‌وگوی صوتی و متنی حفظ می‌شود."
+  },
+  {
+    "version": "1.4.3",
+    "en": "Recent chats open from this device on a weak connection.\nMessages you send offline go through when you reconnect.\nPause and resume large file transfers.\nManage saved messages and media in Storage & Downloads.\nThe simpler music player puts links, search, and the queue within easy reach.\nShort interruptions during sign-in renewal are less likely to sign you out.\nScreen sharing slows down when your call needs more bandwidth.",
+    "fa": "با اینترنت ضعیف، گفت‌وگوهای اخیر از روی دستگاه باز می‌شوند.\nپیام‌هایی که آفلاین می‌فرستید، بعد از وصل شدن ارسال می‌شوند.\nانتقال فایل‌های بزرگ را متوقف کنید و بعداً ادامه دهید.\nپیام‌ها و رسانه‌های ذخیره‌شده را در حافظه و دانلودها مدیریت کنید.\nدر پخش‌کنندهٔ ساده‌تر، پیوندها، جست‌وجو و صف پخش را راحت‌تر پیدا می‌کنید.\nقطعی کوتاه اینترنت هنگام تمدید ورود، کمتر باعث خروج از حساب می‌شود.\nوقتی تماس به اینترنت بیشتری نیاز دارد، اشتراک صفحه با سرعت کمتری ادامه پیدا می‌کند."
+  },
+  {
+    "version": "1.4.1",
+    "en": "Find Music in the voice controls and play a link from the player.",
+    "fa": "موسیقی را در کنترل‌های صوتی باز کنید و پیوند دلخواهتان را پخش کنید."
+  },
+  {
+    "version": "1.4.0",
+    "en": "Listen to Dorham Music with friends in a voice channel.",
+    "fa": "با دوستانتان در اتاق صوتی به موسیقی دورهم گوش کنید."
+  }
+]

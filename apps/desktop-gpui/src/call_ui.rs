@@ -622,6 +622,60 @@ impl Desktop {
         {
             people.push((me.clone(), Value::Null))
         }
+        if let Some(target) = &self.screens.cinema
+            && let Some((user, state)) = people.iter().find(|(u, _)| &u.id == target)
+        {
+            // Keep the video at viewport size even while controls are visible.
+            let mut player = div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .bg(rgb(0x000000))
+                .child(self.tile(user.clone(), state, 80., cx))
+                .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
+                    if v.screens
+                        .pointer_moved(e.position, std::time::Instant::now())
+                    {
+                        cx.notify();
+                    }
+                }));
+            if self.screens.controls_since.is_some() {
+                let bar = div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .p_2()
+                    .rounded_lg()
+                    .bg(rgba(0x12141bed))
+                    .text_color(rgb(0xf1f2fa))
+                    .child(self.mic("stage-mic", cx))
+                    .child(self.headphones("stage-deaf", cx))
+                    .when(self.rt.sending.is_some() && w > 500., |d| {
+                        d.child(div().w(px(215.)).child(self.sharing_controls(cx)))
+                    })
+                    .child(
+                        control("exit-stream", "minimize", self.tr("Full screen"), false).on_click(
+                            cx.listener(|v, _, window, cx| {
+                                v.expand_screen(window, true);
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                player = player.child(
+                    div()
+                        .absolute()
+                        .bottom_3()
+                        .left_0()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(bar),
+                );
+            }
+            return player;
+        }
         people.sort_by_key(|(u, _)| {
             !condition.room["shares"]
                 .as_array()
@@ -675,8 +729,10 @@ impl Desktop {
                 "{title}  ·  {}",
                 room.map_or(self.tr("Voice"), |r| r.title.trim_start_matches(['◖', ' ']))
             ))))
-            .child(self.mic("stage-mic", cx))
-            .child(self.headphones("stage-deaf", cx));
+            .when(self.screens.expanded, |d| {
+                d.child(self.mic("stage-mic", cx))
+                    .child(self.headphones("stage-deaf", cx))
+            });
         if self.screens.expanded && condition.connected && !condition.channel.is_empty() && w > 630.
         {
             tools = tools.child(div().w(px(215.)).child(self.sharing_controls(cx)));
@@ -787,14 +843,16 @@ impl Desktop {
                         cx.notify()
                     })),
                 )
-                .child(
-                    control("disconnect", "phone-off", self.tr("Disconnect"), true).on_click(
-                        cx.listener(|v, _, _, cx| {
-                            v.leave_voice();
-                            cx.notify()
-                        }),
-                    ),
-                ),
+                .when(self.screens.expanded, |d| {
+                    d.child(
+                        control("disconnect", "phone-off", self.tr("Disconnect"), true).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.leave_voice();
+                                cx.notify()
+                            }),
+                        ),
+                    )
+                }),
         )
     }
     pub fn call_prompt(&self, cx: &Context<Self>) -> Stateful<Div> {

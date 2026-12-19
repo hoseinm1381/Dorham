@@ -1,0 +1,110 @@
+import groovy.json.JsonSlurper
+
+def dorhamVersion = new JsonSlurper().parse(file('../../package.json')).version
+def dorhamParts = dorhamVersion.tokenize('.').collect { it.toInteger() }
+def dorhamCode = dorhamParts[0] * 1000000 + dorhamParts[1] * 1000 + dorhamParts[2]
+
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+// Optional local repository for disconnected Android test workstations.
+if (project.hasProperty('nativeUiTests') && System.getenv('DORHAM_UI_TEST_REPO')) {
+    repositories {
+        exclusiveContent {
+            forRepository { maven { url = uri(System.getenv('DORHAM_UI_TEST_REPO')) } }
+            filter {
+                includeModule('androidx.test', 'monitor')
+                includeModule('androidx.test.espresso', 'espresso-idling-resource')
+            }
+        }
+    }
+}
+
+def shared = tasks.register('sharedKotlin', Sync) {
+    from('../app/src/main/java/com/dorham/chat') {
+        include 'VoiceService.kt', 'DeviceSession.kt', 'NotificationStore.kt', 'NotificationPolicy.kt', 'DorhamNotificationService.kt',
+                'NativeVideoViews.kt', 'ShareStill.kt', 'ScreenAudioPublisher.kt',
+                'RouteSocket.kt', 'NativeVoiceKeepalive.kt', 'InboxIndex.kt', 'AndroidMediaPolicy.kt'
+    }
+    into layout.buildDirectory.dir('generated/shared/com/dorham/chat')
+}
+def speechClips = tasks.register('speechClips', Sync) {
+    from('../../../../assets/tts-loading') { include 'tts-loading-*.wav' }
+    into layout.buildDirectory.dir('generated/speech-assets')
+}
+tasks.named('preBuild').configure { dependsOn speechClips }
+android {
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/speech-assets')
+    if (project.hasProperty('nativeUiTests')) {
+        sourceSets.test.java.srcDir 'src/uiTest/kotlin'
+        testOptions.unitTests.includeAndroidResources = true
+    }
+    sourceSets.main.assets.srcDir '../../../web/public/profile-pictures'
+    sourceSets.main.res.srcDirs = ['src/main/res', '../app/src/main/res']
+    sourceSets.main.java.srcDir layout.buildDirectory.dir('generated/shared')
+    namespace = "com.dorham.chat"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.dorham.chat"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        if (System.getenv('DORHAM_ANDROID_ABI')) {
+            def requestedAbi = System.getenv('DORHAM_ANDROID_ABI')
+            if (!(requestedAbi in ['arm64-v8a', 'armeabi-v7a', 'x86_64'])) throw new GradleException('Unsupported Android ABI')
+            ndk { abiFilters.add(requestedAbi) }
+        }
+        versionCode dorhamCode
+        versionName dorhamVersion
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+    }
+    buildTypes {
+        release {
+            if (System.getenv('DORHAM_KEYSTORE')) {
+                signingConfig signingConfigs.create('localRelease') {
+                    storeFile file(System.getenv('DORHAM_KEYSTORE'))
+                    storePassword System.getenv('DORHAM_STORE_PASSWORD')
+                    keyAlias (System.getenv('DORHAM_KEY_ALIAS') ?: 'dorham')
+                    keyPassword System.getenv('DORHAM_KEY_PASSWORD')
+                }
+            }
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_21; targetCompatibility JavaVersion.VERSION_21 }
+    kotlinOptions { jvmTarget = '21' }
+}
+
+
+tasks.named('preBuild').configure { dependsOn shared }
+tasks.withType(Test).configureEach {
+    if (System.getenv('DORHAM_NATIVE_TEST') == '1') outputs.upToDateWhen { false }
+}
+dependencies {
+    // Keep Android test tooling on the same transitive versions as the client.
+    constraints {
+        androidTestImplementation 'androidx.arch.core:core-runtime:2.2.0'
+        androidTestImplementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.25'
+    }
+    implementation "androidx.core:core-ktx:$androidxCoreVersion"
+    implementation "androidx.activity:activity:$androidxActivityVersion"
+    implementation "androidx.fragment:fragment:$androidxFragmentVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.google.code.gson:gson:2.11.0'
+    implementation 'com.google.errorprone:error_prone_annotations:2.30.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    implementation 'io.livekit:livekit-android:2.29.2'
+    testImplementation 'junit:junit:4.13.2'
+    if (project.hasProperty('nativeUiTests')) {
+        testImplementation 'org.robolectric:robolectric:4.14.1'
+        tasks.withType(Test).configureEach {
+            maxHeapSize = '768m'
+            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+            if (System.getenv('DORHAM_UI_TEST_SDK')) systemProperty 'robolectric.dependency.dir', System.getenv('DORHAM_UI_TEST_SDK')
+        }
+    }
+}

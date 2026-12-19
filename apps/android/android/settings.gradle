@@ -1,5 +1,8 @@
-include ':app'
-include ':capacitor-cordova-android-plugins'
-project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
-
-apply from: 'capacitor.settings.gradle'
+// The 2.7 native client is kept only for explicit compatibility tests.
+if (providers.gradleProperty('nativeOnly').isPresent()) include ':native'
+if (!providers.gradleProperty('nativeOnly').isPresent()) {
+    include ':app'
+    include ':capacitor-cordova-android-plugins'
+    project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
+    apply from: 'capacitor.settings.gradle'
+}

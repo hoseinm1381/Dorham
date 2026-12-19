@@ -17,3 +17,22 @@ internal object AndroidMediaPolicy {
         if (ratio >= 1) bitrate to fps
         else minOf(bitrate, maxOf(32000, (bitrate * ratio / 10000).toInt() * 10000)) to maxOf(1, (fps * ratio).toInt())
 }
+
+// A subscription can be accepted without delivering the first decoded frame.
+// Retry only that share. Back off to avoid repeatedly disturbing a slow link.
+internal class ScreenJoin {
+    private var deadline = 0L
+    private var delay = 6000L
+    fun retry(now: Long, visible: Boolean, rendered: Boolean): Boolean {
+        if (!visible || rendered) {
+            deadline = 0L
+            delay = 6000L
+            return false
+        }
+        if (deadline == 0L) deadline = now + delay
+        if (now < deadline) return false
+        delay = minOf(delay * 2, 30000L)
+        deadline = now + delay
+        return true
+    }
+}

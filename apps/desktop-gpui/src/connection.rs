@@ -17,6 +17,7 @@ pub(crate) const BACKUP: &str = "Backup";
 #[serde(default, rename_all = "camelCase")]
 struct Measurements {
     packet_loss: Option<f64>,
+    share_loss: Option<f64>,
     round_trip_ms: Option<u64>,
     speech_loss: Option<f64>,
     stream_freezes: Option<u64>,
@@ -28,16 +29,23 @@ struct Measurements {
 #[derive(Default)]
 struct VoiceTracks {
     microphones: std::collections::HashSet<String>,
+    screens: std::collections::HashSet<String>,
     mixed: bool,
 }
 
 fn sample_media(stats: impl IntoIterator<Item = RtcStats>, tracks: &VoiceTracks) -> Measurements {
     let mut m = Measurements::default();
     let (mut received, mut lost, mut samples, mut concealed) = (0u64, 0u64, 0u64, 0u64);
+    let (mut share_received, mut share_lost) = (0u64, 0u64);
     for report in stats {
         match report {
             RtcStats::InboundRtp(s) if s.stream.kind == "audio" => {
                 let audio = s.inbound;
+                if tracks.screens.contains(&audio.track_identifier) {
+                    share_received = share_received.saturating_add(s.received.packets_received);
+                    share_lost = share_lost.saturating_add(s.received.packets_lost.max(0) as u64);
+                    continue;
+                }
                 if tracks.mixed && !tracks.microphones.contains(&audio.track_identifier) {
                     continue;
                 }
@@ -89,6 +97,8 @@ fn sample_media(stats: impl IntoIterator<Item = RtcStats>, tracks: &VoiceTracks)
         }
     }
     let total = received.saturating_add(lost);
+    let share_total = share_received.saturating_add(share_lost);
+    m.share_loss = (share_total > 0).then(|| 100. * share_lost as f64 / share_total as f64);
     m.packet_loss = (total > 0).then(|| 100. * lost as f64 / total as f64);
     m.speech_loss = (samples > 0).then(|| concealed as f64 / samples as f64);
     m
@@ -114,6 +124,10 @@ pub async fn voice_loss(room: std::sync::Arc<livekit::Room>) -> Value {
                 tracks.microphones.insert(track.rtc_track().id());
                 tracks.microphones.insert(publication.sid().to_string());
             } else {
+                if publication.source() == TrackSource::ScreenshareAudio {
+                    tracks.screens.insert(track.rtc_track().id());
+                    tracks.screens.insert(publication.sid().to_string());
+                }
                 tracks.mixed = true;
             }
         }
@@ -149,7 +163,7 @@ fn diagnostics(call: &voice::Call, mode: &str, mut measured: Measurements, shari
         "muted":call.muted(),"serverMuted":call.restricted,"deafened":call.deaf(),"serverDeafened":call.silenced,
         "mode":mode,"micBlocked":!call.mic_error.is_empty(),"sharing":sharing && call.connected,
         "roundTripMs":measured.round_trip_ms,"packetLoss":measured.packet_loss,
-        "speechLoss":measured.speech_loss,"streamFreezes":measured.stream_freezes,
+        "shareLoss":measured.share_loss,"speechLoss":measured.speech_loss,"streamFreezes":measured.stream_freezes,
         "encodedWidth":measured.encoded_width,"encodedHeight":measured.encoded_height,"encodedFps":measured.encoded_fps
     })
 }
@@ -483,6 +497,12 @@ impl Desktop {
                     "Video freezes",
                     values.stream_freezes.map(|n| n.to_string()),
                 ));
+            if let Some(loss) = values.share_loss {
+                voice = voice.child(line(
+                    "Shared audio packet loss",
+                    Some(format!("{loss:.1}%")),
+                ));
+            }
         }
         d = d.child(voice);
         if let Some(share) = self.rt.sending.as_ref() {
@@ -588,10 +608,12 @@ mod tests {
             data,
             &VoiceTracks {
                 microphones: ["mic".into()].into_iter().collect(),
+                screens: ["screen".into()].into_iter().collect(),
                 mixed: true,
             },
         );
         assert_eq!(measured.round_trip_ms, Some(84));
+        assert_eq!(measured.share_loss, Some(40.));
         assert_eq!(measured.packet_loss, Some(1.));
         assert_eq!(measured.speech_loss, Some(0.035));
         assert_eq!(measured.stream_freezes, Some(3));
