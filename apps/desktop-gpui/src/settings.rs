@@ -21,6 +21,7 @@ mod style;
 #[serde(default)]
 pub struct Preferences {
     pub messages: bool,
+    pub speech_notice_seen: bool,
     pub desktop_alerts: bool,
     pub message_previews: bool,
     pub keep_picker_open: bool,
@@ -40,6 +41,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             messages: true,
+            speech_notice_seen: false,
             desktop_alerts: true,
             message_previews: true,
             keep_picker_open: true,
@@ -99,6 +101,12 @@ const PAGES: &[Section] = &[
         "settings-audio",
         "headphones",
         "Voice & audio",
+    ),
+    (
+        "Voice & calls",
+        "settings-speech",
+        "mic",
+        "Speech voices",
     ),
     ("Voice & calls", "keys", "keyboard", "Shortcuts"),
     ("Voice & calls", "overlay", "monitor", "Voice overlay"),
@@ -173,6 +181,7 @@ fn matching_sections(query: &str, guest: bool) -> Vec<Section> {
             "settings-advanced"=>"administrator audit global community مدیریت مدیر فعالیت ظاهر سرور دعوت",
             "settings-appearance"=>"layout dark light legacy discord text theme چیدمان پوسته رنگ کلاسیک تاریک روشن تم متن اندازه دیسکورد",
             "settings-audio"=>"microphone input output volume speakers headphones noise suppression cancellation echo gain boost db amplification test playback recording clarity activation threshold audio devices sound صوت میکروفون ورودی خروجی بلندگو نویز صدا هدفون تقویت آزمایش تست ضبط وضوح",
+            "settings-speech"=>"tts speech voice voices khadijah seyed mohamad fake female male persian english گفتار صدا صدای خدیجه سیدمحمد مرد زن",
             "keys"=>"keyboard shortcuts hotkeys global mute deafen open microphone mode push to talk toggle ptt games کلید میانبر میان بر بازی میکروفون فشار صحبت",
             "overlay"=>"game overlay scale opacity avatars monitor display position speakers بازی پوشش نمایشگر مقیاس شفافیت",
             "desktop"=>"windows startup tray launch close background minimize diagnostics connection ویندوز شروع اجرا بستن اتصال",
@@ -205,9 +214,14 @@ struct MenuDimensions {
     row: f32,
     labels: bool,
 }
+fn compact_updates(height: f32, wide: bool, guest: bool) -> bool {
+    wide && height < 88. + (PAGES.len() - usize::from(guest)) as f32 * 27.
+}
 fn menu_dimensions(height: f32, wide: bool, guest: bool) -> MenuDimensions {
     let rows = (PAGES.len() - usize::from(guest)) as f32;
-    let labels = !wide || height >= 588.;
+    let labels = !wide || height >= 195. + rows * 27.;
+    // The pinned footer already opens Updates. Avoid a duplicate on short windows.
+    let rows = rows - if compact_updates(height, wide, guest) { 1. } else { 0. };
     // Search, outer padding, group dividers and sign-out row.
     let inset = if labels { 195. } else { 88. };
     let row = ((height - inset) / rows)
@@ -216,14 +230,117 @@ fn menu_dimensions(height: f32, wide: bool, guest: bool) -> MenuDimensions {
     MenuDimensions { row, labels }
 }
 impl Desktop {
+    pub fn speech_prompt_visible(&self) -> bool {
+        !self.preferences.speech_notice_seen
+            && self.chat.synced
+            && !self.snapshot.me.guest
+            && !self.snapshot.me.must_change_password
+            && !self.rt.stage
+            && !self.panel.active()
+            && self.rt.prompt.is_none()
+            && !self.picker_open()
+            && !self.files.open
+            && self.files.viewer.is_none()
+            && self.access.codes.is_empty()
+            && !self.catalog["speechVoices"].as_array().is_none_or(Vec::is_empty)
+    }
+    pub fn speech_prompt_modal(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
+        let title = if fa {
+            "صدای گفتار خود را انتخاب کنید"
+        } else {
+            "Choose your speech voice"
+        };
+        let lead = if fa {
+            "صدای همه کاربران به خدیجه برگردانده شد. به نمونه صداها گوش دهید و صدای دلخواهتان را انتخاب کنید؛ هر زمان می‌توانید از تنظیمات ← صداهای گفتار تغییرش دهید."
+        } else {
+            "Everyone was reset to Khadijah. Listen to a preview and pick the voice you prefer — you can change it anytime in Settings → Speech voices."
+        };
+        let done = if fa { "تأیید" } else { "Done" };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                row()
+                    .items_center()
+                    .gap_2()
+                    .child(icon("mic", 20., 0xaeb9ff))
+                    .child(div().flex_1().text_size(px(20.)).font_weight(FontWeight::BOLD).child(title))
+                    .child(control("dismiss-speech", "x", "Dismiss", false).on_click(cx.listener(|v, _, _, cx| {
+                        v.preferences.speech_notice_seen = true;
+                        v.save_local(cx);
+                        cx.notify()
+                    }))),
+            )
+            .child(muted(lead))
+            .child(self.speech_voices_body(cx));
+        if !self.panel.error.is_empty() {
+            body = body.child(muted(self.panel.error.clone()).text_color(rgb(0xff9b9b)));
+        } else if !self.panel.notice.is_empty() {
+            body = body.child(muted(self.panel.notice.clone()).text_color(rgb(0x86e5bd)));
+        }
+        div()
+            .id("speech-prompt")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x070810b0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .w(px(520.))
+                    .max_h_full()
+                    .rounded_xl()
+                    .bg(rgb(0x1c1e26))
+                    .text_color(rgb(0xf1f2fa))
+                    .border_1()
+                    .border_color(rgb(0x393c47))
+                    .flex()
+                    .flex_col()
+                    .p_5()
+                    .gap_4()
+                    .child(div().id("speech-prompt-scroll").min_h_0().overflow_y_scroll().child(body))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(chip("speech-prompt-done", done, true).on_click(cx.listener(|v, _, _, cx| {
+                                v.preferences.speech_notice_seen = true;
+                                v.save_local(cx);
+                                cx.notify()
+                            }))),
+                    ),
+            )
+    }
+    pub fn speech_notice(&self, cx: &Context<Self>) -> Div {
+        let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
+        row().px_3().py_2().flex_wrap().bg(rgb(0x282e46))
+            .child(icon("mic", 16., 0xaeb9ff))
+            .child(label(if fa { "صدای گفتار را پیش‌نمایش و انتخاب کنید." } else { "Preview the new voices for your TTS messages." }).flex_1().min_w(px(140.)))
+            .child(chip("choose-speech", self.tr("Choose speech voice"), true).on_click(
+                cx.listener(|v, _, w, cx| v.settings_to("settings-speech", w, cx))))
+            .child(control("dismiss-speech", "x", "Dismiss", false).on_click(
+                cx.listener(|v, _, _, cx| {
+                    v.preferences.speech_notice_seen = true;
+                    v.save_local(cx);
+                    cx.notify()
+                })))
+    }
     fn settings_wide(&self) -> bool {
         self.viewport.width > px(680.)
     }
     fn settings_sections(&self, query: &str) -> Vec<Section> {
-        matching_sections(
-            query,
-            self.snapshot.me.guest || self.snapshot.me.must_change_password,
-        )
+        let restricted = self.snapshot.me.guest || self.snapshot.me.must_change_password;
+        let mut sections = matching_sections(query, restricted);
+        if query.trim().is_empty() && compact_updates(f32::from(self.settings_height()), self.settings_wide(), restricted) {
+            sections.retain(|entry| entry.1 != "updates");
+        }
+        sections
     }
     fn section(key: &str) -> &str {
         match key {
@@ -358,6 +475,12 @@ impl Desktop {
                     w,
                     cx,
                 );
+                true
+            }
+            "settings-speech" => {
+                self.preferences.speech_notice_seen = true;
+                self.save_local(cx);
+                self.refresh_catalog();
                 true
             }
             "settings-audio" => {
@@ -626,6 +749,7 @@ impl Desktop {
                     "Select a device or use your Windows defaults. Changes apply immediately.",
                 )))
                 .child(self.audio_form(cx)),
+            "settings-speech" => self.speech_voices_body(cx),
             "settings-notifications" => self.notifications_body(cx),
             "settings-alerts" => self.alerts_body(cx),
             "settings-language" => column()
@@ -1122,7 +1246,11 @@ impl Desktop {
                     };
                 }
                 if action == "speech-saved" {
-                    self.panel.choices["voice"] = self.panel.choices["proposed-voice"].clone()
+                    let voice = self.panel.choices["proposed-voice"].clone();
+                    self.panel.choices["voice"] = voice.clone();
+                    self.catalog["plusSelected"] = json!(voice == "plus");
+                    self.catalog["selectedSpeechVoice"] = voice;
+                    self.refresh_catalog();
                 }
                 self.panel.notice = self
                     .tr(if action == "photo-saved" {
@@ -1204,6 +1332,7 @@ mod tests {
         let payload = json!({"password":"secret","secret":"secret","codes":["secret"],"access":"secret","refresh":"secret","voice":false,"volume":40});
         let prefs = serde_json::from_value::<Preferences>(payload).unwrap();
         assert!(!prefs.voice);
+        assert!(!prefs.speech_notice_seen);
         assert!(prefs.messages);
         assert_eq!(prefs.volume, 40);
         assert_eq!(prefs.cache_mib, 96);
@@ -1215,6 +1344,8 @@ mod tests {
     fn search_works_in_either_language_and_hides_admin_from_guests() {
         for (q, key) in [
             ("avatar", "settings-profile"),
+            ("خدیجه", "settings-speech"),
+            ("tts", "settings-speech"),
             ("میكروفون", "settings-audio"),
             ("گذرواژه", "settings-security"),
             ("data saver", "settings-storage"),
@@ -1272,7 +1403,8 @@ mod tests {
             let rows = (PAGES.len() - usize::from(guest)) as f32;
             for h in [365., 465., 471., 560., 665.] {
                 let menu = menu_dimensions(h, true, guest);
-                let used = menu.row * rows + if menu.labels { 195. } else { 88. };
+                let visible = rows - if super::compact_updates(h, true, guest) { 1. } else { 0. };
+                let used = menu.row * visible + if menu.labels { 195. } else { 88. };
                 // On short windows the middle list scrolls. Search and sign out stay pinned.
                 assert!(used <= h || (h < 471. && menu.row == 27.));
                 assert!(menu.row >= 27.);

@@ -332,7 +332,7 @@ func (d *DB) Backup(destination string) {
 	d.Run("VACUUM INTO ?", destination)
 }
 func (d *DB) migrate() {
-	for version := 2; version <= 23; version++ {
+	for version := 2; version <= 25; version++ {
 		v := version
 		d.Tx(func(tx *DB) any {
 			if tx.One("SELECT version FROM schema_migrations WHERE version=?", v) != nil {
@@ -340,6 +340,21 @@ func (d *DB) migrate() {
 			}
 			for _, q := range expansionSchema[v] {
 				tx.Run(q)
+			}
+			if v == 25 {
+				// Reset the selected voice once, retaining Plus grants. SQLite cannot
+				// ALTER a column default; replace only this preference column.
+				if tx.Dialect == "postgres" {
+					tx.Run("ALTER TABLE users ALTER COLUMN speech_voice SET DEFAULT 'khadijah'")
+					tx.Run("UPDATE users SET speech_voice='khadijah',speech_plus=0")
+				} else {
+					tx.Run("ALTER TABLE users DROP COLUMN speech_voice")
+					tx.Run("ALTER TABLE users ADD COLUMN speech_voice TEXT NOT NULL DEFAULT 'khadijah'")
+					tx.Run("UPDATE users SET speech_plus=0 WHERE speech_plus<>0")
+				}
+			}
+			if v == 24 {
+				tx.Run("ALTER TABLE users ADD COLUMN speech_voice TEXT NOT NULL DEFAULT 'female'")
 			}
 			if v == 23 {
 				tx.Run("CREATE TABLE IF NOT EXISTS channel_categories (id TEXT PRIMARY KEY, server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE, name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)")

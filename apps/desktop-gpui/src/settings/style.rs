@@ -566,6 +566,14 @@ pub(super) fn persian(key: &str) -> &str {
             "ویندوز نتوانست صدای این منبع را دریافت کند. برنامه را بررسی کنید یا «بدون صدا» را انتخاب کنید."
         }
         "Search settings" => "جستجوی تنظیمات",
+        "Backend-driven speech voices & previews so new voices appear automatically without client updates." => "صداها و پیش‌نمایش‌ها از این پس به‌صورت پویا از سرور بارگیری می‌شوند تا صداهای جدید بدون نیاز به آپدیت کلاینت اضافه شوند.",
+        "Redesigned Server & Channel settings workspace and reworked one-screen Soundboard with custom icons, clear + Add sound button, and quick dock access." => "بازطراحی اساسی تنظیمات سرور و کانال‌ها و طراحی جدید Soundboard در یک صفحه با آیکون‌های اختصاصی، دکمه واضح افزودن صدا و دسترسی سریع در نوار تماس.",
+        "Everyone was reset to Khadijah. Use the popup or Settings → Speech voices to preview and pick your voice." => "صدای همه کاربران به خدیجه برگردانده شد. از پاپ‌آپ یا تنظیمات ← صداهای گفتار، پیش‌نمایش صداها را بشنوید و صدای دلخواهتان را انتخاب کنید.",
+        "Preview speech voices before choosing one. Select Khadijah for the original voice." => "قبل از انتخاب، نمونهٔ صداها را بشنوید. برای صدای قبلی، خدیجه را انتخاب کنید.",
+        "Audio playback failed." => "پخش صدا ممکن نشد.",
+        "Speech voices" => "صداهای گفتار",
+        "Choose speech voice" => "انتخاب صدای گفتار",
+        "Choose how Dorham reads your /tts messages. English words inside Persian messages are automatically spoken smoothly by Khadijah." => "صدای پیام‌های گفتاری را انتخاب کنید. خدیجه واژه‌های انگلیسی میان متن فارسی را می‌خواند.",
         "Voice & audio" => "صدا و مکالمه",
         "Windows & overlay" => "ویندوز و پوشش بازی",
         "Windows & game overlay" => "ویندوز و پوشش بازی",

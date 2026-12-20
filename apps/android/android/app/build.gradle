@@ -77,3 +77,12 @@ try {
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
+
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    def marker = file('src/main/assets/public/client-version.txt')
+    doFirst {
+        if (!marker.exists() || marker.text.trim() != dorhamVersion) {
+            throw new GradleException("Android UI version mismatch. Run npm run android:sync before building.")
+        }
+    }
+}

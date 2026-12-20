@@ -11,7 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -147,17 +150,202 @@ type speechPlusStats struct {
 	retryAfter                  atomic.Int64
 }
 
+type localSpeechVoiceSpec struct {
+	ID            string `json:"id"`
+	Label         string `json:"label"`
+	LabelFa       string `json:"labelFa,omitempty"`
+	Description   string `json:"description,omitempty"`
+	DescriptionFa string `json:"descriptionFa,omitempty"`
+	Badge         string `json:"badge,omitempty"`
+	Gender        string `json:"gender,omitempty"`
+	Bilingual     bool   `json:"bilingual,omitempty"`
+	Engine        string `json:"engine,omitempty"`
+	File          string `json:"file,omitempty"`
+	PreviewFile   string `json:"previewFile,omitempty"`
+}
+
+var defaultLocalSpeechVoices = []localSpeechVoiceSpec{
+	{ID: "female", Label: "Female", LabelFa: "زن", Description: "Natural Persian voice", DescriptionFa: "صدای طبیعی فارسی", Gender: "female", Engine: "pocket", File: "female_short.f32.bin", PreviewFile: "female.wav"},
+	{ID: "male", Label: "Male", LabelFa: "مرد", Description: "Clear broadcast-style Persian voice", DescriptionFa: "صدای مردانه و واضح فارسی", Gender: "male", Engine: "pocket", File: "male_news.f32.bin", PreviewFile: "male.wav"},
+	{ID: "khadijah", Label: "Khadijah", LabelFa: "خدیجه", Description: "Bilingual Persian & English voice", DescriptionFa: "صدای دوزبانه فارسی و انگلیسی", Badge: "FA/EN", Gender: "female", Bilingual: true, Engine: "khadijah", PreviewFile: "khadijah.wav"},
+	{ID: "seyed_mohamad", Label: "Seyed Mohamad", LabelFa: "سیدمحمد", Description: "Cloned friend voice · just for fun", DescriptionFa: "صدای کلون‌شده دوستان · برای شوخی", Badge: "Fake", Gender: "male", Engine: "pocket", File: "sm_cand3_strong.f32.bin", PreviewFile: "seyed_mohamad.wav"},
+}
+
+var (
+	speechVoiceIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+	speechPreviewPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}\.wav$`)
+	speechVoicesCacheMu  sync.Mutex
+	speechVoicesCacheMod time.Time
+	speechVoicesCacheVal []localSpeechVoiceSpec
+)
+
+func speechVoicesFilePath() string {
+	if p := strings.TrimSpace(os.Getenv("DORHAM_TTS_VOICES_FILE")); p != "" {
+		return p
+	}
+	models := strings.TrimSpace(os.Getenv("DORHAM_TTS_MODELS"))
+	if models == "" {
+		models = "/opt/dorham-tts/voices"
+	}
+	return filepath.Join(filepath.Dir(models), "pocket", "voices.json")
+}
+
+func speechPreviewsDirPath() string {
+	if p := strings.TrimSpace(os.Getenv("DORHAM_TTS_PREVIEWS_DIR")); p != "" {
+		return p
+	}
+	models := strings.TrimSpace(os.Getenv("DORHAM_TTS_MODELS"))
+	if models == "" {
+		models = "/opt/dorham-tts/voices"
+	}
+	return filepath.Join(filepath.Dir(models), "previews")
+}
+
+func loadLocalSpeechVoices() []localSpeechVoiceSpec {
+	path := speechVoicesFilePath()
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return defaultLocalSpeechVoices
+	}
+	speechVoicesCacheMu.Lock()
+	defer speechVoicesCacheMu.Unlock()
+	if len(speechVoicesCacheVal) > 0 && info.ModTime().Equal(speechVoicesCacheMod) {
+		return speechVoicesCacheVal
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return defaultLocalSpeechVoices
+	}
+	var parsed []localSpeechVoiceSpec
+	if json.Unmarshal(raw, &parsed) != nil {
+		return defaultLocalSpeechVoices
+	}
+	out := make([]localSpeechVoiceSpec, 0, len(parsed))
+	seen := map[string]bool{}
+	for _, v := range parsed {
+		v.ID = strings.ToLower(strings.TrimSpace(v.ID))
+		if v.ID == "" || v.ID == "plus" || v.ID == "standard" || seen[v.ID] || !speechVoiceIDPattern.MatchString(v.ID) {
+			continue
+		}
+		if strings.TrimSpace(v.Label) == "" {
+			v.Label = v.ID
+		}
+		seen[v.ID] = true
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return defaultLocalSpeechVoices
+	}
+	speechVoicesCacheMod = info.ModTime()
+	speechVoicesCacheVal = out
+	return out
+}
+
+func localSpeechVoiceIDs() []string {
+	list := loadLocalSpeechVoices()
+	ids := make([]string, 0, len(list))
+	for _, v := range list {
+		ids = append(ids, v.ID)
+	}
+	return ids
+}
+
+func normalizeLocalSpeechVoice(voice, fallback string) string {
+	ids := localSpeechVoiceIDs()
+	for _, id := range ids {
+		if voice == id {
+			return id
+		}
+	}
+	for _, id := range ids {
+		if fallback == id {
+			return id
+		}
+	}
+	return "khadijah"
+}
+
+func localSpeechVoiceCatalog(defaultVoice string) []M {
+	def := normalizeLocalSpeechVoice(defaultVoice, "khadijah")
+	specs := loadLocalSpeechVoices()
+	items := make([]M, 0, len(specs))
+	for _, v := range specs {
+		item := M{
+			"id":      v.ID,
+			"label":   v.Label,
+			"default": def == v.ID,
+		}
+		if v.LabelFa != "" {
+			item["labelFa"] = v.LabelFa
+		}
+		if v.Description != "" {
+			item["description"] = v.Description
+		}
+		if v.DescriptionFa != "" {
+			item["descriptionFa"] = v.DescriptionFa
+		}
+		if v.Badge != "" {
+			item["badge"] = v.Badge
+		}
+		if v.Gender != "" {
+			item["gender"] = v.Gender
+		}
+		if v.Bilingual {
+			item["bilingual"] = true
+		}
+		preview := strings.TrimSpace(v.PreviewFile)
+		if preview == "" {
+			preview = v.ID + ".wav"
+		}
+		if speechPreviewPattern.MatchString(preview) {
+			item["previewUrl"] = "/api/v1/speech/previews/" + preview
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
 func (a *App) registerSpeechPlus() {
+	a.Route("GET", "/api/v1/speech/previews/{file}", false, func(r *Request) any {
+		file := strings.TrimSpace(r.Param("file"))
+		Check(speechPreviewPattern.MatchString(file), 400, "VALIDATION", "Invalid preview file.")
+		candidates := []string{
+			filepath.Join(speechPreviewsDirPath(), file),
+			filepath.Join("apps", "web", "dist", "speech-previews", file),
+			filepath.Join("/opt/dorham/apps/web/dist/speech-previews", file),
+		}
+		for _, p := range candidates {
+			data, err := os.ReadFile(p)
+			if err == nil && len(data) > 44 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE" {
+				r.Header("Cache-Control", "public, max-age=3600")
+				r.Header("Content-Type", "audio/wav")
+				r.Header("Content-Length", S(len(data)))
+				r.W.WriteHeader(200)
+				r.W.Write(data)
+				return nil
+			}
+		}
+		Fail(404, "NOT_FOUND", "Speech preview not found.")
+		return nil
+	})
 	a.Route("PUT", "/api/v1/features/speech", true, func(r *Request) any {
 		Strict(r.Body, "voice", "requestId")
-		voice := VEnum(r.Body, "voice", []string{"standard", "plus"})
+		allowed := append([]string{"standard", "plus"}, localSpeechVoiceIDs()...)
+		voice := VEnum(r.Body, "voice", allowed)
+		defaultVoice := normalizeLocalSpeechVoice(a.C.TTSDefaultVoice, "khadijah")
 		return a.DB.Tx(func(tx *DB) any {
 			requireLiveSession(tx, r)
 			if voice == "plus" {
 				Check(featureAvailable(tx, r.UID(), "ttsPlus") && speechEnabled(featureSetting(tx, "speech")), 403, "FEATURE_REQUIRED", "TTS Plus is unavailable.")
+				tx.Run("UPDATE users SET speech_plus=1 WHERE id=?", r.UID())
+				return M{"success": true, "voice": "plus"}
 			}
-			tx.Run("UPDATE users SET speech_plus=? WHERE id=?", serviceBoolInt(voice == "plus"), r.UID())
-			return M{"success": true}
+			selected := defaultVoice
+			if voice != "standard" {
+				selected = normalizeLocalSpeechVoice(voice, defaultVoice)
+			}
+			tx.Run("UPDATE users SET speech_plus=0,speech_voice=? WHERE id=?", selected, r.UID())
+			return M{"success": true, "voice": selected}
 		})
 	})
 	a.Route("POST", "/api/v1/admin/features/speech/preview", true, func(r *Request) any {

@@ -347,7 +347,7 @@ impl Desktop {
             _ if self.panel.kind.starts_with("activity") => {
                 self.activity_result(action, value, w, cx)
             }
-            _ if self.panel.kind.starts_with("settings") => {
+            _ if action == "speech-saved" || self.panel.kind.starts_with("settings") => {
                 self.settings_result(action, value, w, cx)
             }
             _ => self.community_result(action, value, w, cx),

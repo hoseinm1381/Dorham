@@ -142,7 +142,7 @@ func deleteManagedAccount(tx *DB, user M, actor string) string {
 	tx.Run("UPDATE dm_members SET hidden=1 WHERE user_id=?", uid)
 	// The original ID stays available to message and attachment foreign keys.
 	// A reserved internal username cannot be used to sign in on older binaries.
-	tx.Run("UPDATE users SET username=?,display_name=?,bio='',avatar=NULL,rank_badge='',profile_frame='',profile_banner='',profile_accent='',profile_badge='',profile_badge_award='',catalog_avatar='',speech_plus=0,status='offline',guest=0,banned=1,must_change_password=0,password_hash='!deleted',language='',recovery_prompt_seen=0,deleted_at=? WHERE id=?",
+	tx.Run("UPDATE users SET username=?,display_name=?,bio='',avatar=NULL,rank_badge='',profile_frame='',profile_banner='',profile_accent='',profile_badge='',profile_badge_award='',catalog_avatar='',speech_plus=0,speech_voice='khadijah',status='offline',guest=0,banned=1,must_change_password=0,password_hash='!deleted',language='',recovery_prompt_seen=0,deleted_at=? WHERE id=?",
 		"!deleted:"+uid, deletedAccountName, now, uid)
 	retireMessageSnapshots(tx, uid)
 	avatar := Str(user, "avatar")

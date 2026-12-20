@@ -115,22 +115,26 @@ export function ServerSettings({ server, categories = [], channels, members, acc
             <label>{t('Category name')}<input required maxLength={64} value={categoryName} onChange={event => setCategoryName(event.target.value)} placeholder={t('New category')}/></label>
             <button className="secondary" disabled={busy || !categoryName.trim()}><FolderPlus size={16}/> {t('Create category')}</button>
           </form>}
-          {categories.length > 0 && <section className="settings-channel-group">
-            <h4>{t('CATEGORIES')}</h4>
-            {categories.map(cat => <div className="settings-channel-row" key={cat.id}>
-              <FolderPlus size={16}/>
-              <span style={{ flex: 1 }} dir="auto">{cat.name}</span>
-              {manage && <button type="button" className="icon-button danger" title={t('Delete category')} aria-label={t('Delete category')} disabled={busy}
-                onClick={() => { void save(() => request(`/categories/${cat.id}`, { delete: true }, 'PATCH')); }}><Trash2 size={16}/></button>}
-            </div>)}
-          </section>}
-          {(['text', 'voice'] as const).map(type => {
-            const group = channels.filter(channel => channel.kind === type);
-            return group.length > 0 && <section className="settings-channel-group" key={type}>
-              <h4>{t(type === 'text' ? 'TEXT CHANNELS' : 'VOICE LOUNGES')}</h4>
-              {group.map(channel => <ChannelEditor key={channel.id} channel={channel} categories={categories} refresh={refresh} error={error}/>)}
+          {categories.map(cat => {
+            const group = channels.filter(channel => channel.categoryId === cat.id);
+            return <section className="settings-channel-group" key={cat.id}>
+              <div className="settings-channel-group-head">
+                <h4 dir="auto">📁 {cat.name} ({group.length})</h4>
+                {manage && <button type="button" className="icon-button danger" title={t('Delete category')} aria-label={t('Delete category')} disabled={busy}
+                  onClick={() => { void save(() => request(`/categories/${cat.id}`, { delete: true }, 'PATCH')); }}><Trash2 size={15}/></button>}
+              </div>
+              {group.length > 0 ? group.map(channel => <ChannelEditor key={channel.id} channel={channel} categories={categories} refresh={refresh} error={error}/>) : <small>{t('No channels in this category yet.')}</small>}
             </section>;
           })}
+          {(() => {
+            const uncategorized = channels.filter(channel => !channel.categoryId || !categories.some(c => c.id === channel.categoryId));
+            return uncategorized.length > 0 && <section className="settings-channel-group">
+              <div className="settings-channel-group-head">
+                <h4>{categories.length > 0 ? t('UNCATEGORIZED') : t('CHANNELS')} ({uncategorized.length})</h4>
+              </div>
+              {uncategorized.map(channel => <ChannelEditor key={channel.id} channel={channel} categories={categories} refresh={refresh} error={error}/>)}
+            </section>;
+          })()}
         </>;
         case 'permissions': return <ChannelPermissions channels={channels.filter(channel => channel.permissions.manageChannels)} role={server.role} error={error} refresh={refresh}/>;
         case 'invites': return <>

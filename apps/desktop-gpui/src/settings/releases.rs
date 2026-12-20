@@ -4,7 +4,18 @@ const WEB: u8 = 1;
 const ANDROID: u8 = 2;
 const WINDOWS: u8 = 4;
 const ALL: u8 = WEB | ANDROID | WINDOWS;
-const CURRENT: &[&str] = &["Fixed loud static in shared sound and improved stream reconnection."];
+const CURRENT: &[&str] = &["Speech previews now use a bounded cache and release old audio."];
+const V270: &[&str] = &[
+    "Backend-driven speech voices & previews so new voices appear automatically without client updates.",
+    "Redesigned Server & Channel settings workspace and reworked one-screen Soundboard with custom icons, clear + Add sound button, and quick dock access.",
+];
+const POPUP_2611: &[&str] = &["Everyone was reset to Khadijah. Use the popup or Settings → Speech voices to preview and pick your voice."];
+const PREVIEW_2610: &[&str] = &["Preview speech voices before choosing one. Select Khadijah for the original voice."];
+const ORIGINAL_TTS: &[&str] = &[
+    "New selectable TTS voices powered by Pocket-TTS ONNX — Female (default), Male, bilingual Khadijah (FA/EN), and Seyed Mohamad (Fake).",
+    "English words inside Persian messages are automatically spoken smoothly by Khadijah, retiring Piper.",
+    "Open Settings → Speech voices anytime to switch your voice.",
+];
 const FILTERS: &[&str] = &[
     "Standard uses RNNoise. Strong loads DeepFilterNet3 when needed.",
     "Screen sharing reduces video frame rate to protect sound on weak connections.",
@@ -100,6 +111,11 @@ impl Desktop {
         if platform == WINDOWS {
             d = d
                 .child(self.changes_for(env!("CARGO_PKG_VERSION"), CURRENT, true))
+                .child(row().child(
+                    chip("open-speech-voices", self.tr("Choose speech voice"), false).on_click(
+                        cx.listener(|v, _, w, cx| v.settings_to("settings-speech", w, cx)),
+                    ),
+                ))
                 .child(self.changes_for("2.6.7", FILTERS, false))
                 .child(self.changes_for("2.6.4", AVATARS, false))
                 .child(self.changes_for("2.6.3", MIC, false))
@@ -169,6 +185,15 @@ mod tests {
 
 // Windows releases followed by the shared platform history from apps/web/src/WhatsNew.tsx.
 const HISTORY: &[(u8, &str, &[&str])] = &[
+    (WINDOWS, "2.7.0", V270),
+    (WINDOWS, "2.6.11", POPUP_2611),
+    (WINDOWS, "2.6.10", PREVIEW_2610),
+    (WINDOWS, "2.6.9", ORIGINAL_TTS),
+    (
+        WINDOWS,
+        "2.6.8",
+        &["Fixed loud static in shared sound and improved stream reconnection."],
+    ),
     (WINDOWS, "2.5.3", MEMBER_MENUS),
     (
         WINDOWS,

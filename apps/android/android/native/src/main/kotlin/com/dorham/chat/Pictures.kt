@@ -258,6 +258,34 @@ internal fun MainActivity.appearance(server:Obj?=null) {
     }
 }
 
+internal fun MainActivity.speechVoiceSettings() {
+    page(t("Speech voices","صداهای گفتار (TTS)")) { settings() }
+    val box=body()
+    add(box,text(t("Choose how Dorham reads your /tts messages. English words inside Persian messages are automatically spoken smoothly by Khadijah.","انتخاب کنید دورهم پیام‌های /tts شما را با چه صدایی بخواند. کلمات انگلیسی داخل پیام‌های فارسی به‌طور خودکار با صدای خدیجه خوانده می‌شوند.")))
+    val active=catalog.str("selectedSpeechVoice").ifEmpty { if(catalog.bool("plusSelected")) "plus" else "female" }
+    val fallback=listOf(
+        obj("id" to "female","label" to "Female","labelFa" to "زن","description" to "Natural Persian voice (default)","descriptionFa" to "صدای طبیعی فارسی (پیش‌فرض)","default" to true),
+        obj("id" to "male","label" to "Male","labelFa" to "مرد","description" to "Clear broadcast-style Persian voice","descriptionFa" to "صدای مردانه و واضح فارسی"),
+        obj("id" to "khadijah","label" to "Khadijah","labelFa" to "خدیجه","description" to "Bilingual Persian & English voice","descriptionFa" to "صدای دوزبانه فارسی و انگلیسی","badge" to "FA/EN"),
+        obj("id" to "seyed_mohamad","label" to "Seyed Mohamad","labelFa" to "سیدمحمد","description" to "Cloned friend voice · just for fun","descriptionFa" to "صدای کلون‌شده دوستان · برای شوخی","badge" to "Fake")
+    )
+    val voices=catalog.rows("speechVoices").ifEmpty { fallback + catalog.rows("voices") }
+    for(voice in voices) {
+        val id=voice.str("id")
+        val badge=voice.str("badge").ifEmpty { if(voice.bool("default")) t("Default","پیش‌فرض") else "" }
+        val baseTitle=if(fa && voice.str("labelFa").isNotEmpty()) voice.str("labelFa") else voice.str("label")
+        val label=(if(active==id) "✓ " else "")+baseTitle+(if(badge.isNotEmpty()) " [$badge]" else "")
+        val desc=if(fa && voice.str("descriptionFa").isNotEmpty()) voice.str("descriptionFa") else voice.str("description")
+        add(box,button(label) {
+            mutate("/features/speech",obj("voice" to id),"PUT")
+        })
+        if(desc.isNotEmpty()) add(box,text(desc,12))
+    }
+    if(active=="plus") {
+        add(box,text(t("AI voices send selected messages to the speech provider.","صدای هوش مصنوعی متن پیام انتخاب‌شده را برای سرویس گفتار می‌فرستد."),12))
+    }
+}
+
 
 /** Keep the media within its frame while panning and reset the transform on double tap. */
 internal fun MainActivity.mediaGestures(view:android.view.View,onTap:()->Unit) {

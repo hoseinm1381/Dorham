@@ -297,7 +297,7 @@ func (s *Service) Send(uid, rid, conversation, content string, replyTo any, atta
 			if sentAt >= now-30000 && sentAt <= now+120000 {
 				s.OnTTS(uid, Merge(Obj(event["payload"]), M{"speechTarget": speechTarget}))
 			}
-		} else if len(speech) == 0 && (requested || asTTS) {
+		} else if requested || asTTS {
 			s.OnTTS(uid, Obj(event["payload"]))
 		}
 	}

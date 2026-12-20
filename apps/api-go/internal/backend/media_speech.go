@@ -25,6 +25,7 @@ type mediaClip struct {
 }
 type mediaSpeechJob struct {
 	UID             string
+	Voice           string
 	Message, Sender M
 	Initial         []M
 	AcceptedAt      int64
@@ -147,7 +148,7 @@ func (s *mediaSpeech) enqueue(uid string, msg M) {
 	s.seen[id] = now + 60000
 	s.mu.Unlock()
 	db := s.m.a.DB
-	sender := db.One("SELECT v.*,u.speech_plus FROM voice_members v JOIN users u ON u.id=v.user_id WHERE v.user_id=? AND v.heartbeat>?", uid, now-30000)
+	sender := db.One("SELECT v.*,u.speech_plus,u.speech_voice FROM voice_members v JOIN users u ON u.id=v.user_id WHERE v.user_id=? AND v.heartbeat>?", uid, now-30000)
 	if sender == nil {
 		return
 	}
@@ -181,7 +182,8 @@ func (s *mediaSpeech) enqueue(uid string, msg M) {
 		return
 	}
 	s.cooldown[uid] = now
-	job := mediaSpeechJob{uid, Clone(msg), sender, initial, now}
+	voice := normalizeLocalSpeechVoice(Str(sender, "speech_voice"), s.m.a.C.TTSDefaultVoice)
+	job := mediaSpeechJob{uid, voice, Clone(msg), sender, initial, now}
 	plusSelected := Bool(sender, "speech_plus")
 	if plusSelected {
 		select {
@@ -333,8 +335,9 @@ func (s *mediaSpeech) run(job mediaSpeechJob) {
 		return
 	}
 	text := Str(job.Message, "content")
+	voice := normalizeLocalSpeechVoice(job.Voice, s.m.a.C.TTSDefaultVoice)
 	s.progress(job, 0, "preparing")
-	chunks := s.reused(text)
+	chunks := s.reused(voice, text)
 	if len(chunks) == 1 {
 		if !s.waitFirst(job) {
 			return
@@ -356,7 +359,7 @@ func (s *mediaSpeech) run(job mediaSpeechJob) {
 	} else if engine != nil {
 		data, err = engine(text, cold)
 	} else {
-		data, err = s.worker.synthesizeProgress(text, cold, progress)
+		data, err = s.worker.synthesizeVoiceProgress(voice, text, cold, progress)
 	}
 	if err != nil {
 		panic(err)
@@ -364,15 +367,15 @@ func (s *mediaSpeech) run(job mediaSpeechJob) {
 	if !s.waitFirst(job) {
 		return
 	}
-	// Publish one complete WAV. Piper's natural sentence/language boundaries stay
+	// Publish one complete WAV. Natural sentence/language boundaries stay
 	// intact; no first-half playback or arbitrary midpoint synthesis is used.
 	s.publish(job, data, 0, 1)
-	s.remember(text, [][]byte{data})
+	s.remember(voice, text, [][]byte{data})
 }
 
 func (s *mediaSpeech) progress(job mediaSpeechJob, percent int, phase string) {
 	for _, member := range s.audience(job) {
-		s.m.emitSocket(Str(member, "socket_id"), "voice:tts-progress", M{"id": job.Message["id"], "messageId": job.Message["id"], "channelId": job.Sender["channel_id"], "userId": job.UID, "percent": percent, "phase": phase, "expiresAt": Now() + 600000})
+		s.m.emitSocket(Str(member, "socket_id"), "voice:tts-progress", M{"id": job.Message["id"], "messageId": job.Message["id"], "channelId": job.Sender["channel_id"], "userId": job.UID, "voice": job.Voice, "percent": percent, "phase": phase, "expiresAt": Now() + 600000})
 	}
 }
 
@@ -429,7 +432,7 @@ func (s *mediaSpeech) publish(job mediaSpeechJob, data []byte, index, count int)
 	s.audioBytes += int64(len(data))
 	s.mu.Unlock()
 	for _, member := range members {
-		s.m.emitSocket(Str(member, "socket_id"), "voice:tts", M{"id": id, "messageId": job.Message["id"], "chunkIndex": index, "chunkCount": count, "channelId": job.Sender["channel_id"], "userId": job.UID, "expiresAt": expires})
+		s.m.emitSocket(Str(member, "socket_id"), "voice:tts", M{"id": id, "messageId": job.Message["id"], "chunkIndex": index, "chunkCount": count, "channelId": job.Sender["channel_id"], "userId": job.UID, "voice": job.Voice, "expiresAt": expires})
 	}
 }
 func (s *mediaSpeech) read(uid, id string) []byte {
@@ -638,6 +641,9 @@ func (w *mediaSpeechWorker) synthesize(text string, cold func()) ([]byte, error)
 func (w *mediaSpeechWorker) synthesizeProgress(text string, cold func(), progress func(int)) ([]byte, error) {
 	return w.request(M{"text": text, "progress": true}, cold, progress)
 }
+func (w *mediaSpeechWorker) synthesizeVoiceProgress(voice, text string, cold func(), progress func(int)) ([]byte, error) {
+	return w.request(M{"voice": voice, "text": text, "progress": true}, cold, progress)
+}
 func (w *mediaSpeechWorker) request(request M, cold func(), callbacks ...func(int)) ([]byte, error) {
 	w.mu.Lock()
 	if w.closed || w.busy {
@@ -787,7 +793,7 @@ func (w *mediaSpeechWorker) memorySafeLocked(launch bool) bool {
 	}
 	reserve := int64(0)
 	if launch || w.pressure {
-		reserve = 448 * mediaMiB
+		reserve = 512 * mediaMiB
 	}
 	return host >= 384*mediaMiB+reserve && service >= 192*mediaMiB+reserve
 }

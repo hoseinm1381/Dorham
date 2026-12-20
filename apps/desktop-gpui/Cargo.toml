@@ -1,6 +1,6 @@
 [package]
 name = "dorham-native"
-version = "2.6.8"
+version = "2.7.1"
 edition = "2024"
 publish = false
 

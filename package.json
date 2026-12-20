@@ -1,6 +1,6 @@
 {
   "name": "dorham",
-  "version": "2.3.1",
+  "version": "2.7.1",
   "private": true,
   "overrides": {
     "xcode": {
@@ -28,7 +28,7 @@
     "build:web": "node scripts/icons.mjs && node scripts/audio-assets.mjs && node scripts/default-avatars.mjs && node scripts/emoji-assets.mjs && vite build --config apps/web/vite.config.ts && node scripts/pwa-build.mjs",
     "build:desktop": "node scripts/desktop-build.mjs",
     "package:windows": "npm run build && node scripts/windows-package.mjs",
-    "android:sync": "npm run build:web && npm exec --workspace @dorham/android -- cap sync android",
+    "android:sync": "node scripts/android-web.mjs && npm exec --workspace @dorham/android -- cap sync android",
     "android:build": "node scripts/android-build.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

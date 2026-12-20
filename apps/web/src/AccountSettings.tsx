@@ -1,13 +1,14 @@
 import { Capacitor } from '@capacitor/core';
 import type { PublicUser } from '@dorham/contracts';
 import type { MediaTransport } from '@dorham/media';
-import { Bell, Check, CircleHelp, Globe, HardDrive, Headphones, LockKeyhole, LogOut, Monitor, Palette, ShieldCheck, UserRound } from 'lucide-react';
+import { Bell, Check, CircleHelp, Globe, HardDrive, Headphones, LockKeyhole, LogOut, Mic, Monitor, Palette, ShieldCheck, UserRound } from 'lucide-react';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { AccountControls, GlobalAdministration } from './AccountControls';
 import { AppearanceSettings } from './Appearance';
 import { AudioSettings } from './AudioSettings';
 import { AvatarPicker } from './AvatarPicker';
 import { ProfileCatalog } from './Features';
+import { SpeechVoiceSettings } from './SpeechVoiceSettings';
 import { SettingsDialog, type SettingsGroup } from './SettingsDialog';
 import { AppVersion, BlockedPeople, NotificationSettings } from './SocialControls';
 import { StorageSettings } from './StorageSettings';
@@ -17,10 +18,10 @@ import { WindowsVoiceOverlaySettings } from './WindowsVoiceOverlay';
 import { request } from './api';
 import { LanguagePicker, t } from './i18n';
 
-type Section = 'profile' | 'security' | 'privacy' | 'appearance' | 'audio' | 'overlay' | 'notifications' |
+type Section = 'profile' | 'security' | 'privacy' | 'appearance' | 'audio' | 'speech' | 'overlay' | 'notifications' |
   'language' | 'storage' | 'updates' | 'advanced';
 
-export function AccountSettings({ me, blockedUsers, refresh, error, logout, transport, close, notice }: {
+export function AccountSettings({ me, blockedUsers, refresh, error, logout, transport, close, notice, initial }: {
   me: PublicUser;
   blockedUsers: PublicUser[];
   refresh: () => Promise<void>;
@@ -29,6 +30,7 @@ export function AccountSettings({ me, blockedUsers, refresh, error, logout, tran
   transport: MediaTransport | null;
   close: () => void;
   notice?: ReactNode;
+  initial?: Section;
 }) {
   const [name, setName] = useState(me.displayName);
   const [bio, setBio] = useState(me.bio);
@@ -66,6 +68,7 @@ export function AccountSettings({ me, blockedUsers, refresh, error, logout, tran
     { label: 'Preferences', sections: [
       { id: 'appearance', label: 'Appearance', icon: Palette },
       { id: 'audio', label: 'Audio', icon: Headphones },
+      { id: 'speech', label: 'Speech voices', icon: Mic },
       ...(window.desktop?.configureOverlay ? [{ id: 'overlay' as const, label: 'Game overlay', icon: Monitor }] : []),
       { id: 'notifications', label: 'Notifications', icon: Bell },
       { id: 'language', label: 'Language', icon: Globe },
@@ -77,7 +80,7 @@ export function AccountSettings({ me, blockedUsers, refresh, error, logout, tran
     ] },
   ];
 
-  return <SettingsDialog title={t('Account settings')} groups={groups} close={close} notice={notice} footer={<>
+  return <SettingsDialog title={t('Account settings')} groups={groups} initial={initial} close={close} notice={notice} footer={<>
     <button className="logout-button" onClick={() => { void logout().catch(error); }}><LogOut size={17}/> {t('Sign out')}</button>
     <AppVersion/>
   </>}>{section => {
@@ -100,6 +103,7 @@ export function AccountSettings({ me, blockedUsers, refresh, error, logout, tran
       case 'privacy': return <BlockedPeople users={blockedUsers} refresh={refresh} error={error}/>;
       case 'appearance': return <AppearanceSettings/>;
       case 'audio': return <AudioSettings account={me.id} transport={transport} error={error}/>;
+      case 'speech': return <SpeechVoiceSettings error={error}/>;
       case 'overlay': return <WindowsVoiceOverlaySettings error={error}/>;
       case 'notifications': return <NotificationSettings/>;
       case 'language': return <LanguagePicker save={language => request('/profile', { displayName: me.displayName, bio: me.bio, status: me.status === 'offline' ? 'online' : me.status, language }, 'PATCH').then(refresh).catch(error)}/>;

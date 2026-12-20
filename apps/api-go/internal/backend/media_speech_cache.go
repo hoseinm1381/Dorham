@@ -9,6 +9,9 @@ type mediaSpeechReuse struct {
 	bytes, expires int64
 }
 
+func speechReuseKey(voice, text string) [32]byte {
+	return sha256.Sum256([]byte(voice + "\x00" + text))
+}
 func (s *mediaSpeech) removeReuse(key [32]byte) {
 	s.reuseBytes -= s.reuse[key].bytes
 	delete(s.reuse, key)
@@ -23,10 +26,10 @@ func (s *mediaSpeech) evictReuse() {
 	}
 	s.removeReuse(oldest)
 }
-func (s *mediaSpeech) reused(text string) [][]byte {
+func (s *mediaSpeech) reused(voice, text string) [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := sha256.Sum256([]byte(text))
+	key := speechReuseKey(voice, text)
 	if entry, ok := s.reuse[key]; ok {
 		if entry.expires > Now() {
 			s.cacheHits++
@@ -36,7 +39,7 @@ func (s *mediaSpeech) reused(text string) [][]byte {
 	}
 	return nil
 }
-func (s *mediaSpeech) remember(text string, chunks [][]byte) {
+func (s *mediaSpeech) remember(voice, text string, chunks [][]byte) {
 	if s.worker.underPressure() {
 		return
 	}
@@ -53,7 +56,7 @@ func (s *mediaSpeech) remember(text string, chunks [][]byte) {
 	if size == 0 || size > budget {
 		return
 	}
-	key := sha256.Sum256([]byte(text))
+	key := speechReuseKey(voice, text)
 	if _, ok := s.reuse[key]; ok {
 		s.removeReuse(key)
 	}

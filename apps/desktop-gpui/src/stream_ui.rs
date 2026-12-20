@@ -896,7 +896,25 @@ impl Desktop {
                         .text_size(px(12.))
                         .text_color(rgb(0xdadef1)),
                     ),
-            );
+            )
+            .when(self.catalog["soundboard"] != false, |d| {
+                d.child(
+                    control(
+                        "dock-soundboard",
+                        "audio-lines",
+                        self.tr("Soundboard"),
+                        self.panel.kind == "activity-soundboard",
+                    )
+                    .bg(rgb(if self.panel.kind == "activity-soundboard" {
+                        0x3b4475
+                    } else {
+                        0x27282f
+                    }))
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.open_panel("activity-soundboard", json!({}), w, cx)
+                    })),
+                )
+            });
         if let Some(state) = &self.rt.sending {
             let enabled = self
                 .screens

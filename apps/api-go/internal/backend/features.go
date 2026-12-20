@@ -38,7 +38,7 @@ func featureAdmin(r *Request, fn func(*DB) any) any {
 }
 
 func accountFeatureView(db *DB, uid string) M {
-	row := db.One("SELECT rank_badge,speech_plus FROM users WHERE id=? AND deleted_at IS NULL", uid)
+	row := db.One("SELECT rank_badge,speech_plus,speech_voice FROM users WHERE id=? AND deleted_at IS NULL", uid)
 	Check(row != nil, 404, "NOT_FOUND", "Account not found.")
 	grants := M{}
 	for _, g := range db.All("SELECT feature,expires_at FROM account_features WHERE user_id=? AND (expires_at=0 OR expires_at>?)", uid, Now()) {
@@ -48,7 +48,7 @@ func accountFeatureView(db *DB, uid string) M {
 	if rank == "" {
 		rank = "none"
 	}
-	return M{"rank": rank, "grants": grants, "plusSelected": Bool(row, "speech_plus")}
+	return M{"rank": rank, "grants": grants, "plusSelected": Bool(row, "speech_plus"), "speechVoice": normalizeLocalSpeechVoice(Str(row, "speech_voice"), "khadijah")}
 }
 
 func (a *App) featureChanged(uid string) {
@@ -109,7 +109,19 @@ func (a *App) registerFeatures() {
 					}
 				}
 			}
-			response := M{"grants": grants, "screen": "selected", "voices": voices, "plusSelected": len(voices) > 0 && Bool(tx.One("SELECT speech_plus FROM users WHERE id=?", r.UID()), "speech_plus"), "announcements": announcements, "announcementBoundary": announcementBoundary, "communityBoundary": communityBoundary, "soundboard": settings["soundboard"] != false}
+			defaultVoice := normalizeLocalSpeechVoice(a.C.TTSDefaultVoice, "khadijah")
+			speechVoices := localSpeechVoiceCatalog(defaultVoice)
+			for _, v := range voices {
+				speechVoices = append(speechVoices, M{"id": v["id"], "label": v["label"], "labelFa": v["label"], "description": "AI-generated voice via external speech provider.", "descriptionFa": "صدای هوش مصنوعی از سرویس خارجی گفتار.", "badge": "Plus", "plus": true})
+			}
+			plusActive := len(voices) > 0 && Bool(self, "plusSelected")
+			selectedSpeechVoice := Str(self, "speechVoice")
+			if plusActive {
+				selectedSpeechVoice = "plus"
+			} else {
+				selectedSpeechVoice = normalizeLocalSpeechVoice(selectedSpeechVoice, defaultVoice)
+			}
+			response := M{"grants": grants, "screen": "selected", "voices": voices, "plusSelected": plusActive, "speechVoices": speechVoices, "selectedSpeechVoice": selectedSpeechVoice, "announcements": announcements, "announcementBoundary": announcementBoundary, "communityBoundary": communityBoundary, "soundboard": settings["soundboard"] != false}
 			response["clientFeatures"] = clientFeatures
 			memberships := map[string]bool{}
 			for _, member := range tx.All("SELECT server_id FROM members WHERE user_id=?", r.UID()) {

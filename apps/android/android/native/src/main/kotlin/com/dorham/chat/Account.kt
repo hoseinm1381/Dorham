@@ -227,10 +227,14 @@ internal fun MainActivity.settings() {
     add(box,button(t("Interface & text","ظاهر برنامه و متن")) { interfaceSettings() })
     add(box,button(t("Storage & downloads","حافظه و دانلودها")) { files.storage() })
     add(box,button(t("Sounds & alerts","صدا و اعلان‌ها")) { alerts() })
-    add(box,button(t("What's new","تغییرات نسخه‌ها")+" · 2.7.4") {
+    add(box,button(t("Speech voices","صداهای گفتار (TTS)")) { speechVoiceSettings() })
+    add(box,button(t("What's new","تغییرات نسخه‌ها")+" · 2.3.2") {
         page(t("What's new","تغییرات نسخه‌ها")) { settings() }
         val history=body()
-        for((version,note) in listOf("2.7.4" to t("Resumable transfers, voice and streaming controls, chat drafts, games and music","ادامهٔ انتقال فایل، کنترل تماس و پخش، پیش‌نویس چت، بازی‌ها و موسیقی"),
+        add(history,button(t("Choose speech voice","انتخاب صدای گفتار")) { speechVoiceSettings() })
+        for((version,note) in listOf(
+            "2.3.2" to t("New selectable TTS voices with Pocket-TTS ONNX: Female (default), Male, bilingual Khadijah (FA/EN), and Seyed Mohamad (Fake). Piper has been retired.","صداهای جدید گفتار (TTS) با موتور سبک Pocket-TTS ONNX: زن (پیش‌فرض)، مرد، خدیجه دوزبانه (FA/EN) و سیدمحمد (Fake). موتور قدیمی Piper حذف شد."),
+            "2.7.4" to t("Resumable transfers, voice and streaming controls, chat drafts, games and music","ادامهٔ انتقال فایل، کنترل تماس و پخش، پیش‌نویس چت، بازی‌ها و موسیقی"),
             "2.7.3" to t("Chat media, server controls, themes and notification preferences","رسانه‌های چت، مدیریت سرور، تم‌ها و تنظیمات اعلان"),
             "2.7.2" to t("Update progress and resume","پیشرفت و ادامهٔ دانلود آپدیت"),
             "2.7.1" to t("New server and chat navigation","طراحی تازهٔ سرورها و چت"),

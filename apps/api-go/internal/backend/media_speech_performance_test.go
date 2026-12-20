@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"crypto/sha256"
 	"testing"
 	"time"
 )
@@ -75,26 +74,29 @@ func TestSpeechReuseCacheBoundedExpiresAndDropsOnPressure(t *testing.T) {
 	m, _, _ := mediaTestStore(t)
 	s := m.speech
 	chunks := [][]byte{[]byte("RIFFfirst"), []byte("RIFFsecond")}
-	s.remember("سلام friends", chunks)
-	if got := s.reused("سلام friends"); len(got) != 2 || string(got[1]) != "RIFFsecond" {
+	s.remember("female", "سلام friends", chunks)
+	if got := s.reused("female", "سلام friends"); len(got) != 2 || string(got[1]) != "RIFFsecond" {
 		t.Fatal("no reuse")
 	}
-	if s.reused("سلام Friends") != nil {
+	if s.reused("male", "سلام friends") != nil {
+		t.Fatal("different voice reused")
+	}
+	if s.reused("female", "سلام Friends") != nil {
 		t.Fatal("different text reused")
 	}
 	if s.cacheHits != 1 {
 		t.Fatal("hit not counted")
 	}
-	key := sha256.Sum256([]byte("سلام friends"))
+	key := speechReuseKey("female", "سلام friends")
 	entry := s.reuse[key]
 	entry.expires = Now() - 1
 	s.reuse[key] = entry
 	s.cleanup()
-	if s.reused("سلام friends") != nil || s.reuseBytes != 0 {
+	if s.reused("female", "سلام friends") != nil || s.reuseBytes != 0 {
 		t.Fatal("expired audio retained")
 	}
 	for i := 0; i < 40; i++ {
-		s.remember(S(i), [][]byte{make([]byte, 100000)})
+		s.remember("female", S(i), [][]byte{make([]byte, 100000)})
 	}
 	if len(s.reuse) > 16 || s.audioBytes+s.reuseBytes > mediaMiB {
 		t.Fatal("unbounded reuse")

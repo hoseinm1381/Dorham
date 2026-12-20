@@ -226,10 +226,12 @@ impl Desktop {
             "server" => {
                 let Some(s) = self.space() else { return false };
                 named(p, &s.name, "users");
+                p.width = 800.;
             }
             "server-edit" => {
                 let Some(s) = self.space() else { return false };
                 named(p, self.tr("Server settings"), "settings");
+                p.width = 560.;
                 p.add("name", self.tr("Server name"), &s.name, false, w, cx);
                 p.choices = json!({"allowGuests":s.allow_guests,"allowMemberInvites":s.allow_member_invites});
             }
@@ -660,30 +662,84 @@ impl Desktop {
             }
             "folders" => self.folders_view(d, cx),
             "server" => {
-                if let Some(space) = self.space() {
+                let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
+                if let Some(space) = self.space().cloned() {
+                    let manage = self.can("manageChannels");
+                    let can_invites = self.can("createInvites") || self.can_list_channels();
+                    let can_roles = matches!(space.role.as_str(), "administrator" | "owner");
+                    let can_mod = self.can("manageMembers");
+
+                    let mut nav = column()
+                        .w(px(212.))
+                        .flex_none()
+                        .gap_1()
+                        .p_2()
+                        .rounded_lg()
+                        .bg(rgb(0x191b22))
+                        .border_1()
+                        .border_color(rgb(0x2c3040));
+
                     if let Some(image) = self.art.get(space.banner.as_deref()) {
-                        d = d.child(
+                        nav = nav.child(
                             img(image)
                                 .w_full()
-                                .h(px(100.))
+                                .h(px(64.))
                                 .rounded_md()
                                 .object_fit(ObjectFit::Cover),
-                        )
+                        );
                     }
-                    d = d.child(label(format!(
-                        "{}   ·   {}",
-                        space.role,
-                        format!("{} {}", self.members.len(), self.tr("Members"))
-                    )));
-                    d = d.child(link(
-                        "folders",
-                        "folder",
-                        self.tr("Server folders"),
-                        json!({"id":space.id}),
-                        cx,
-                    ));
-                    if self.can("createInvites") || self.can_list_channels() {
-                        d = d.child(link(
+                    nav = nav.child(
+                        column()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .truncate()
+                                    .child(space.name.clone()),
+                            )
+                            .child(
+                                row()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py(px(1.))
+                                            .rounded_full()
+                                            .text_xs()
+                                            .bg(rgb(0x2e3552))
+                                            .text_color(rgb(0xaeb9ff))
+                                            .child(space.role.clone()),
+                                    )
+                                    .child(muted(format!(
+                                        "{} {}",
+                                        self.members.len(),
+                                        self.tr("Members")
+                                    ))),
+                            ),
+                    );
+                    nav = nav.child(separator()).child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x8891ad))
+                            .child(if fa { "تنظیمات سرور" } else { "SERVER" }),
+                    );
+                    if manage {
+                        nav = nav.child(link(
+                            "server-edit",
+                            "settings",
+                            self.tr("Server settings"),
+                            Value::Null,
+                            cx,
+                        ));
+                    }
+                    if can_invites {
+                        nav = nav.child(link(
                             "invites",
                             "user-plus",
                             self.tr("Invite people & public ID"),
@@ -691,41 +747,28 @@ impl Desktop {
                             cx,
                         ));
                     }
-                    d = d.child(link(
-                        "members",
-                        "users",
-                        self.tr("Members"),
-                        Value::Null,
+                    nav = nav.child(link(
+                        "folders",
+                        "folder",
+                        self.tr("Server folders"),
+                        json!({"id":space.id}),
                         cx,
                     ));
-                    if self.can("manageChannels") {
-                        d = d
-                            .child(separator())
-                            .child(link(
-                                "server-edit",
-                                "settings",
-                                self.tr("Server settings"),
-                                Value::Null,
-                                cx,
-                            ))
-                            .child(link(
-                                "channel",
-                                "hash",
-                                self.tr("Create channel"),
-                                Value::Null,
-                                cx,
-                            ))
-                            .child(link(
-                                "category",
-                                "folder-plus",
-                                self.tr("Create category"),
-                                Value::Null,
-                                cx,
-                            ))
-                            .child(link("tags", "tag", self.tr("Voice tags"), Value::Null, cx));
+
+                    nav = nav.child(separator()).child(
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x8891ad))
+                            .child(if fa { "اعضا و دسترسی‌ها" } else { "COMMUNITY" }),
+                    );
+                    nav = nav.child(link("members", "users", self.tr("Members"), Value::Null, cx));
+                    if manage {
+                        nav = nav.child(link("tags", "tag", self.tr("Voice tags"), Value::Null, cx));
                     }
-                    if matches!(space.role.as_str(), "administrator" | "owner") {
-                        d = d.child(link(
+                    if can_roles {
+                        nav = nav.child(link(
                             "roles",
                             "shield",
                             self.tr("Custom roles"),
@@ -733,42 +776,309 @@ impl Desktop {
                             cx,
                         ));
                     }
-                    if self.can("manageMembers") {
-                        d = d
-                            .child(link(
-                                "bans",
-                                "ban",
-                                self.tr("Banned users"),
-                                Value::Null,
-                                cx,
-                            ))
+                    if can_mod {
+                        nav = nav
+                            .child(link("bans", "ban", self.tr("Banned users"), Value::Null, cx))
                             .child(link(
                                 "moderation-log",
                                 "rotate-ccw-clock",
                                 self.tr("Moderation log"),
                                 Value::Null,
                                 cx,
-                            ))
+                            ));
                     }
+                    nav = nav.child(separator()).child(
+                        option("reload", "refresh-cw", self.tr("Refresh server"), false).on_click(
+                            cx.listener(|v, _, w, cx| {
+                                v.close_panel(w, cx);
+                                let _ = v.tx.send(Command::Reload);
+                            }),
+                        ),
+                    );
                     if space.owner_id != self.snapshot.me.id && !self.snapshot.me.instance_admin {
-                        d = d.child(separator()).child(confirmed(
+                        nav = nav.child(confirmed(
                             self.tr("Leave server"),
-                            self.tr("You will need an invitation or a public channel to return to {name}.").replace("{name}",&space.name),
+                            self.tr("You will need an invitation or a public channel to return to {name}.")
+                                .replace("{name}", &space.name),
                             "POST",
                             format!("/servers/{server}/leave"),
                             json!({}),
                             cx,
-                        ))
+                        ));
                     }
+
+                    // Right content area: modern Channels & Categories Workspace
+                    let mut cats: Vec<_> = self
+                        .snapshot
+                        .categories
+                        .iter()
+                        .filter(|c| text(c, "serverId") == space.id)
+                        .cloned()
+                        .collect();
+                    cats.sort_by_key(|c| c["position"].as_i64().unwrap_or(0));
+                    let mut chans: Vec<_> = self
+                        .snapshot
+                        .channels
+                        .iter()
+                        .filter(|c| c.server_id == space.id)
+                        .cloned()
+                        .collect();
+                    chans.sort_by_key(|c| (c.kind != "text", c.position));
+
+                    let mut content = column().flex_1().min_w_0().gap_3();
+                    content = content.child(
+                        row()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(if fa {
+                                                "کانال‌ها و دسته‌بندی‌ها"
+                                            } else {
+                                                "Channels & Categories"
+                                            }),
+                                    )
+                                    .child(muted(if fa {
+                                        format!(
+                                            "{} کانال  ·  {} دسته‌بندی",
+                                            chans.len(),
+                                            cats.len()
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} channels  ·  {} categories",
+                                            chans.len(),
+                                            cats.len()
+                                        )
+                                    })),
+                            )
+                            .when(manage, |r| {
+                                r.child(
+                                    chip(
+                                        "ws-new-channel",
+                                        format!("+ {}", self.tr("Create channel")),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.open_panel("channel", Value::Null, w, cx)
+                                    })),
+                                )
+                                .child(
+                                    chip(
+                                        "ws-new-category",
+                                        format!("+ {}", self.tr("Create category")),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.open_panel("category", Value::Null, w, cx)
+                                    })),
+                                )
+                            }),
+                    );
+
+                    let channel_row = |ch: &model::Channel, ix: usize| {
+                        let cid = ch.id.clone();
+                        let cname = ch.name.clone();
+                        let ckind = ch.kind.clone();
+                        let cpos = ch.position;
+                        let ccat = ch.category_id.clone().unwrap_or_default();
+                        let target = json!({"id":cid,"name":cname,"kind":ckind,"position":cpos,"categoryId":ccat});
+                        let target_edit = target.clone();
+                        let target_perm = json!({"id":ch.id});
+                        let target_vp = target.clone();
+                        let can_edit = ch.permissions["manageChannels"] == true;
+                        let is_voice = ch.kind == "voice";
+                        row()
+                            .id(("ws-ch", ix))
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py(px(6.))
+                            .rounded_md()
+                            .bg(rgb(0x252936))
+                            .border_1()
+                            .border_color(rgb(0x33384a))
+                            .child(icon(
+                                if is_voice { "volume-2" } else { "hash" },
+                                15.,
+                                if is_voice { 0x86e5bd } else { 0xaeb9ff },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(ch.name.clone()),
+                            )
+                            .when_some(ch.public_id.clone(), |r, pid| {
+                                r.child(
+                                    div()
+                                        .px_2()
+                                        .py(px(1.))
+                                        .rounded_full()
+                                        .text_xs()
+                                        .bg(rgb(0x243b35))
+                                        .text_color(rgb(0x86e5bd))
+                                        .child(pid),
+                                )
+                            })
+                            .when(can_edit, |r| {
+                                r.child(
+                                    chip(
+                                        ("ws-edit", ix),
+                                        if fa { "ویرایش" } else { "Edit" },
+                                        false,
+                                    )
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.open_panel("channel", target_edit.clone(), w, cx)
+                                    })),
+                                )
+                                .when(!options_for(self.server_role()).is_empty(), |r| {
+                                    r.child(
+                                        chip(
+                                            ("ws-perm", ix),
+                                            if fa { "دسترسی‌ها" } else { "Permissions" },
+                                            false,
+                                        )
+                                        .on_click(cx.listener(move |v, _, w, cx| {
+                                            v.open_panel("permissions", target_perm.clone(), w, cx)
+                                        })),
+                                    )
+                                })
+                                .when(is_voice, |r| {
+                                    r.child(
+                                        chip(
+                                            ("ws-vp", ix),
+                                            if fa { "قوانین ویس" } else { "Voice access" },
+                                            false,
+                                        )
+                                        .on_click(cx.listener(move |v, _, w, cx| {
+                                            v.open_panel("voice-policy", target_vp.clone(), w, cx)
+                                        })),
+                                    )
+                                })
+                            })
+                    };
+
+                    let mut row_idx = 0usize;
+                    for (ci, cat) in cats.iter().enumerate() {
+                        let cat_id = text(cat, "id");
+                        let cat_name = text(cat, "name");
+                        let cat_pos = cat["position"].as_i64().unwrap_or(0);
+                        let cat_chans: Vec<_> = chans
+                            .iter()
+                            .filter(|c| c.category_id.as_deref() == Some(cat_id))
+                            .collect();
+                        let cat_target = json!({"id":cat_id,"name":cat_name,"position":cat_pos});
+                        let mut card = column()
+                            .gap_2()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(rgb(0x1d202b))
+                            .border_1()
+                            .border_color(rgb(0x2f3447))
+                            .child(
+                                row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon("folder", 15., 0x9aa4c7))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(format!("{cat_name} ({})", cat_chans.len())),
+                                    )
+                                    .when(manage, |r| {
+                                        r.child(
+                                            chip(
+                                                ("ws-cat-edit", ci),
+                                                if fa { "ویرایش دسته" } else { "Edit" },
+                                                false,
+                                            )
+                                            .on_click(cx.listener(move |v, _, w, cx| {
+                                                v.open_panel("category", cat_target.clone(), w, cx)
+                                            })),
+                                        )
+                                    }),
+                            );
+                        if cat_chans.is_empty() {
+                            card = card.child(muted(if fa {
+                                "هنوز کانالی در این دسته‌بندی نیست."
+                            } else {
+                                "No channels in this category yet."
+                            }));
+                        } else {
+                            for ch in cat_chans {
+                                card = card.child(channel_row(ch, row_idx));
+                                row_idx += 1;
+                            }
+                        }
+                        content = content.child(card);
+                    }
+
+                    let uncat: Vec<_> = chans
+                        .iter()
+                        .filter(|c| {
+                            c.category_id
+                                .as_deref()
+                                .is_none_or(|cid| !cats.iter().any(|cat| text(cat, "id") == cid))
+                        })
+                        .collect();
+                    if !uncat.is_empty() {
+                        let mut card = column()
+                            .gap_2()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(rgb(0x1d202b))
+                            .border_1()
+                            .border_color(rgb(0x2f3447))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0x9aa4c7))
+                                    .child(if cats.is_empty() {
+                                        if fa {
+                                            format!("کانال‌ها ({})", uncat.len())
+                                        } else {
+                                            format!("Channels ({})", uncat.len())
+                                        }
+                                    } else if fa {
+                                        format!("بدون دسته‌بندی ({})", uncat.len())
+                                    } else {
+                                        format!("Uncategorized ({})", uncat.len())
+                                    }),
+                            );
+                        for ch in uncat {
+                            card = card.child(channel_row(ch, row_idx));
+                            row_idx += 1;
+                        }
+                        content = content.child(card);
+                    }
+
+                    d = d.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .w_full()
+                            .child(nav)
+                            .child(content),
+                    );
                 }
-                d.child(
-                    option("reload", "refresh-cw", self.tr("Refresh server"), false).on_click(
-                        cx.listener(|v, _, w, cx| {
-                            v.close_panel(w, cx);
-                            let _ = v.tx.send(Command::Reload);
-                        }),
-                    ),
-                )
+                d
             }
             "server-edit" => {
                 let Some(space) = self.space() else { return d };

@@ -8,6 +8,7 @@ import { catalogEmojiShortcodes } from './emojis';
 import { supportsClientFeature, type ClientFeature } from '../../../packages/contracts/src/client-features';
 import { ClientFeatureNotice } from './ClientFeatureNotice';
 import { clientVersion } from './client-version';
+import type { SpeechVoiceOption } from '../../../packages/contracts/src/tts';
 import './features.css';
 
 export type CatalogItem = {
@@ -29,6 +30,8 @@ type FeatureState = {
   catalog: CatalogItem[];
   voices: { id: string; label: string }[];
   plusSelected: boolean;
+  speechVoices?: SpeechVoiceOption[];
+  selectedSpeechVoice?: string;
   announcements: { id: string; en: string; fa: string }[];
   announcementBoundary: number;
   communityBoundary: number;
@@ -129,7 +132,7 @@ export function ProfileCatalog({ me, error }: { me: PublicUser; error: (err: unk
     catch (e) { error(e); }
     finally { setBusy(false); }
   };
-  if (!visible.length && grants.profilePlus === undefined && !voices.length) return null;
+  if (!visible.length && grants.profilePlus === undefined) return null;
   return <section className="feature-profile" aria-label={t('Profile catalog')}>
     {visible.length > 0 && <><h3>{t('Profile catalog')}</h3>{(['badge', 'banner', 'frame'] as const).map(kind => {
       const items = visible.filter(item => item.kind === kind);
@@ -142,8 +145,5 @@ export function ProfileCatalog({ me, error }: { me: PublicUser; error: (err: unk
     })}</>}
     {grants.profilePlus !== undefined && <label>{t('Profile accent')} <input type="color" value={accent} onChange={e => setAccent(e.target.value)} />
       <button type="button" className="secondary" disabled={busy} onClick={() => void change('/features/profile', { kind: 'accent', value: accent })}>{t('Save')}</button></label>}
-    {voices.length > 0 && <label>{t('Speech voice')}<select disabled={busy} value={plusSelected ? 'plus' : 'standard'} onChange={e => void change('/features/speech', { voice: e.target.value })}>
-      <option value="standard">{t('Standard')}</option>{voices.map(voice => <option key={voice.id} value={voice.id}>{voice.label}</option>)}
-    </select><small>{t('TTS Plus sends the selected message text to the configured speech provider and plays AI-generated audio.')}</small></label>}
   </section>;
 }

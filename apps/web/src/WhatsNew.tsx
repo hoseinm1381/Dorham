@@ -29,6 +29,17 @@ const voiceDuration = { version: '1.6.5', notes: ['See how long an active voice 
 const easierAttachments = { version: '1.6.3', notes: ['Drop files anywhere in a chat on web or Windows, then review them before sending.', 'Cancel file uploads while they’re in progress.'] };
 const compactSharing = { version: '1.6.2', notes: ['Screen share controls fit in a compact toolbar, leaving more room for the stream.', 'Choose screen share presets in a shorter setup dialog.'] };
 const sharperSharing = { version: '1.6.1', notes: ['On weak connections, Dorham sends fewer frames to keep text readable.', 'Everyone can choose 1080p at 30 FPS for screen sharing.'] };
+const v270Notes = [
+  'Backend-driven speech voices & previews so new voices appear automatically without client updates.',
+  'Redesigned Server & Channel settings workspace and reworked one-screen Soundboard with custom icons, clear + Add sound button, and quick dock access.',
+];
+const previewNotes = ['Everyone was reset to Khadijah. Use the popup or Settings → Speech voices to preview and pick your voice.'];
+const dorhamTtsNotes = [
+  'New selectable TTS voices powered by Pocket-TTS ONNX — choose from Female (default), Male, bilingual Khadijah (FA/EN), and Seyed Mohamad (Fake)!',
+  'English words inside Persian messages are automatically read smoothly by Khadijah, with no extra lag from Piper.',
+  'Open Settings → Speech voices anytime to switch your voice instantly.',
+];
+const dorham232 = { version: '2.3.2', notes: dorhamTtsNotes };
 const dorham231 = { version: '2.3.1', notes: ['Check connection details or switch routes from your profile bar.', 'The connection timer stays hidden for the first 2.5 seconds.'] };
 const dorham230 = { version: '2.3.0', notes: ['Dorham tries a backup connection if the main server is unreachable.', 'Minimize the connection timer while you wait.'] };
 const dorham220 = { version: '2.2.0', notes: [
@@ -76,6 +87,10 @@ const dorham200 = { version: '2.0.0', notes: [
 ] };
 const changes: Record<Platform, { version: string; notes: string[] }[]> = {
   Web: [
+    { version: '2.7.1', notes: ['Built-in voice previews now play locally if the network fails.'] },
+    { version: '2.7.0', notes: v270Notes },
+    { version: '2.3.3', notes: previewNotes },
+    dorham232,
     dorham220, dorham214,
     dorham213,
     dorham212,
@@ -107,7 +122,12 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to music together in voice and set your own listening volume.'] },
   ],
   Android: [
-    dorham231, dorham230, dorham220, dorham214,
+    { version: '2.9.1', notes: ['Built-in voice previews now play locally if the network fails.'] },
+    { version: '2.9.0', notes: v270Notes },
+    { version: '2.8.4', notes: previewNotes },
+    { version: '2.8.3', notes: ['Preview each local voice in Settings → Speech voices. Choose Khadijah for the original voice.'] },
+    { version: '2.8.2', notes: dorhamTtsNotes },
+    dorham232, dorham231, dorham230, dorham220, dorham214,
     dorham213,
     dorham212,
     dorham211,
@@ -141,7 +161,12 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to Dorham Music with friends in a voice channel.'] },
   ],
   Windows: [
-    dorham231, dorham230, dorham220, dorham214,
+    { version: '2.7.1', notes: ['Speech previews now use a bounded cache and release old audio.'] },
+    { version: '2.7.0', notes: v270Notes },
+    { version: '2.6.11', notes: previewNotes },
+    { version: '2.6.10', notes: ['Preview each local voice in Settings → Speech voices. Choose Khadijah for the original voice.'] },
+    { version: '2.6.9', notes: dorhamTtsNotes },
+    dorham232, dorham231, dorham230, dorham220, dorham214,
     dorham213,
     dorham212,
     dorham211,

@@ -126,6 +126,7 @@ export function Soundboard({ socket, channelId, serverId, moderate, canSpeak, vo
 }) {
   const { catalog, grants, refresh } = useFeatures();
   const [manage, setManage] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
   const [removing, setRemoving] = useState('');
   const [filter, setFilter] = useState('');
   const [roomEnabled, setRoomEnabled] = useState(true);
@@ -150,11 +151,54 @@ export function Soundboard({ socket, channelId, serverId, moderate, canSpeak, vo
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name)!.push(clip);
   }
-  return <div className="soundboard-panel">
-    <input type="search" value={filter} placeholder={t('Find a sound or category')} aria-label={t('Find a sound or category')} onChange={e => setFilter(e.target.value)}/>
-    {manage && serverId && <details className="server-sounds">
-      <summary>{t('Server sounds')} · {custom.length}/16</summary>
-      {custom.map(clip => <div key={clip.id} className="soundboard-actions"><span>{clip.label}</span><button type="button" className="secondary" disabled={pending} onClick={() => {
+  const soundEmoji = (pack: string, label: string) => {
+    const l = label.toLowerCase();
+    if (l.includes('coin')) return '🪙';
+    if (l.includes('extra life')) return '❤️';
+    if (l.includes('portal')) return '🌀';
+    if (l.includes('power down')) return '🔋';
+    if (l.includes('zap')) return '⚡';
+    if (l.includes('jackpot')) return '🎰';
+    if (l.includes('level up')) return '⬆️';
+    if (l.includes('nice play')) return '🔥';
+    if (l.includes('sparkle')) return '✨';
+    if (l.includes('victory')) return '🏆';
+    if (l.includes('boing')) return '🤡';
+    if (l.includes('slip')) return '🍌';
+    if (l.includes('violin')) return '🎻';
+    if (l.includes('wobble')) return '〰️';
+    if (l.includes('wrong')) return '❌';
+    if (l.includes('quack')) return '🦆';
+    if (l.includes('airhorn')) return '📯';
+    if (l.includes('cricket')) return '🦗';
+    if (l.includes('clap')) return '👏';
+    if (l.includes('sad horn')) return '🎺';
+    if (l.includes('ba dum') || l.includes('drum')) return '🥁';
+    if (l.includes('doorbell')) return '🔔';
+    if (l.includes('heartbeat')) return '💓';
+    if (l.includes('knock')) return '🚪';
+    if (l.includes('rain')) return '🌧️';
+    if (l.includes('rimshot')) return '💥';
+    const p = pack.toLowerCase();
+    if (p === 'arcade') return '🕹️';
+    if (p === 'celebrations') return '🎉';
+    if (p === 'comedy') return '🎭';
+    if (p === 'percussion') return '🥁';
+    if (p === 'quick replies') return '💬';
+    if (p === 'team signals') return '📣';
+    if (p === 'server sounds') return '🎵';
+    return '🔊';
+  };
+  return <div className="soundboard-panel soundboard-reworked">
+    <div className="soundboard-top-bar">
+      <input type="search" value={filter} placeholder={t('Find a sound or category')} aria-label={t('Find a sound or category')} onChange={e => setFilter(e.target.value)}/>
+      {manage && serverId && <button type="button" className="primary soundboard-add-btn" onClick={() => setManageOpen(v => !v)}>
+        {manageOpen ? `${t('Close')} (${custom.length}/16)` : `+ ${t('Add to server')} (${custom.length}/16)`}
+      </button>}
+    </div>
+    {manage && serverId && manageOpen && <div className="server-sounds-manager">
+      <strong>{t('Server sounds')} · {custom.length}/16</strong>
+      {custom.map(clip => <div key={clip.id} className="soundboard-actions"><span>🎵 {clip.label}</span><button type="button" className="secondary" disabled={pending} onClick={() => {
         if (removing !== clip.id) { setRemoving(clip.id); return; }
         setPending(true);
         void request(`/features/servers/${serverId}/sounds/${clip.id}`, undefined, 'DELETE').then(() => { setRemoving(''); refresh(); }).catch(error).finally(() => setPending(false));
@@ -168,16 +212,16 @@ export function Soundboard({ socket, channelId, serverId, moderate, canSpeak, vo
         <input name="label" required maxLength={60} placeholder={t('Sound name')} aria-label={t('Sound name')}/>
         <input name="file" type="file" required accept=".wav" aria-label={t('WAV sound')}/>
         <small>{t('Mono 16-bit PCM WAV, up to 3 seconds and 64 KiB.')} {t('Only upload audio you may share publicly.')}</small>
-        <button disabled={pending}>{t('Add to server')}</button>
+        <button className="primary" disabled={pending}>{t('Add to server')}</button>
       </form>}
-    </details>}
+    </div>}
     {filter && !groups.size && <small>{t('No matching sounds')}</small>}
-    <div className="soundboard-actions">
-      {Array.from(groups, ([pack, items]) => <section className="soundboard-pack" key={pack}><strong>{t(pack)}</strong><div className="soundboard-actions">{items.map(clip => <button className="secondary" key={clip.id} disabled={!clip.usable || !roomEnabled || !canSpeak || pending} aria-label={clip.usable ? undefined : `${t(clip.label)} · ${t('Locked')}`} onClick={() => {
+    <div className="soundboard-grid-packs">
+      {Array.from(groups, ([pack, items]) => <section className="soundboard-pack" key={pack}><strong>{t(pack)}</strong><div className="soundboard-tiles">{items.map(clip => <button className="secondary soundboard-tile" key={clip.id} disabled={!clip.usable || !roomEnabled || !canSpeak || pending} aria-label={clip.usable ? undefined : `${t(clip.label)} · ${t('Locked')}`} onClick={() => {
         if (!clip.usable || !socket.current?.connected) return;
         setPending(true);
         void ack(socket.current, 'soundboard:play', { id: clip.id }).catch(error).finally(() => setPending(false));
-      }}>{!clip.usable && <Lock size={13} aria-hidden="true"/>}{t(clip.label)}</button>)}</div></section>) }
+      }}>{!clip.usable ? <Lock size={13} aria-hidden="true"/> : <span className="soundboard-emoji" aria-hidden="true">{soundEmoji(pack, clip.label)}</span>}<span>{t(clip.label)}</span></button>)}</div></section>) }
       {!clips.length && <small>{t('No sounds have been published yet.')}</small>}
     </div>
     <div className="soundboard-actions"><label>{t('Soundboard volume')} <input type="range" min="0" max="100" value={volume} onChange={e => change(Number(e.target.value))}/></label>
