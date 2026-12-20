@@ -40,3 +40,7 @@ apps/web/public/emojis/
 # Operator-provided music remains local. Catalogs and starter assets belong in Git.
 /new_musics/
 /music-pack/audio/
+
+# Local Rust build output and private source recordings (not bundled previews).
+/apps/desktop-gpui/target/
+/voice_samples/
