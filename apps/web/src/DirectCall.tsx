@@ -1,4 +1,3 @@
-import { MicrophoneGain } from '../../../packages/media/src/microphone-gain';
 import { readBoostNoise, boostNoiseChanged } from './microphone-preferences';
 import { useRef, useState } from 'react';
 import type { LocalAudioTrack, Room } from 'livekit-client';
@@ -50,7 +49,11 @@ export function useDirectCall(error: (value: unknown) => void) {
   }
 
   async function join(socket: Socket, userId: string, next: Call) {
-    const { Room, RoomEvent, ConnectionQuality, Track, createLocalAudioTrack } = await import('livekit-client');
+    const [{ Room, RoomEvent, ConnectionQuality, Track, createLocalAudioTrack }, { MicrophoneGain }] =
+      await Promise.all([
+        import('livekit-client'),
+        import('../../../packages/media/src/microphone-gain'),
+      ]);
     if (current.current?.id !== next.id) return;
     const credentials = await ack<{ url: string; token: string }>(socket, 'dm:call', { action: 'credentials', id: next.id });
     if (current.current?.id !== next.id) return;
