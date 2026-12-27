@@ -5,7 +5,7 @@ import type { VoiceRoom } from '@dorham/contracts';
 import type { Socket } from 'socket.io-client';
 import { ack } from '../../../packages/media/src/signaling';
 import { assetUrl, request, serverUrl } from './api';
-import { readAudioChoices } from './AudioDevices';
+import { readAudioChoices } from './audio-choices';
 import { useFeatures } from './Features';
 import { t } from './i18n';
 

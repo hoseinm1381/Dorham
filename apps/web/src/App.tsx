@@ -5,9 +5,8 @@ import type { Channel, ConversationEvent, PublicUser, ServerMember } from '@dorh
 import type { MediaTransport } from '@dorham/media';
 import { ack } from '../../../packages/media/src/signaling';
 import { TemporaryPassword } from './AccountControls';
-import { AccountSettings } from './AccountSettings';
 import { activity, changeActivity } from './activity';
-import { ActivityCenter, type Page } from './ActivityCenter';
+import type { Page } from './ActivityCenter';
 import { syncQuietTimes, useAndroidNotifications } from './AndroidNotifications';
 import { restoringAndroidAccount } from './android-return';
 import { useAndroidDownloads } from './android-transfer-queue';
@@ -32,7 +31,7 @@ import {
   type Snapshot,
   type UnchangedSnapshot,
 } from './app-types';
-import { saveVoiceLevel } from './AudioDevices';
+import { saveVoiceLevel } from './audio-choices';
 import { AuthPage } from './AuthPage';
 import { CallContext, CallStrip, ScreenMetrics } from './CallTools';
 import { GamesProvider, VoiceGames } from './ChessLauncher';
@@ -42,7 +41,6 @@ import { DirectCallBanner, useDirectCall } from './DirectCall';
 import { DirectMessagesHome, orderedDirectChats } from './DirectMessagesHome';
 import { DiscordHome } from './DiscordHome';
 import { FeatureAnnouncements, FeatureContext, useFeatureState } from './Features';
-import { GamingVoice } from './GamingVoice';
 import { setLanguage, t as tr, translatedError, useLanguage } from './i18n';
 import { launchRoute, routeState } from './launch-route';
 import { acceptLatencies, SpeakingButton } from './LiveStatus';
@@ -72,9 +70,8 @@ import {
 } from './offline-storage';
 import { QueuedMessages, useOutbox } from './outbox';
 import { RecoverySetup } from './RecoverySetup';
-import { ScreenShareSetup } from './ScreenShareSetup';
 import { readScreenPreferences, saveScreenPreferences, screenSummary } from './ScreenShareSettings';
-import { ServerSettings, type ServerSection } from './ServerSettings';
+import type { ServerSection } from './ServerSettings';
 import {
   readShareStillPreference,
   saveShareStillPreference,
@@ -85,7 +82,6 @@ import { SpeechVoicePrompt, useSpeechVoicePrompt } from './SpeechVoiceSettings';
 import { useStreamAudience } from './StreamAudience';
 import { useTransfers } from './transfers';
 import { useUiMigrationPrompt, useUiMode } from './ui-mode';
-import { UiModePrompt } from './UiModePrompt';
 import { draftStore, useConversationDraftActions } from './useConversationDraft';
 import { useConversationHistory } from './useConversationHistory';
 import { useDeepLinks } from './useDeepLinks';
@@ -94,7 +90,7 @@ import { Avatar } from './UserAvatar';
 import { useVoiceInput } from './VoiceInput';
 import { VoiceTransfer, type VoiceTransferTarget } from './VoiceTransfer';
 import { useVoiceTts } from './VoiceTts';
-import { useUpdateNotice, WhatsNew } from './WhatsNew';
+import { useUpdateNotice } from './update-notice';
 import { WindowsOverlayBridge } from './WindowsVoiceOverlay';
 import './expansion.css';
 import './message-finder.css';
@@ -107,6 +103,27 @@ const MusicPanel = lazy(() =>
 );
 const MessageFinder = lazy(() =>
   import('./MessageFinder').then(module => ({ default: module.MessageFinder })),
+);
+const AccountSettings = lazy(() =>
+  import('./AccountSettings').then(module => ({ default: module.AccountSettings })),
+);
+const ServerSettings = lazy(() =>
+  import('./ServerSettings').then(module => ({ default: module.ServerSettings })),
+);
+const ActivityCenter = lazy(() =>
+  import('./ActivityCenter').then(module => ({ default: module.ActivityCenter })),
+);
+const GamingVoice = lazy(() =>
+  import('./GamingVoice').then(module => ({ default: module.GamingVoice })),
+);
+const ScreenShareSetup = lazy(() =>
+  import('./ScreenShareSetup').then(module => ({ default: module.ScreenShareSetup })),
+);
+const UiModePrompt = lazy(() =>
+  import('./UiModePrompt').then(module => ({ default: module.UiModePrompt })),
+);
+const WhatsNew = lazy(() =>
+  import('./WhatsNew').then(module => ({ default: module.WhatsNew })),
 );
 
 function errorCode(cause: unknown): string | undefined {
@@ -1105,24 +1122,26 @@ export function App() {
               />
 
               {center && (
-                <ActivityCenter
-                  page={center} select={setCenter} close={() => setCenter(undefined)} snapshot={snapshot}
-                  current={conversationId} flag={flag}
-                  settings={() => { setCenter(undefined); setModal('settings'); }}
-                  diagnostics={() => { setCenter(undefined); setModal('diagnostics'); }}
-                  person={user => { setCenter(undefined); setProfile(user); }}
-                  enter={server => {
-                    setCenter(undefined); setServerId(server.id);
-                    setConversationId(snapshot.channels.find(c => c.serverId === server.id && c.kind === 'text')?.conversationId || null);
-                    setMobileNav(false); setCallView(null);
-                  }}
-                  open={(id, message) => {
-                    setCenter(undefined); setMobileNav(false); setCallView(null);
-                    if (viewerOpen) { setChatOpen(true); setAndroidChatOpen(true); }
-                    if (message) { if (activity(storageScope()).flagged[id] === message) flag(id); openMessage(id, message); }
-                    else { setServerId(snapshot.channels.find(c => c.conversationId === id)?.serverId || null); setConversationId(id); }
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <ActivityCenter
+                    page={center} select={setCenter} close={() => setCenter(undefined)} snapshot={snapshot}
+                    current={conversationId} flag={flag}
+                    settings={() => { setCenter(undefined); setModal('settings'); }}
+                    diagnostics={() => { setCenter(undefined); setModal('diagnostics'); }}
+                    person={user => { setCenter(undefined); setProfile(user); }}
+                    enter={server => {
+                      setCenter(undefined); setServerId(server.id);
+                      setConversationId(snapshot.channels.find(c => c.serverId === server.id && c.kind === 'text')?.conversationId || null);
+                      setMobileNav(false); setCallView(null);
+                    }}
+                    open={(id, message) => {
+                      setCenter(undefined); setMobileNav(false); setCallView(null);
+                      if (viewerOpen) { setChatOpen(true); setAndroidChatOpen(true); }
+                      if (message) { if (activity(storageScope()).flagged[id] === message) flag(id); openMessage(id, message); }
+                      else { setServerId(snapshot.channels.find(c => c.conversationId === id)?.serverId || null); setConversationId(id); }
+                    }}
+                  />
+                </Suspense>
               )}
 
               <FeatureAnnouncements />
@@ -1160,24 +1179,26 @@ export function App() {
               )}
 
               {room && (
-                <GamingVoice
-                  key={room.channelId} returnSignal={returnSignal} callOpen={callOpen} tiled={isDiscord}
-                  toggleCall={() => (callOpen ? setCallView(null) : returnToCall())}
-                  watchUser={watchRequest?.channelId === room.channelId ? watchRequest.userId : undefined}
-                  clearWatch={() => setWatchRequest(undefined)}
-                  chatUnread={unread(voiceChannel?.conversationId || null)}
-                  streamAudio={streamAudio} changeStreamAudio={changeStreamAudio}
-                  mobilePlayer={android || compactWeb} room={room} userId={userId!}
-                  name={voiceChannel?.name || tr('Voice channel')} transport={media.current}
-                  navigation={serverId} screens={screens} localScreen={localScreen} previewOwn={previewOwn}
-                  toggleOwn={toggleOwnPreview} error={error} viewer={setViewerOpen} watching={setWatchingShares}
-                  streamTools={streamTools} sharePreviews={sharePreviews} chatOpen={viewerChatOpen}
-                  closeChat={closeViewerChat} chatAvailable={Boolean(voiceChannel?.conversationId || conversationId)}
-                  toggleChat={voiceChannel?.conversationId ? toggleVoiceChat : () => (android ? setAndroidChatOpen(!viewerChatOpen) : setChatOpen(!viewerChatOpen))}
-                  participants={() => setMembersOpen(true)}
-                  musicRow={musicBot ? <MusicBotRow {...musicBotActions} title={musicBot.trackTitle} active={musicBot.playbackStatus === 'playing'} muted={!musicListening.level} toggle={musicListening.toggle} open={openMusic} /> : undefined}
-                  memberActions={(user, event) => moderation.bind(user, room.channelId).onContextMenu(event)}
-                />
+                <Suspense fallback={null}>
+                  <GamingVoice
+                    key={room.channelId} returnSignal={returnSignal} callOpen={callOpen} tiled={isDiscord}
+                    toggleCall={() => (callOpen ? setCallView(null) : returnToCall())}
+                    watchUser={watchRequest?.channelId === room.channelId ? watchRequest.userId : undefined}
+                    clearWatch={() => setWatchRequest(undefined)}
+                    chatUnread={unread(voiceChannel?.conversationId || null)}
+                    streamAudio={streamAudio} changeStreamAudio={changeStreamAudio}
+                    mobilePlayer={android || compactWeb} room={room} userId={userId!}
+                    name={voiceChannel?.name || tr('Voice channel')} transport={media.current}
+                    navigation={serverId} screens={screens} localScreen={localScreen} previewOwn={previewOwn}
+                    toggleOwn={toggleOwnPreview} error={error} viewer={setViewerOpen} watching={setWatchingShares}
+                    streamTools={streamTools} sharePreviews={sharePreviews} chatOpen={viewerChatOpen}
+                    closeChat={closeViewerChat} chatAvailable={Boolean(voiceChannel?.conversationId || conversationId)}
+                    toggleChat={voiceChannel?.conversationId ? toggleVoiceChat : () => (android ? setAndroidChatOpen(!viewerChatOpen) : setChatOpen(!viewerChatOpen))}
+                    participants={() => setMembersOpen(true)}
+                    musicRow={musicBot ? <MusicBotRow {...musicBotActions} title={musicBot.trackTitle} active={musicBot.playbackStatus === 'playing'} muted={!musicListening.level} toggle={musicListening.toggle} open={openMusic} /> : undefined}
+                    memberActions={(user, event) => moderation.bind(user, room.channelId).onContextMenu(event)}
+                  />
+                </Suspense>
               )}
 
               {conversationId ? (
@@ -1278,38 +1299,42 @@ export function App() {
             />
 
             {modal === 'settings' && (
-              <AccountSettings
-                initial={settingsSection} notice={toastView}
-                close={() => { setModal(null); setSettingsSection(undefined); }}
-                transport={media.current} me={snapshot.me} blockedUsers={snapshot.blockedUsers || []}
-                refresh={refresh} error={error}
-                logout={async () => {
-                  const origin = serverUrl() || location.origin;
-                  sessionGeneration.current++;
-                  setAuthReady(false);
-                  draftStore().clear(snapshot.me.id, origin);
-                  await signOutStorage(origin, snapshot.me.id).catch(() => {});
-                  void media.current?.leave();
-                  try { await signOut(); } finally {
-                    setSnapshot(null); history.setMessages([]); setModal(null); setConversationId(null); setServerId(null);
-                  }
-                }}
-              />
+              <Suspense fallback={<div role="status" className="toast">{tr('Please wait…')}</div>}>
+                <AccountSettings
+                  initial={settingsSection} notice={toastView}
+                  close={() => { setModal(null); setSettingsSection(undefined); }}
+                  transport={media.current} me={snapshot.me} blockedUsers={snapshot.blockedUsers || []}
+                  refresh={refresh} error={error}
+                  logout={async () => {
+                    const origin = serverUrl() || location.origin;
+                    sessionGeneration.current++;
+                    setAuthReady(false);
+                    draftStore().clear(snapshot.me.id, origin);
+                    await signOutStorage(origin, snapshot.me.id).catch(() => {});
+                    void media.current?.leave();
+                    try { await signOut(); } finally {
+                      setSnapshot(null); history.setMessages([]); setModal(null); setConversationId(null); setServerId(null);
+                    }
+                  }}
+                />
+              </Suspense>
             )}
 
             {modal === 'manage' && activeServer && (
-              <ServerSettings
-                notice={toastView} key={activeServer.id} initial={serverSettings?.section} initialKind={serverSettings?.kind}
-                close={() => setModal(null)}
-                leave={async () => {
-                  await request(`/servers/${activeServer.id}/leave`, {});
-                  setServerId(null); setConversationId(null); setModal(null); await refresh();
-                }}
-                account={snapshot.me.id} instanceAdmin={snapshot.me.instanceAdmin} server={activeServer}
-                categories={(snapshot.categories || []).filter(c => c.serverId === serverId)}
-                channels={snapshot.channels.filter(c => c.serverId === serverId)}
-                members={roster} refresh={refreshMemberState} error={error}
-              />
+              <Suspense fallback={<div role="status" className="toast">{tr('Please wait…')}</div>}>
+                <ServerSettings
+                  notice={toastView} key={activeServer.id} initial={serverSettings?.section} initialKind={serverSettings?.kind}
+                  close={() => setModal(null)}
+                  leave={async () => {
+                    await request(`/servers/${activeServer.id}/leave`, {});
+                    setServerId(null); setConversationId(null); setModal(null); await refresh();
+                  }}
+                  account={snapshot.me.id} instanceAdmin={snapshot.me.instanceAdmin} server={activeServer}
+                  categories={(snapshot.categories || []).filter(c => c.serverId === serverId)}
+                  channels={snapshot.channels.filter(c => c.serverId === serverId)}
+                  members={roster} refresh={refreshMemberState} error={error}
+                />
+              </Suspense>
             )}
 
             {modal && modal !== 'settings' && modal !== 'manage' && (
@@ -1351,23 +1376,25 @@ export function App() {
             {shareSetup && room && (
               <Modal title={tr('Screen sharing')} wide close={() => { if (!sharingBusy) setShareSetup(false); }}>
                 {liveMetrics}
-                <ScreenShareSetup
-                  still={room.sharePreviews ? shareStill : undefined} setStill={changeShareStill}
-                  value={screenPreferences} policy={snapshot.screenPolicy} share={ownShare}
-                  sourceName={localScreen?.sourceName}
-                  switchSource={media.current?.getCapabilities().switchShareSource ? switchShareSource : undefined}
-                  soundSupported={Boolean(media.current?.getCapabilities().sharedAudio)}
-                  busy={sharingBusy || !connected}
-                  submit={async (next, sound) => {
-                    if (sharingBusy || !connected) return;
-                    setSharingBusy(true);
-                    try {
-                      if (ownShare) await media.current!.setShareQuality(next.quality, next.bandwidth);
-                      else await media.current!.startShare(next.quality, { includeAudio: sound, bandwidth: next.bandwidth });
-                      setScreenPreferences(next); saveScreenPreferences(next); setShareSetup(false);
-                    } catch (e) { error(e); } finally { setSharingBusy(false); }
-                  }}
-                />
+                <Suspense fallback={<p role="status">{tr('Please wait…')}</p>}>
+                  <ScreenShareSetup
+                    still={room.sharePreviews ? shareStill : undefined} setStill={changeShareStill}
+                    value={screenPreferences} policy={snapshot.screenPolicy} share={ownShare}
+                    sourceName={localScreen?.sourceName}
+                    switchSource={media.current?.getCapabilities().switchShareSource ? switchShareSource : undefined}
+                    soundSupported={Boolean(media.current?.getCapabilities().sharedAudio)}
+                    busy={sharingBusy || !connected}
+                    submit={async (next, sound) => {
+                      if (sharingBusy || !connected) return;
+                      setSharingBusy(true);
+                      try {
+                        if (ownShare) await media.current!.setShareQuality(next.quality, next.bandwidth);
+                        else await media.current!.startShare(next.quality, { includeAudio: sound, bandwidth: next.bandwidth });
+                        setScreenPreferences(next); saveScreenPreferences(next); setShareSetup(false);
+                      } catch (e) { error(e); } finally { setSharingBusy(false); }
+                    }}
+                  />
+                </Suspense>
               </Modal>
             )}
 
@@ -1408,7 +1435,7 @@ export function App() {
 
             {updateNotice.open && !showUiPrompt && !speechPrompt.open && (
               <Modal title={tr('What’s new') + ' · ' + updateNotice.version} close={updateNotice.close}>
-                {showUpdateHistory ? <WhatsNew initial={releasePlatform} /> : (
+                {showUpdateHistory ? <Suspense fallback={<p role="status">{tr('Please wait…')}</p>}><WhatsNew initial={releasePlatform} /></Suspense> : (
                   <>
                     <ul>{updateNotice.notes.map(note => <li key={note}>{tr(note)}</li>)}</ul>
                     <div className="update-notice-actions">
@@ -1422,7 +1449,7 @@ export function App() {
             )}
 
             {speechPrompt.open && !showUiPrompt && <SpeechVoicePrompt close={speechPrompt.close} error={error} />}
-            <UiModePrompt open={showUiPrompt} />
+            {showUiPrompt && <Suspense fallback={null}><UiModePrompt open={showUiPrompt} /></Suspense>}
             {moderation.menu}
             {window.desktop && <WindowsOverlayBridge streamViewers={ownShare ? streamTools.viewersFor(ownShare.id) : undefined} musicMuted={!musicListening.level} room={userId ? room : null} name={voiceChannel?.name || tr('Voice channel')} language={language} />}
             {toastView}

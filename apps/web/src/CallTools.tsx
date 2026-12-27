@@ -2,7 +2,7 @@ declare const __APP_VERSION__: string;
 import { createContext, useContext, useEffect, useState } from 'react';
 import { PhoneOff, Mic, MicOff, Headphones, HeadphoneOff, Radio, Activity } from 'lucide-react';
 import { t } from './i18n';
-import { readAudioChoices } from './AudioDevices';
+import { readAudioChoices } from './audio-choices';
 
 type Controls = { title: string; muted: boolean; deafened: boolean; sharing: boolean; disabled: boolean;
   mute: () => void; deafen: () => void; leave: () => void; back: () => void; inspect: () => void };

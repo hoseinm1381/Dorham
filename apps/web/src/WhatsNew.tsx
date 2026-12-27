@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { t } from './i18n';
 
 const platforms = ['Web', 'Android', 'Windows'] as const;
@@ -220,25 +220,11 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
   ],
 };
 
-declare const __APP_VERSION__: string;
-const noticeKey = 'dorham.whats-new-seen';
-const seenVersions = new Set<string>();
-
-export function useUpdateNotice(ready: boolean, platform: Platform) {
-  const [open, setOpen] = useState(false);
-  const version = __APP_VERSION__;
-  useEffect(() => {
-    if (!ready || seenVersions.has(version)) return;
-    try {
-      const previous = localStorage.getItem(noticeKey);
-      if (previous && previous.localeCompare(version, undefined, { numeric: true }) >= 0) return;
-      localStorage.setItem(noticeKey, version);
-    } catch { /* Fall back to remembering the notice until the app closes. */ }
-    seenVersions.add(version);
-    setOpen(true);
-  }, [ready, version]);
-  return { open: open && ready, close: () => setOpen(false), version, notes: changes[platform].find(release => release.version === version)?.notes ?? ['Dorham was updated.'] };
+export function releaseNotesFor(platform: Platform, version: string): string[] {
+  return changes[platform].find(release => release.version === version)?.notes ?? ['Dorham was updated.'];
 }
+
+export { useUpdateNotice } from './update-notice';
 
 export function WhatsNew({ initial }: { initial: Platform }) {
   const [platform, setPlatform] = useState<Platform>(initial);

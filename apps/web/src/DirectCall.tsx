@@ -5,7 +5,7 @@ import type { LocalAudioTrack, Room } from 'livekit-client';
 import type { Socket } from 'socket.io-client';
 import { ack } from '../../../packages/media/src/signaling';
 import { reportMediaPressure } from '../../../packages/media/src/network-pressure';
-import { readAudioChoices } from './AudioDevices';
+import { readAudioChoices } from './audio-choices';
 import { readVoiceInput } from './VoiceInput';
 import { playCue } from './notifications';
 import { t } from './i18n';

@@ -7,7 +7,7 @@ import { acceptTtsProgress, clearTtsProgress } from './TtsProgress';
 import { speechAudio } from './api';
 import { mediaCongested } from '../../../packages/media/src/network-pressure';
 import { storageSettings } from './offline-storage';
-import { readAudioChoices } from './AudioDevices';
+import { readAudioChoices } from './audio-choices';
 import { currentLanguage, t } from './i18n';
 import { onDemandDesktopAudio } from './notifications';
 import loadingEnglish from '../../../assets/tts-loading/tts-loading-en.wav?url';

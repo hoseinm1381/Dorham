@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from 'react';
+import { lazy, Suspense, type MouseEvent, type ReactNode } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Download, MessageCircle, Search } from 'lucide-react';
 import type { PublicUser, Share, VoiceMember, VoiceRoom } from '@dorham/contracts';
@@ -9,13 +9,16 @@ import { normalizePeopleSearch } from '../../../packages/contracts/src/persian';
 import { request } from './api';
 import { Modal, SimpleForm } from './AppPrimitives';
 import type { ModalType, Snapshot } from './app-types';
-import { AudioSettings } from './AudioSettings';
 import { VoiceCheck } from './CallTools';
 import { ChannelDiscovery } from './ChannelDiscovery';
 import { VoiceModeration } from './ExpansionControls';
 import { t as tr } from './i18n';
 import { microphoneReason } from './MicrophoneHelp';
 import { Avatar } from './UserAvatar';
+
+const AudioSettings = lazy(() =>
+  import('./AudioSettings').then(module => ({ default: module.AudioSettings })),
+);
 
 export function AppActionModal({
   modal,
@@ -202,7 +205,9 @@ export function AppActionModal({
               open={(user, event) => onOpenVoiceModeration(user, room.channelId, event)}
             />
           )}
-          <AudioSettings account={snapshot.me.id} transport={transport} error={onError} />
+          <Suspense fallback={<p role="status">{tr('Please wait…')}</p>}>
+            <AudioSettings account={snapshot.me.id} transport={transport} error={onError} />
+          </Suspense>
           <details className="connection-details">
             <summary>{tr('Connection details')}</summary>
             <p>{tr('Open Share screen to choose a preset or advanced settings.')}</p>

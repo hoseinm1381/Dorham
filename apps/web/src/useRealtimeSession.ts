@@ -29,7 +29,7 @@ import { activity, alertAllowed } from './activity';
 import { allowAndroidMessageAlert, notifyAndroidMessage } from './AndroidNotifications';
 import { connectSocket, maintainSession, request, serverUrl } from './api';
 import { missingBrowserShareAudio, type ModalType, type Snapshot } from './app-types';
-import { readAudioChoices, useAudioRouting } from './AudioDevices';
+import { readAudioChoices, useAudioRouting } from './audio-choices';
 import { readAudioProcessingPreferences } from './AudioProcessingControls';
 import type { useDirectCall } from './DirectCall';
 import { onBackup } from './launch-route';
