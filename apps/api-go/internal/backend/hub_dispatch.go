@@ -299,6 +299,20 @@ func (h *Hub) signal(p *peer, raw M) any {
 	h.EmitSocket(Str(target, "socket_id"), "voice:signal", b)
 	return M{}
 }
+func (h *Hub) spawnProbe(p *peer) {
+	h.mu.RLock()
+	if h.closed {
+		h.mu.RUnlock()
+		return
+	}
+	h.workWG.Add(1)
+	h.mu.RUnlock()
+	go func() {
+		defer h.workWG.Done()
+		h.probe(p)
+	}()
+}
+
 func (h *Hub) probe(p *peer) {
 	p.mu.Lock()
 	if p.probing {
@@ -316,31 +330,40 @@ func (h *Hub) probe(p *peer) {
 		} else {
 			milliseconds := time.Since(start).Milliseconds()
 			if milliseconds >= 0 && milliseconds <= 5000 {
-				p.latency = M{"userId": p.uid, "milliseconds": milliseconds, "measuredAt": Now()}
+				measuredAt := Now()
+				p.latency = &PeerLatency{UserID: p.uid, Milliseconds: &milliseconds, MeasuredAt: &measuredAt}
 			}
 		}
 		p.mu.Unlock()
-		h.EmitSocket(p.id, "connection:latencies", h.latencies())
+		h.mu.RLock()
+		closed := h.closed
+		h.mu.RUnlock()
+		if !closed {
+			h.EmitSocket(p.id, "connection:latencies", h.latencies())
+		}
 	})
 }
-func (h *Hub) latencies() []M {
-	users := map[string]M{}
-	for _, p := range h.snapshot() {
-		if users[p.uid] == nil {
-			users[p.uid] = M{"userId": p.uid, "milliseconds": nil, "measuredAt": nil}
+func (h *Hub) latencies() []PeerLatency {
+	peers := h.snapshot()
+	users := make(map[string]PeerLatency, len(peers))
+	cutoff := Now() - 45000
+	for _, p := range peers {
+		prev, exists := users[p.uid]
+		if !exists {
+			prev = PeerLatency{UserID: p.uid}
+			users[p.uid] = prev
 		}
 		p.mu.Lock()
-		sample := Clone(p.latency)
+		sample := p.latency
 		p.mu.Unlock()
-		if sample == nil || Num(sample, "measuredAt") < Now()-45000 {
+		if sample == nil || sample.MeasuredAt == nil || *sample.MeasuredAt < cutoff || sample.Milliseconds == nil {
 			continue
 		}
-		previous := users[p.uid]
-		if previous["milliseconds"] == nil || Num(sample, "milliseconds") < Num(previous, "milliseconds") {
-			users[p.uid] = sample
+		if prev.Milliseconds == nil || *sample.Milliseconds < *prev.Milliseconds {
+			users[p.uid] = *sample
 		}
 	}
-	out := []M{}
+	out := make([]PeerLatency, 0, len(users))
 	for _, v := range users {
 		out = append(out, v)
 	}
@@ -357,7 +380,7 @@ func (h *Hub) latencyLoop() {
 		case <-ticker.C:
 			h.DisconnectInvalid()
 			for _, p := range h.snapshot() {
-				go h.probe(p)
+				h.spawnProbe(p)
 			}
 			h.emit("connection:latencies", h.latencies())
 		}

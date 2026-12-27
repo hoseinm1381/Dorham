@@ -13,6 +13,8 @@ import (
 type Games struct {
 	a             *App
 	mu            sync.Mutex
+	aiMu          sync.Mutex
+	aiClosed      bool
 	stop          chan struct{}
 	wake          chan struct{}
 	wg            sync.WaitGroup
@@ -32,7 +34,17 @@ func NewGames(a *App) *Games {
 	go g.loop()
 	return g
 }
-func (g *Games) Close() { g.once.Do(func() { close(g.stop); g.wg.Wait(); g.mu.Lock(); g.mu.Unlock() }) }
+func (g *Games) Close() {
+	g.once.Do(func() {
+		g.aiMu.Lock()
+		g.aiClosed = true
+		g.aiMu.Unlock()
+		close(g.stop)
+		g.wg.Wait()
+		g.mu.Lock()
+		g.mu.Unlock()
+	})
+}
 func (g *Games) schedule() {
 	select {
 	case g.wake <- struct{}{}:

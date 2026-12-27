@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// PeerLatency mirrors the exact JSON wire format of connection:latencies entries.
+type PeerLatency struct {
+	UserID       string `json:"userId"`
+	Milliseconds *int64 `json:"milliseconds"`
+	MeasuredAt   *int64 `json:"measuredAt"`
+}
+
 type peer struct {
 	socket                                            *sio.Socket
 	id, uid, session                                  string
@@ -30,7 +37,7 @@ type peer struct {
 	previewAt                                         int64
 	windowStart                                       int64
 	eventCount                                        int
-	latency                                           M
+	latency                                           *PeerLatency
 	probing                                           bool
 }
 type Hub struct {
@@ -152,7 +159,7 @@ func (h *Hub) Register() {
 			h.recordDisconnect(label)
 			h.disconnected(p, label)
 		})
-		go h.probe(p)
+		h.spawnProbe(p)
 	})
 	h.a.Route("GET", "/api/v1/presence", true, func(r *Request) any { return M{"online": h.Users(), "latencies": h.latencies()} })
 	h.loopWG.Add(2)

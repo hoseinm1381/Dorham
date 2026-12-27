@@ -425,10 +425,31 @@ type dbStats struct {
 	cacheMiB                           atomic.Int64
 }
 
-func (d *DB) Metrics() M {
+// DBMetrics mirrors the exact JSON contract of /api/v1/metrics databaseIO fields.
+type DBMetrics struct {
+	Reads                uint64  `json:"reads"`
+	WriteStatements      uint64  `json:"writeStatements"`
+	Commits              uint64  `json:"commits"`
+	MutexWaitMs          float64 `json:"mutexWaitMs"`
+	QueryMs              float64 `json:"queryMs"`
+	CommitMs             float64 `json:"commitMs"`
+	RuntimeVoiceInMemory bool    `json:"runtimeVoiceInMemory"`
+	PageCacheBudgetMiB   int64   `json:"pageCacheBudgetMiB"`
+}
+
+func (d *DB) Metrics() DBMetrics {
 	if d.stats == nil {
-		return M{}
+		return DBMetrics{}
 	}
 	s := d.stats
-	return M{"reads": s.reads.Load(), "writeStatements": s.writes.Load(), "commits": s.commits.Load(), "mutexWaitMs": float64(s.waitNanos.Load()) / 1e6, "queryMs": float64(s.queryNanos.Load()) / 1e6, "commitMs": float64(s.commitNanos.Load()) / 1e6, "runtimeVoiceInMemory": d.conn != nil, "pageCacheBudgetMiB": s.cacheMiB.Load()}
+	return DBMetrics{
+		Reads:                s.reads.Load(),
+		WriteStatements:      s.writes.Load(),
+		Commits:              s.commits.Load(),
+		MutexWaitMs:          float64(s.waitNanos.Load()) / 1e6,
+		QueryMs:              float64(s.queryNanos.Load()) / 1e6,
+		CommitMs:             float64(s.commitNanos.Load()) / 1e6,
+		RuntimeVoiceInMemory: d.conn != nil,
+		PageCacheBudgetMiB:   s.cacheMiB.Load(),
+	}
 }

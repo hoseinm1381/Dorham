@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestCoercionsAndJSONHelpers(t *testing.T) {
@@ -37,15 +38,51 @@ func TestCoercionsAndJSONHelpers(t *testing.T) {
 }
 
 func TestTextLenUTF16Parity(t *testing.T) {
-	// ASCII: 5 units, Persian "سلام": 4 units, surrogate-pair emoji "😀": 2 UTF-16 code units.
-	if TextLen("hello") != 5 {
-		t.Fatalf("expected 5, got %d", TextLen("hello"))
+	samples := []string{
+		"",
+		"hello",
+		"سلام",
+		"سلام دوستان\u200c!",
+		"😀",
+		"👨‍👩‍👧‍👦",
+		"Mixed فارسی + English + 🚀🎉",
+		string([]byte{0xff, 0xfe, 'a'}),
 	}
-	if TextLen("سلام") != 4 {
-		t.Fatalf("expected 4, got %d", TextLen("سلام"))
+	for _, s := range samples {
+		want := len(utf16.Encode([]rune(s)))
+		if got := TextLen(s); got != want {
+			t.Fatalf("TextLen(%q) = %d, want %d", s, got, want)
+		}
 	}
-	if TextLen("😀") != 2 {
-		t.Fatalf("expected 2 UTF-16 units for emoji, got %d", TextLen("😀"))
+}
+
+func TestCloneDeepIsolationAndNilSafety(t *testing.T) {
+	if got := Clone(nil); got == nil || len(got) != 0 {
+		t.Fatalf("Clone(nil) must return empty non-nil M, got %#v", got)
+	}
+	src := M{
+		"nested": M{"k": "v"},
+		"list":   []any{M{"x": 1}, "y"},
+		"tags":   []string{"a", "b"},
+		"rows":   []M{{"id": "1"}},
+	}
+	cp := Clone(src)
+	Obj(cp["nested"])["k"] = "mutated"
+	Obj(Arr(cp["list"])[0])["x"] = 99
+	cp["tags"].([]string)[0] = "z"
+	Obj(Arr(cp["rows"])[0])["id"] = "2"
+
+	if Str(Obj(src["nested"]), "k") != "v" {
+		t.Fatal("Clone shared nested map")
+	}
+	if Num(Obj(Arr(src["list"])[0]), "x") != 1 {
+		t.Fatal("Clone shared []any element map")
+	}
+	if src["tags"].([]string)[0] != "a" {
+		t.Fatal("Clone shared []string slice")
+	}
+	if Str(src["rows"].([]M)[0], "id") != "1" {
+		t.Fatal("Clone shared []M element map")
 	}
 }
 

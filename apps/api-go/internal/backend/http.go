@@ -67,7 +67,9 @@ func NewApp(c Config) *App {
 	if e := os.MkdirAll(c.DataDir, 0700); e != nil {
 		panic(e)
 	}
-	a.acquireLock()
+	if err := a.acquireLock(); err != nil {
+		panic(err)
+	}
 	defer func() {
 		if p := recover(); p != nil {
 			os.Remove(a.lockPath)
@@ -447,5 +449,9 @@ func (a *App) metrics() M {
 	media := a.Media.Metrics()
 	mediaStorage := a.Media.Storage()
 	mediaStorage["io"] = media["attachmentIO"]
-	return M{"uptimeSeconds": time.Since(a.started).Seconds(), "runtime": "go", "version": Version, "databaseIO": a.DB.Metrics(), "memory": M{"rss": sysutil.ProcessRSS(), "heapUsed": m.HeapAlloc, "heapTotal": m.HeapSys, "external": m.Sys - m.HeapSys, "arrayBuffers": 0}, "go": M{"goroutines": runtime.NumGoroutine(), "gcCycles": m.NumGC}, "tts": media["tts"], "images": media["images"], "sfuControl": media["sfuControl"], "cpu": func() M { u := sysutil.ProcessCPU(); return M{"user": u.User, "system": u.System} }(), "eventLoop": M{"meanMs": 0, "p95Ms": 0, "maxMs": 0, "applicable": false}, "realtime": a.Hub.Metrics(), "backupRestoreVerifiedAt": backupRestoreVerifiedAt(), "dataBytes": disk, "storage": a.storageStatus(), "attachments": mediaStorage, "connectedUsers": len(a.Hub.Users()), "accounts": a.DB.One("SELECT COUNT(*) AS count FROM users")["count"], "messages": a.DB.One("SELECT COUNT(*) AS count FROM messages")["count"], "shares": a.DB.One("SELECT COUNT(*) AS count FROM share_leases")["count"], "hdShares": a.DB.One("SELECT COUNT(*) AS count FROM share_leases WHERE quality_height=1080")["count"]}
+	storage, err := a.storageStatus()
+	if err != nil {
+		panic(err)
+	}
+	return M{"uptimeSeconds": time.Since(a.started).Seconds(), "runtime": "go", "version": Version, "databaseIO": a.DB.Metrics(), "memory": M{"rss": sysutil.ProcessRSS(), "heapUsed": m.HeapAlloc, "heapTotal": m.HeapSys, "external": m.Sys - m.HeapSys, "arrayBuffers": 0}, "go": M{"goroutines": runtime.NumGoroutine(), "gcCycles": m.NumGC}, "tts": media["tts"], "images": media["images"], "sfuControl": media["sfuControl"], "cpu": func() M { u := sysutil.ProcessCPU(); return M{"user": u.User, "system": u.System} }(), "eventLoop": M{"meanMs": 0, "p95Ms": 0, "maxMs": 0, "applicable": false}, "realtime": a.Hub.Metrics(), "backupRestoreVerifiedAt": backupRestoreVerifiedAt(), "dataBytes": disk, "storage": storage, "attachments": mediaStorage, "connectedUsers": len(a.Hub.Users()), "accounts": a.DB.One("SELECT COUNT(*) AS count FROM users")["count"], "messages": a.DB.One("SELECT COUNT(*) AS count FROM messages")["count"], "shares": a.DB.One("SELECT COUNT(*) AS count FROM share_leases")["count"], "hdShares": a.DB.One("SELECT COUNT(*) AS count FROM share_leases WHERE quality_height=1080")["count"]}
 }

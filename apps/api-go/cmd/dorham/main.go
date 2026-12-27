@@ -21,14 +21,22 @@ func main() {
 		}
 	}()
 	_ = godotenv.Load()
-	c := backend.LoadConfig()
+	c, err := backend.LoadConfigE()
+	if err != nil {
+		log.Printf("startup failed: %v", err)
+		os.Exit(1)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "backup":
 			if len(os.Args) != 3 {
-				panic("usage: dorham backup <new-private.sqlite>")
+				log.Print("usage: dorham backup <new-private.sqlite>")
+				os.Exit(1)
 			}
-			backend.OfflineBackup(c, os.Args[2])
+			if err := backend.OfflineBackupE(c, os.Args[2]); err != nil {
+				log.Printf("backup failed: %v", err)
+				os.Exit(1)
+			}
 			return
 		case "migrate":
 			db := backend.OpenDB(c)
@@ -43,7 +51,8 @@ func main() {
 	listener, e := net.Listen("tcp", fmt.Sprintf("%s:%d", c.Host, c.Port))
 	if e != nil {
 		a.Close()
-		panic(e)
+		log.Printf("startup failed: %v", e)
+		os.Exit(1)
 	}
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
@@ -51,6 +60,7 @@ func main() {
 	log.Printf("Dorham %s Go backend ready on %s database=%s", backend.Version, listener.Addr(), a.DB.Dialect)
 	if e = a.Serve(listener); e != nil && e != http.ErrServerClosed {
 		a.Close()
-		panic(e)
+		log.Printf("server error: %v", e)
+		os.Exit(1)
 	}
 }

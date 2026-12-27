@@ -5,32 +5,42 @@ import (
 	"path/filepath"
 )
 
-func (a *App) storageStatus() M {
-	var databaseBytes any
-	databaseBudget := any(nil)
-	if a.DB.Dialect == "sqlite" {
-		databaseBytes = Num(a.DB.One("PRAGMA page_count"), "page_count") * Num(a.DB.One("PRAGMA page_size"), "page_size")
-		databaseBudget = int64(a.C.MaxDatabaseMiB) * 1048576
+// StorageStatus mirrors the exact JSON contract of /api/v1/metrics storage fields.
+type StorageStatus struct {
+	DatabaseBytes       *int64   `json:"databaseBytes"`
+	DatabaseBudgetBytes *int64   `json:"databaseBudgetBytes"`
+	AvatarBytes         int64    `json:"avatarBytes"`
+	AvatarBudgetBytes   int64    `json:"avatarBudgetBytes"`
+	Warnings            []string `json:"warnings"`
+}
+
+func (a *App) storageStatus() (StorageStatus, error) {
+	status := StorageStatus{
+		AvatarBudgetBytes: int64(a.C.MaxAvatarsMiB) * 1048576,
+		Warnings:          []string{},
 	}
-	var avatarBytes int64
+	if a.DB.Dialect == "sqlite" {
+		dbBytes := Num(a.DB.One("PRAGMA page_count"), "page_count") * Num(a.DB.One("PRAGMA page_size"), "page_size")
+		dbBudget := int64(a.C.MaxDatabaseMiB) * 1048576
+		status.DatabaseBytes = &dbBytes
+		status.DatabaseBudgetBytes = &dbBudget
+	}
 	entries, e := os.ReadDir(filepath.Join(a.C.DataDir, "avatars"))
 	if e != nil {
-		panic(e)
+		return StorageStatus{}, e
 	}
 	for _, f := range entries {
 		s, e := f.Info()
 		if e != nil {
-			panic(e)
+			return StorageStatus{}, e
 		}
-		avatarBytes += s.Size()
+		status.AvatarBytes += s.Size()
 	}
-	avatarBudget := int64(a.C.MaxAvatarsMiB) * 1048576
-	warnings := []string{}
-	if databaseBytes != nil && N(databaseBytes)*10 >= N(databaseBudget)*8 {
-		warnings = append(warnings, "Database is at least 80% of its page budget. Prune data or migrate storage.")
+	if status.DatabaseBytes != nil && *status.DatabaseBytes*10 >= *status.DatabaseBudgetBytes*8 {
+		status.Warnings = append(status.Warnings, "Database is at least 80% of its page budget. Prune data or migrate storage.")
 	}
-	if avatarBytes*10 >= avatarBudget*8 {
-		warnings = append(warnings, "Avatar storage is at least 80% of its budget.")
+	if status.AvatarBytes*10 >= status.AvatarBudgetBytes*8 {
+		status.Warnings = append(status.Warnings, "Avatar storage is at least 80% of its budget.")
 	}
-	return M{"databaseBytes": databaseBytes, "databaseBudgetBytes": databaseBudget, "avatarBytes": avatarBytes, "avatarBudgetBytes": avatarBudget, "warnings": warnings}
+	return status, nil
 }

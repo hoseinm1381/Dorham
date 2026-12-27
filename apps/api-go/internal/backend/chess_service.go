@@ -3,7 +3,7 @@ package backend
 import (
 	"dorham.local/backend/internal/gamesengine"
 	"encoding/json"
-	"fmt"
+	"log"
 	"math"
 	"strings"
 )
@@ -470,10 +470,18 @@ func (g *Games) chessChanged(id string) {
 	}
 	if c.Status == "playing" && c.PausedUntil == 0 && c.Difficulty != nil && c.BlackID == nil && c.Position.Turn == 1 {
 		revision := c.Revision
+		g.aiMu.Lock()
+		if g.aiClosed {
+			g.aiMu.Unlock()
+			return
+		}
+		g.wg.Add(1)
+		g.aiMu.Unlock()
 		go func() {
+			defer g.wg.Done()
 			defer func() {
 				if p := recover(); p != nil {
-					fmt.Printf("chess AI task failed: %T\n", p)
+					log.Printf("dorham: chess AI task failed: %T", p)
 				}
 			}()
 			g.mu.Lock()

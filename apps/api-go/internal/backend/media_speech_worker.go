@@ -164,16 +164,24 @@ func mediaWorkerEnv(env []string) []string {
 	}
 	return append(out, "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1")
 }
+
+type speechWorkerRequest struct {
+	Text     string `json:"text,omitempty"`
+	Voice    string `json:"voice,omitempty"`
+	Progress bool   `json:"progress,omitempty"`
+	Warmup   bool   `json:"warmup,omitempty"`
+}
+
 func (w *mediaSpeechWorker) synthesize(text string, cold func()) ([]byte, error) {
-	return w.request(M{"text": text}, cold)
+	return w.request(speechWorkerRequest{Text: text}, cold)
 }
 func (w *mediaSpeechWorker) synthesizeProgress(text string, cold func(), progress func(int)) ([]byte, error) {
-	return w.request(M{"text": text, "progress": true}, cold, progress)
+	return w.request(speechWorkerRequest{Text: text, Progress: true}, cold, progress)
 }
 func (w *mediaSpeechWorker) synthesizeVoiceProgress(voice, text string, cold func(), progress func(int)) ([]byte, error) {
-	return w.request(M{"voice": voice, "text": text, "progress": true}, cold, progress)
+	return w.request(speechWorkerRequest{Voice: voice, Text: text, Progress: true}, cold, progress)
 }
-func (w *mediaSpeechWorker) request(request M, cold func(), callbacks ...func(int)) ([]byte, error) {
+func (w *mediaSpeechWorker) request(request speechWorkerRequest, cold func(), callbacks ...func(int)) ([]byte, error) {
 	w.mu.Lock()
 	if w.closed || w.busy {
 		w.mu.Unlock()
@@ -232,10 +240,10 @@ func (w *mediaSpeechWorker) request(request M, cold func(), callbacks ...func(in
 				callbacks[0](percent)
 			}
 		case reply := <-replies:
-			if reply.err == nil && reply.ready != Bool(request, "warmup") {
+			if reply.err == nil && reply.ready != request.Warmup {
 				return nil, errors.New("unexpected speech response")
 			}
-			if Bool(request, "warmup") && reply.err == nil {
+			if request.Warmup && reply.err == nil {
 				w.mu.Lock()
 				w.ready = w.cmd != nil
 				w.mu.Unlock()
@@ -339,7 +347,7 @@ func (w *mediaSpeechWorker) prewarm() {
 	}
 	w.nextWarm = Now() + 60000
 	w.mu.Unlock()
-	_, err := w.request(M{"warmup": true}, nil)
+	_, err := w.request(speechWorkerRequest{Warmup: true}, nil)
 	if err == nil {
 		w.mu.Lock()
 		w.pressure = false

@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
 )
 
 // M is the wire-compatible dynamic JSON object used at HTTP/Socket/SQL boundaries.
@@ -185,7 +184,54 @@ func Parse(s string) any {
 	return v
 }
 
-func Clone(m M) M { return Obj(Parse(JSON(m))) }
+// Clone deep-copies a wire map M without JSON round-trip overhead.
+func Clone(m M) M {
+	if m == nil {
+		return M{}
+	}
+	out := make(M, len(m))
+	for k, v := range m {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case M:
+		if x == nil {
+			return nil
+		}
+		return Clone(x)
+	case []any:
+		if x == nil {
+			return nil
+		}
+		cp := make([]any, len(x))
+		for i, item := range x {
+			cp[i] = cloneValue(item)
+		}
+		return cp
+	case []M:
+		if x == nil {
+			return nil
+		}
+		cp := make([]any, len(x))
+		for i, item := range x {
+			cp[i] = Clone(item)
+		}
+		return cp
+	case []string:
+		if x == nil {
+			return nil
+		}
+		cp := make([]string, len(x))
+		copy(cp, x)
+		return cp
+	default:
+		return v
+	}
+}
 
 func Merge(ms ...M) M {
 	m := M{}
@@ -214,8 +260,18 @@ func Contains(a []string, v string) bool {
 	return false
 }
 
-// TextLen counts UTF-16 code units to match JavaScript/client string length limits.
-func TextLen(s string) int { return len(utf16.Encode([]rune(s))) }
+// TextLen counts UTF-16 code units with zero heap allocations to match JavaScript string.length.
+func TextLen(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= 0x10000 && r <= 0x10FFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
 
 func Optional(m M, key string, def any) any {
 	if v, ok := m[key]; ok {
