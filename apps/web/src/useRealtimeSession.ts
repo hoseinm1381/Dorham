@@ -111,6 +111,22 @@ export function useRealtimeSession({
   const deafenedRef = useRef(false);
   const liveMessageSequences = useRef<Record<string, number>>({});
   const voiceCues = useRef(new VoiceMembershipCues());
+  const callbacksRef = useRef({
+    onError,
+    onRefresh,
+    onRefreshMemberState,
+    onResumeHistory,
+    onApplyEvent,
+    onSetTyping,
+  });
+  callbacksRef.current = {
+    onError,
+    onRefresh,
+    onRefreshMemberState,
+    onResumeHistory,
+    onApplyEvent,
+    onSetTyping,
+  };
 
   const inCall = Boolean(room) || directActive;
   const previousDirect = useRef(false);
@@ -126,7 +142,11 @@ export function useRealtimeSession({
   const dataSaver = useSyncExternalStore(subscribeStorage, () => storageSettings().dataSaver);
   useEffect(() => {
     setMediaTransferPolicy(inCall, dataSaver);
-  }, [inCall, dataSaver]);
+    window.desktop?.setInCall(inCall);
+    if (Capacitor.getPlatform() === 'android') {
+      window.dispatchEvent(new CustomEvent('dorham-native-call', { detail: Boolean(room) }));
+    }
+  }, [inCall, dataSaver, Boolean(room)]);
 
   useEffect(() => {
     if (Capacitor.getPlatform() !== 'android' || !room?.channelId) return;
@@ -147,23 +167,13 @@ export function useRealtimeSession({
   useEffect(() => () => setMediaTransferPolicy(false, false), []);
 
   useEffect(() => {
-    window.desktop?.setInCall(inCall);
-  }, [inCall]);
-
-  useEffect(() => {
-    if (Capacitor.getPlatform() === 'android') {
-      window.dispatchEvent(new CustomEvent('dorham-native-call', { detail: Boolean(room) }));
-    }
-  }, [Boolean(room)]);
-
-  useEffect(() => {
     latencyStore.replace({});
     speakingStore.replace({});
     liveMessageSequences.current = {};
     setMessageNotice(null);
   }, [userId]);
 
-  useAudioRouting(media, Boolean(room), userId, onError);
+  useAudioRouting(media, Boolean(room), userId, cause => callbacksRef.current.onError(cause));
 
   // Poll media diagnostics only while an inspection view is open.
   useEffect(() => {
@@ -302,7 +312,7 @@ export function useRealtimeSession({
         );
       }
       if (kind === 'status') setVoiceStatus(payload as string);
-      if (kind === 'error') onError(payload);
+      if (kind === 'error') callbacksRef.current.onError(payload);
       if (kind === 'stats') setStats(payload as Record<string, unknown>);
     };
 
@@ -341,8 +351,10 @@ export function useRealtimeSession({
     s.on('connection:latencies', acceptLatencies);
     s.on('connect', () => {
       setConnected(true);
-      void onRefresh().catch(onError);
-      if (currentConversationRef.current) onResumeHistory(currentConversationRef.current);
+      void callbacksRef.current.onRefresh().catch(e => callbacksRef.current.onError(e));
+      if (currentConversationRef.current) {
+        callbacksRef.current.onResumeHistory(currentConversationRef.current);
+      }
     });
 
     let retryConnection: ReturnType<typeof setTimeout> | undefined;
@@ -368,7 +380,7 @@ export function useRealtimeSession({
     });
     s.on('connect_error', e => {
       setConnected(false);
-      onError(e);
+      callbacksRef.current.onError(e);
       retrySocket();
     });
     s.on('voice:directory', (voicePresence: VoicePresence[]) => {
@@ -383,9 +395,9 @@ export function useRealtimeSession({
       }
       setSnapshot(old => (old ? { ...old, voicePresence } : old));
     });
-    s.on('capacity', data => onError(data.message));
+    s.on('capacity', data => callbacksRef.current.onError(data.message));
     s.on('state:changed', () => {
-      void onRefreshMemberState().catch(onError);
+      void callbacksRef.current.onRefreshMemberState().catch(e => callbacksRef.current.onError(e));
     });
     s.on('presence', p =>
       setOnline(old => {
@@ -435,23 +447,23 @@ export function useRealtimeSession({
           playCue('message', snapshotRef.current?.me.status === 'busy');
         }
       }
-      onApplyEvent(event);
+      callbacksRef.current.onApplyEvent(event);
     });
     s.on('typing', t => {
       if (t.conversationId === currentConversationRef.current) {
-        onSetTyping(old => ({ ...old, [t.userId]: t.active ? Date.now() + 5000 : 0 }));
+        callbacksRef.current.onSetTyping(old => ({ ...old, [t.userId]: t.active ? Date.now() + 5000 : 0 }));
       }
     });
 
     const meter = setInterval(() => {
-      onSetTyping(old =>
+      callbacksRef.current.onSetTyping(old =>
         Object.values(old).some(expiry => expiry <= Date.now())
           ? Object.fromEntries(Object.entries(old).filter(([, expiry]) => expiry > Date.now()))
           : old,
       );
     }, 5000);
     const pulse = () => {
-      void maintainSession().catch(onError);
+      void maintainSession().catch(e => callbacksRef.current.onError(e));
     };
     const authTimer = setInterval(pulse, 60000);
     window.addEventListener('dorham-native-pulse', pulse);

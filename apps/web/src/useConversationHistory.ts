@@ -72,6 +72,8 @@ export function useConversationHistory({
   const historyRequest = useRef<AbortController | null>(null);
   const historyRetry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const historyDetachedRef = useRef(false);
+  const messagesRef = useRef<Message[]>(messages);
+  messagesRef.current = messages;
   const visibleMessageCount = useRef(0);
   visibleMessageCount.current = messages.length;
 
@@ -105,10 +107,11 @@ export function useConversationHistory({
     const controller = new AbortController();
     historyRequest.current = controller;
     try {
+      const currentMessages = messagesRef.current;
       const query = around
         ? `?around=${encodeURIComponent(around)}`
-        : older && messages.length
-          ? `?before=${messages[0].sequence}`
+        : older && currentMessages.length
+          ? `?before=${currentMessages[0].sequence}`
           : '';
       const data = await request(
         `/conversations/${encodeURIComponent(cv)}/messages${query}`,
@@ -121,7 +124,7 @@ export function useConversationHistory({
       if (!Array.isArray(data.messages) || !Number.isSafeInteger(data.sequence)) {
         throw new Error('The server returned an invalid response.');
       }
-      if (!older || messages.length + data.messages.length > 2000) {
+      if (!older || messagesRef.current.length + data.messages.length > 2000) {
         const detached = older || Boolean(around && data.hasNewer);
         historyDetachedRef.current = detached;
         setHistoryDetached(detached);
