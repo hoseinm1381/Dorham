@@ -65,13 +65,19 @@ func (s *Service) MaintainRoom(tx *DB, id string, sweep ...bool) {
 
 const voiceSessionStart = "MIN(COALESCE(NULLIF(session_started_at,0),joined_at)) AS started_at"
 
-func (s *Service) voiceDirectoryAt(uid string, tx *DB, now int64) []M {
-	rooms := []M{}
-	for _, ch := range tx.All("SELECT channel_id,"+voiceSessionStart+" FROM voice_members WHERE heartbeat>=? GROUP BY channel_id", now-30000) {
+type voiceDirectoryEntry struct {
+	channelID string
+	row       M
+}
+
+func (s *Service) buildVoiceDirectoryEntries(tx *DB, now int64) []voiceDirectoryEntry {
+	activeChannels := tx.All("SELECT channel_id,"+voiceSessionStart+" FROM voice_members WHERE heartbeat>=? GROUP BY channel_id", now-30000)
+	if len(activeChannels) == 0 {
+		return nil
+	}
+	entries := make([]voiceDirectoryEntry, 0, len(activeChannels))
+	for _, ch := range activeChannels {
 		id := S(ch["channel_id"])
-		if serviceAttempt(func() { s.Channel(tx, uid, id) }) != nil {
-			continue
-		}
 		members := []M{}
 		for _, vm := range tx.All("SELECT v.*,u.username,u.display_name,u.bio,u.avatar,u.status,u.rank_badge,u.profile_frame,u.profile_badge,u.profile_badge_award,u.catalog_avatar FROM voice_members v JOIN users u ON u.id=v.user_id WHERE v.channel_id=? AND v.heartbeat>=? ORDER BY v.joined_at", id, now-30000) {
 			members = append(members, M{"user": PublicUser(Merge(vm, M{"id": vm["user_id"]})), "muted": B(vm["muted"]), "deafened": B(vm["deafened"]), "serverMuted": B(vm["server_muted"]), "serverDeafened": B(vm["server_deafened"])})
@@ -85,7 +91,29 @@ func (s *Service) voiceDirectoryAt(uid string, tx *DB, now int64) []M {
 				members = append(members, M{"user": bot["user"], "kind": "music", "muted": false, "deafened": false, "serverMuted": false, "serverDeafened": bot["serverDeafened"]})
 			}
 		}
-		rooms = append(rooms, M{"channelId": id, "members": members, "shares": len(sharing), "sharingUserIds": sharing, "startedAt": N(ch["started_at"])})
+		entries = append(entries, voiceDirectoryEntry{
+			channelID: id,
+			row:       M{"channelId": id, "members": members, "shares": len(sharing), "sharingUserIds": sharing, "startedAt": N(ch["started_at"])},
+		})
+	}
+	return entries
+}
+
+func (s *Service) voiceDirectoryAt(uid string, tx *DB, now int64) []M {
+	entries := s.buildVoiceDirectoryEntries(tx, now)
+	if len(entries) == 0 {
+		return []M{}
+	}
+	chIDs := make([]string, len(entries))
+	for i, e := range entries {
+		chIDs[i] = e.channelID
+	}
+	batch := newChannelViewBatch(tx, chIDs, []string{uid})
+	rooms := []M{}
+	for _, e := range entries {
+		if batch.canView(uid, e.channelID) {
+			rooms = append(rooms, e.row)
+		}
 	}
 	return rooms
 }
@@ -100,9 +128,19 @@ func (s *Service) Room(uid, id string) M {
 	return serviceResult(s.DB.Tx(func(tx *DB) any { s.Channel(tx, uid, id); s.MaintainRoom(tx, id); return s.RoomView(tx, id) }))
 }
 func (s *Service) RoomView(tx *DB, id string) M {
+	return s.roomViewWithBatch(tx, id, nil, Now())
+}
+
+func (s *Service) roomViewWithBatch(tx *DB, id string, batch *channelViewBatch, now int64) M {
 	members := []M{}
 	for _, vm := range tx.All("SELECT v.*,u.username,u.display_name,u.bio,u.avatar,u.status,u.instance_admin,u.rank_badge,u.profile_frame,u.profile_badge,u.profile_badge_award,u.catalog_avatar FROM voice_members v JOIN users u ON u.id=v.user_id WHERE v.channel_id=? ORDER BY v.joined_at", id) {
-		canShare := serviceAttempt(func() { s.Channel(tx, S(vm["user_id"]), id, "share") }) == nil
+		uid := S(vm["user_id"])
+		var canShare bool
+		if batch != nil {
+			canShare = batch.canShare(uid, id, now)
+		} else {
+			canShare = serviceAttempt(func() { s.Channel(tx, uid, id, "share") }) == nil
+		}
 		members = append(members, M{"user": PublicUser(Merge(vm, M{"id": vm["user_id"]})), "muted": B(vm["muted"]), "deafened": B(vm["deafened"]), "serverMuted": B(vm["server_muted"]), "serverDeafened": B(vm["server_deafened"]), "canShare": canShare, "epoch": vm["epoch"], "eligible": B(vm["eligible"]), "joinedAt": N(vm["joined_at"])})
 	}
 	shares := []M{}
@@ -127,26 +165,56 @@ func (s *Service) VoiceSnapshot(viewers []M) []M {
 	return s.DB.Tx(func(tx *DB) any {
 		tx = tx.Snapshot()
 		ReconcileShares(tx, s.C)
-		rooms := map[string]M{}
+		if len(viewers) == 0 {
+			return []M{}
+		}
 		now := Now()
-		out := []M{}
+		dirEntries := s.buildVoiceDirectoryEntries(tx, now)
+
+		memberChannel := map[string]string{}
+		chIDs := make([]string, 0, len(dirEntries)+len(viewers))
+		for _, e := range dirEntries {
+			chIDs = append(chIDs, e.channelID)
+		}
+		uids := make([]string, 0, len(viewers)+16)
+		for _, v := range viewers {
+			uids = append(uids, S(v["userId"]))
+		}
+		for _, row := range tx.All("SELECT user_id,socket_id,channel_id FROM voice_members") {
+			uid := S(row["user_id"])
+			cid := S(row["channel_id"])
+			memberChannel[uid+"\x00"+S(row["socket_id"])] = cid
+			chIDs = append(chIDs, cid)
+			uids = append(uids, uid)
+		}
+
+		batch := newChannelViewBatch(tx, chIDs, uids, true)
+
+		rooms := map[string]M{}
+		dirByUser := make(map[string][]M, len(viewers))
+		out := make([]M, 0, len(viewers))
 		for _, v := range viewers {
 			uid := S(v["userId"])
-			entry := M{"socketId": v["socketId"], "directory": s.voiceDirectoryAt(uid, tx, now)}
+			dir, cached := dirByUser[uid]
+			if !cached {
+				dir = []M{}
+				for _, e := range dirEntries {
+					if batch.canView(uid, e.channelID) {
+						dir = append(dir, e.row)
+					}
+				}
+				dirByUser[uid] = dir
+			}
+			entry := M{"socketId": v["socketId"], "directory": dir}
 			if S(v["channelId"]) != "" {
 				entry["channelId"] = v["channelId"]
 				entry["voiceEpoch"] = v["voiceEpoch"]
 				entry["room"] = nil
-				vm := tx.One("SELECT channel_id FROM voice_members WHERE user_id=? AND socket_id=?", uid, v["socketId"])
-				if vm != nil {
-					serviceAttempt(func() {
-						id := S(vm["channel_id"])
-						s.Channel(tx, uid, id)
-						if rooms[id] == nil {
-							rooms[id] = s.RoomView(tx, id)
-						}
-						entry["room"] = rooms[id]
-					})
+				if id := memberChannel[uid+"\x00"+S(v["socketId"])]; id != "" && batch.canView(uid, id) {
+					if rooms[id] == nil {
+						rooms[id] = s.roomViewWithBatch(tx, id, batch, now)
+					}
+					entry["room"] = rooms[id]
 				}
 			}
 			out = append(out, entry)

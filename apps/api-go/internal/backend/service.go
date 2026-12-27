@@ -256,24 +256,262 @@ func (s *Service) Conversation(tx *DB, uid, id string, write ...bool) M {
 	}
 	return cv
 }
+
+type channelViewMeta struct {
+	id, serverID, kind, tagMode string
+	requiredTags                []string
+	overrides                   map[string]M
+}
+
+// channelViewBatch evaluates s.Channel(tx, uid, chID, "view") across many viewers and
+// channels using a constant number of batched queries instead of O(viewers * channels)
+// round-trips under the global DB mutex.
+type channelViewBatch struct {
+	channels    map[string]*channelViewMeta
+	members     map[string]string          // serverID + "\x00" + uid -> role
+	customPerms map[string][]M             // serverID + "\x00" + uid -> ordered custom role perms
+	userTags    map[string]map[string]bool // uid -> tagID -> true
+	timeouts    map[string]int64           // serverID + "\x00" + uid -> expires_at
+	shareDenied map[string]bool            // channelID + "\x00" + uid -> sharing_allowed == 0
+}
+
+func newChannelViewBatch(tx *DB, channelIDs, userIDs []string, includeShare ...bool) *channelViewBatch {
+	withShare := len(includeShare) > 0 && includeShare[0]
+	b := &channelViewBatch{
+		channels:    map[string]*channelViewMeta{},
+		members:     map[string]string{},
+		customPerms: map[string][]M{},
+		userTags:    map[string]map[string]bool{},
+		timeouts:    map[string]int64{},
+		shareDenied: map[string]bool{},
+	}
+	chIDs := serviceUnique(channelIDs)
+	uIDs := serviceUnique(userIDs)
+	if len(chIDs) == 0 || len(uIDs) == 0 {
+		return b
+	}
+
+	serverSet := map[string]bool{}
+	serverIDs := []string{}
+	needTags := false
+	for _, chunk := range batchStrings(chIDs, 200) {
+		args := stringArgs(chunk)
+		in := servicePlaceholders(len(args))
+		for _, row := range tx.All("SELECT id,server_id,kind,tag_mode FROM channels WHERE id IN ("+in+")", args...) {
+			id := S(row["id"])
+			srv := S(row["server_id"])
+			b.channels[id] = &channelViewMeta{
+				id:        id,
+				serverID:  srv,
+				kind:      S(row["kind"]),
+				tagMode:   S(row["tag_mode"]),
+				overrides: map[string]M{},
+			}
+			if !serverSet[srv] {
+				serverSet[srv] = true
+				serverIDs = append(serverIDs, srv)
+			}
+		}
+		for _, row := range tx.All("SELECT channel_id,role,permissions FROM channel_overrides WHERE channel_id IN ("+in+")", args...) {
+			if meta := b.channels[S(row["channel_id"])]; meta != nil {
+				meta.overrides[S(row["role"])] = Obj(Parse(S(row["permissions"])))
+			}
+		}
+		for _, row := range tx.All("SELECT channel_id,tag_id FROM channel_tags WHERE channel_id IN ("+in+")", args...) {
+			if meta := b.channels[S(row["channel_id"])]; meta != nil {
+				meta.requiredTags = append(meta.requiredTags, S(row["tag_id"]))
+				if meta.kind == "voice" {
+					needTags = true
+				}
+			}
+		}
+	}
+	if len(serverIDs) == 0 {
+		return b
+	}
+
+	srvArgs := stringArgs(serverIDs)
+	srvIn := servicePlaceholders(len(srvArgs))
+	for _, uChunk := range batchStrings(uIDs, 200) {
+		uArgs := stringArgs(uChunk)
+		uIn := servicePlaceholders(len(uArgs))
+		combined := append(append([]any{}, srvArgs...), uArgs...)
+		for _, row := range tx.All("SELECT server_id,user_id,role FROM members WHERE server_id IN ("+srvIn+") AND user_id IN ("+uIn+")", combined...) {
+			b.members[S(row["server_id"])+"\x00"+S(row["user_id"])] = S(row["role"])
+		}
+		for _, row := range tx.All("SELECT mr.server_id,mr.user_id,r.permissions FROM member_roles mr JOIN custom_roles r ON r.id=mr.role_id WHERE mr.server_id IN ("+srvIn+") AND mr.user_id IN ("+uIn+") ORDER BY r.id", combined...) {
+			key := S(row["server_id"]) + "\x00" + S(row["user_id"])
+			b.customPerms[key] = append(b.customPerms[key], Obj(Parse(S(row["permissions"]))))
+		}
+		if needTags {
+			for _, row := range tx.All("SELECT user_id,tag_id FROM user_tags WHERE user_id IN ("+uIn+")", uArgs...) {
+				uid := S(row["user_id"])
+				if b.userTags[uid] == nil {
+					b.userTags[uid] = map[string]bool{}
+				}
+				b.userTags[uid][S(row["tag_id"])] = true
+			}
+		}
+		if withShare {
+			for _, row := range tx.All("SELECT server_id,user_id,expires_at FROM server_timeouts WHERE server_id IN ("+srvIn+") AND user_id IN ("+uIn+")", combined...) {
+				b.timeouts[S(row["server_id"])+"\x00"+S(row["user_id"])] = N(row["expires_at"])
+			}
+		}
+	}
+	if withShare {
+		for _, chunk := range batchStrings(chIDs, 200) {
+			args := stringArgs(chunk)
+			in := servicePlaceholders(len(args))
+			for _, row := range tx.All("SELECT channel_id,user_id,sharing_allowed FROM voice_restrictions WHERE channel_id IN ("+in+")", args...) {
+				if !B(row["sharing_allowed"]) {
+					b.shareDenied[S(row["channel_id"])+"\x00"+S(row["user_id"])] = true
+				}
+			}
+		}
+	}
+	return b
+}
+
+func (b *channelViewBatch) resolve(uid, channelID string) (M, *channelViewMeta, bool) {
+	meta := b.channels[channelID]
+	if meta == nil {
+		return nil, nil, false
+	}
+	key := meta.serverID + "\x00" + uid
+	role, ok := b.members[key]
+	if !ok {
+		return nil, nil, false
+	}
+	if meta.kind == "voice" && role != "owner" && len(meta.requiredTags) > 0 {
+		assigned := b.userTags[uid]
+		allowed := meta.tagMode == "ALL"
+		for _, tag := range meta.requiredTags {
+			has := assigned[tag]
+			if meta.tagMode == "ALL" {
+				allowed = allowed && has
+			} else {
+				allowed = allowed || has
+			}
+		}
+		if !allowed {
+			return nil, nil, false
+		}
+	}
+	ov := meta.overrides[role]
+	if ov == nil {
+		ov = M{}
+	}
+	return ResolveCustomPermissions(role, b.customPerms[key], ov), meta, true
+}
+
+func (b *channelViewBatch) canView(uid, channelID string) bool {
+	permissions, _, ok := b.resolve(uid, channelID)
+	return ok && B(permissions["view"])
+}
+
+func (b *channelViewBatch) canShare(uid, channelID string, now int64) bool {
+	permissions, meta, ok := b.resolve(uid, channelID)
+	if !ok || !B(permissions["view"]) || !B(permissions["share"]) {
+		return false
+	}
+	if b.shareDenied[channelID+"\x00"+uid] {
+		return false
+	}
+	if b.timeouts[meta.serverID+"\x00"+uid] > now {
+		return false
+	}
+	return true
+}
+
+func batchStrings(items []string, size int) [][]string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([][]string, 0, (len(items)+size-1)/size)
+	for i := 0; i < len(items); i += size {
+		end := min(i+size, len(items))
+		out = append(out, items[i:end])
+	}
+	return out
+}
+
+func stringArgs(items []string) []any {
+	args := make([]any, len(items))
+	for i, v := range items {
+		args[i] = v
+	}
+	return args
+}
+
+func activeAudienceUsers(tx *DB, userIDs []string) map[string]bool {
+	active := make(map[string]bool, len(userIDs))
+	for _, chunk := range batchStrings(serviceUnique(userIDs), 200) {
+		args := stringArgs(chunk)
+		in := servicePlaceholders(len(args))
+		for _, row := range tx.All("SELECT id,must_change_password FROM users WHERE id IN ("+in+") AND banned=0", args...) {
+			if !B(row["must_change_password"]) {
+				active[S(row["id"])] = true
+			}
+		}
+	}
+	return active
+}
+
 func (s *Service) ConversationAudience(viewers []M, id string, writer ...string) []string {
 	return s.DB.Tx(func(tx *DB) any {
 		tx = tx.Snapshot()
 		if len(writer) > 0 && writer[0] != "" {
 			s.Conversation(tx, writer[0], id, true)
 		}
-		allowed := map[string]bool{}
+		if len(viewers) == 0 {
+			return []string{}
+		}
+		cv := tx.One("SELECT kind FROM conversations WHERE id=?", id)
+		if cv == nil {
+			return []string{}
+		}
 		out := []string{}
-		for _, v := range viewers {
-			uid := S(v["userId"])
-			if _, ok := allowed[uid]; !ok {
-				allowed[uid] = serviceAttempt(func() {
-					u := tx.One("SELECT * FROM users WHERE id=? AND banned=0", uid)
-					Check(u != nil && !B(u["must_change_password"]), 403, "FORBIDDEN", "Account access is unavailable.")
-					s.Conversation(tx, uid, id)
-				}) == nil
+		if S(cv["kind"]) == "dm" {
+			participants := []string{}
+			inDM := map[string]bool{}
+			for _, row := range tx.All("SELECT user_id FROM dm_members WHERE conversation_id=?", id) {
+				uid := S(row["user_id"])
+				inDM[uid] = true
+				participants = append(participants, uid)
 			}
-			if allowed[uid] {
+			if len(participants) == 0 {
+				return out
+			}
+			active := activeAudienceUsers(tx, participants)
+			for _, v := range viewers {
+				uid := S(v["userId"])
+				if inDM[uid] && active[uid] {
+					out = append(out, S(v["socketId"]))
+				}
+			}
+			return out
+		}
+		ch := tx.One("SELECT id FROM channels WHERE conversation_id=?", id)
+		if ch == nil {
+			return out
+		}
+		chID := S(ch["id"])
+		uids := make([]string, 0, len(viewers))
+		for _, v := range viewers {
+			uids = append(uids, S(v["userId"]))
+		}
+		active := activeAudienceUsers(tx, uids)
+		activeIDs := make([]string, 0, len(active))
+		for uid := range active {
+			activeIDs = append(activeIDs, uid)
+		}
+		batch := newChannelViewBatch(tx, []string{chID}, activeIDs)
+		allowed := make(map[string]bool, len(activeIDs))
+		for _, uid := range activeIDs {
+			allowed[uid] = batch.canView(uid, chID)
+		}
+		for _, v := range viewers {
+			if allowed[S(v["userId"])] {
 				out = append(out, S(v["socketId"]))
 			}
 		}
