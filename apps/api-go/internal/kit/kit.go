@@ -184,7 +184,18 @@ func Parse(s string) any {
 	return v
 }
 
-// Clone deep-copies a wire map M without JSON round-trip overhead.
+// Clone returns a deep copy of m whose JSON serialization matches Obj(Parse(JSON(m)))
+// while avoiding JSON round-trip overhead for common wire shapes.
+//
+// Contract:
+//   - Top-level Clone(nil) returns a non-nil empty M{} (matching legacy Obj(Parse(JSON(nil)))).
+//   - Nested nil maps, nil slices, and nil pointers remain nil (serialized as JSON null),
+//     distinct from non-nil empty maps ({}) and non-nil empty slices ([]).
+//   - Fast paths handle immutable scalars (nil, bool, string, integer/float types, json.Number),
+//     M, []any, []M, common primitive slices ([]string, []int, []int64, []float64, []bool, []byte),
+//     and common typed maps (map[string]string, map[string]int, map[string]int64, map[string]bool).
+//   - Any other type falls back to Parse(JSON(v)) to guarantee mutation isolation and exact
+//     JSON equivalence without maintaining a generic reflection cloner.
 func Clone(m M) M {
 	if m == nil {
 		return M{}
@@ -198,6 +209,11 @@ func Clone(m M) M {
 
 func cloneValue(v any) any {
 	switch x := v.(type) {
+	case nil, bool, string,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64, json.Number:
+		return x
 	case M:
 		if x == nil {
 			return nil
@@ -218,7 +234,11 @@ func cloneValue(v any) any {
 		}
 		cp := make([]any, len(x))
 		for i, item := range x {
-			cp[i] = Clone(item)
+			if item == nil {
+				cp[i] = nil
+			} else {
+				cp[i] = Clone(item)
+			}
 		}
 		return cp
 	case []string:
@@ -228,8 +248,81 @@ func cloneValue(v any) any {
 		cp := make([]string, len(x))
 		copy(cp, x)
 		return cp
+	case []int:
+		if x == nil {
+			return nil
+		}
+		cp := make([]int, len(x))
+		copy(cp, x)
+		return cp
+	case []int64:
+		if x == nil {
+			return nil
+		}
+		cp := make([]int64, len(x))
+		copy(cp, x)
+		return cp
+	case []float64:
+		if x == nil {
+			return nil
+		}
+		cp := make([]float64, len(x))
+		copy(cp, x)
+		return cp
+	case []bool:
+		if x == nil {
+			return nil
+		}
+		cp := make([]bool, len(x))
+		copy(cp, x)
+		return cp
+	case []byte:
+		if x == nil {
+			return nil
+		}
+		cp := make([]byte, len(x))
+		copy(cp, x)
+		return cp
+	case map[string]string:
+		if x == nil {
+			return nil
+		}
+		cp := make(map[string]string, len(x))
+		for k, val := range x {
+			cp[k] = val
+		}
+		return cp
+	case map[string]int:
+		if x == nil {
+			return nil
+		}
+		cp := make(map[string]int, len(x))
+		for k, val := range x {
+			cp[k] = val
+		}
+		return cp
+	case map[string]int64:
+		if x == nil {
+			return nil
+		}
+		cp := make(map[string]int64, len(x))
+		for k, val := range x {
+			cp[k] = val
+		}
+		return cp
+	case map[string]bool:
+		if x == nil {
+			return nil
+		}
+		cp := make(map[string]bool, len(x))
+		for k, val := range x {
+			cp[k] = val
+		}
+		return cp
 	default:
-		return v
+		// Safe fallback guarantees deep-copy isolation and legacy JSON parity
+		// for pointers, structs with mutable fields, and uncommon container types.
+		return Parse(JSON(x))
 	}
 }
 
