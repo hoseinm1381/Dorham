@@ -76,8 +76,8 @@ export default function ChessRoom({ me, room, serverId, initialGameId, socket, c
       if (alive.current && version === generation.current) {
         accept(view, false);
       }
-    } catch (e: any) {
-      if (alive.current && version === generation.current) setError(e.message);
+    } catch (e: unknown) {
+      if (alive.current && version === generation.current) setError(e instanceof Error ? e.message : String(e));
     }
   }, [accept]);
 
@@ -123,8 +123,8 @@ export default function ChessRoom({ me, room, serverId, initialGameId, socket, c
     try {
       const view = await request<ChessView>(`/chess/${game.id}`, { kind, revision: game.revision, ...(action ? { action } : {}) });
       accept(view, true);
-    } catch (e: any) {
-      if (alive.current && current.current === game.id) { setError(e.message); await load().catch(() => {}); }
+    } catch (e: unknown) {
+      if (alive.current && current.current === game.id) { setError(e instanceof Error ? e.message : String(e)); await load().catch(() => {}); }
     } finally {
       inFlight.current = false;
       if (alive.current) setBusy(false);
@@ -147,8 +147,8 @@ export default function ChessRoom({ me, room, serverId, initialGameId, socket, c
         setStage('game');
         creation.current = null;
       }
-    } catch (e: any) {
-      if (alive.current) setError(e.message);
+    } catch (e: unknown) {
+      if (alive.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
       inFlight.current = false;
       if (alive.current) setBusy(false);

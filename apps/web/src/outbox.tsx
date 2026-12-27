@@ -87,10 +87,11 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
           if (storageScope() !== scope || active.current.scope !== scope) return;
           active.current.accepted(delivery);
           await change(current => current.filter(row => row.requestId !== item.requestId));
-        } catch (cause: any) {
+        } catch (cause: unknown) {
           if (storageScope() !== scope || active.current.scope !== scope) return;
-          retry = !cause?.status || retryStatus.has(cause.status);
-          if (!retry) await change(current => current.map(row => row.requestId === item.requestId ? { ...row, state: 'failed', error: cause.message } : row));
+          const err = cause as { status?: number; message?: string } | null | undefined;
+          retry = !err?.status || retryStatus.has(err.status);
+          if (!retry) await change(current => current.map(row => row.requestId === item.requestId ? { ...row, state: 'failed', error: err?.message || String(cause) } : row));
         } finally {
           running.current = false; setSending(undefined);
           delay.current = retry ? Math.min(delay.current * 2, 30000) : 1000;

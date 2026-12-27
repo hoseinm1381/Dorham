@@ -64,7 +64,8 @@ export class MicrophoneCheck {
     if (!this.context || !this.buffer) return; this.stopPlayback(); const epoch = this.epoch;
     try {
       if (!await this.isolate(epoch)) return;
-      if (typeof (this.context as any).setSinkId === 'function') await (this.context as any).setSinkId(output || 'default');
+      const routed = this.context as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+      if (typeof routed.setSinkId === 'function') await routed.setSinkId(output || 'default');
       await this.context.resume(); if (epoch !== this.epoch) return;
       this.player = this.context.createBufferSource(); this.player.buffer = this.buffer; this.gain = this.context.createGain(); this.gain.gain.value = this.value;
       this.noiseInput = this.context.createGain();

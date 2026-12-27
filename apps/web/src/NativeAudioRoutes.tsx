@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
 import { registerPlugin } from '@capacitor/core';
 import { t } from './i18n';
-const media = registerPlugin<any>('DorhamMedia');
 type Routes = { selected: string; devices: { id: string; name: string }[] };
+interface DorhamMediaRoutesPlugin {
+  getAudioRoutes(): Promise<Routes>;
+  setDevice(options: { deviceId: string }): Promise<void>;
+  addListener(eventName: 'audioRoutes', listener: () => void): Promise<{ remove(): Promise<void> }>;
+}
+const media = registerPlugin<DorhamMediaRoutesPlugin>('DorhamMedia');
 export function NativeAudioRoutes() {
   const [routes, setRoutes] = useState<Routes>({ selected: 'system', devices: [] }), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   useEffect(() => { let disposed = false; const update = () => { void media.getAudioRoutes().then((value: Routes) => { if (!disposed) setRoutes(value); }).catch(() => {}); }; update(); let handle: { remove(): Promise<void> } | undefined; void media.addListener('audioRoutes', update).then((value: typeof handle) => { if (disposed) void value?.remove(); else handle = value; }); return () => { disposed = true; void handle?.remove(); }; }, []);

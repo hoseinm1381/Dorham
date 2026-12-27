@@ -20,19 +20,45 @@ export function CallStrip({close}: {close?: () => void}) {
   </div>;
 }
 
-export function ScreenMetrics({stats, requested, sound, still}: {stats:Record<string,any>; requested:string; sound:boolean; still:boolean}) {
-  const rows = Object.values(stats).flatMap(entry => Array.isArray(entry) ? entry.map(r => ({...r.values,type:r.type})) : entry?.reports || []);
-  const video = stats.publisherVideo?.frameWidth ? stats.publisherVideo : [...(stats.reports || []),...rows].find(r => r.type === 'outbound-rtp' && r.frameWidth);
+type StatsReportRow = {
+  type?: string;
+  frameWidth?: number;
+  frameHeight?: number;
+  framesPerSecond?: number;
+  state?: string;
+  nominated?: boolean;
+  currentRoundTripTime?: number;
+  values?: Record<string, unknown>;
+};
+type MediaStatsShape = Record<string, unknown> & {
+  publisherVideo?: StatsReportRow;
+  reports?: StatsReportRow[];
+  connectionQuality?: { roundTripMs?: number; speechLoss?: number; streamFreezes?: number };
+};
+
+export function ScreenMetrics({stats, requested, sound, still}: {stats:Record<string,unknown>; requested:string; sound:boolean; still:boolean}) {
+  const typed = stats as MediaStatsShape;
+  const rows: StatsReportRow[] = Object.values(stats).flatMap(entry => {
+    if (Array.isArray(entry)) {
+      return entry.map(r => {
+        const row = r as StatsReportRow;
+        return { ...(row.values || {}), type: row.type } as StatsReportRow;
+      });
+    }
+    const reports = (entry as { reports?: StatsReportRow[] } | null | undefined)?.reports;
+    return Array.isArray(reports) ? reports : [];
+  });
+  const video = typed.publisherVideo?.frameWidth ? typed.publisherVideo : [...(typed.reports || []), ...rows].find(r => r.type === 'outbound-rtp' && r.frameWidth);
   return <section className="activity-block">
     <strong>{t('Live share quality')}</strong>
     <span>{t('Requested')} · {requested}</span>
-    <span>{t('Encoded video')} · <bdi>{video?.frameWidth && video?.frameHeight ? video.frameWidth + ' × ' + video.frameHeight + (Number.isFinite(video.framesPerSecond) ? ' · ' + Math.round(video.framesPerSecond) + ' FPS' : '') : t('Waiting for measurements')}</bdi></span>
+    <span>{t('Encoded video')} · <bdi>{video?.frameWidth && video?.frameHeight ? video.frameWidth + ' × ' + video.frameHeight + (typeof video.framesPerSecond === 'number' && Number.isFinite(video.framesPerSecond) ? ' · ' + Math.round(video.framesPerSecond) + ' FPS' : '') : t('Waiting for measurements')}</bdi></span>
     <small>{t(sound?'Sharing sound':'No shared sound')} · {t(still?'Preview visible to this call':'Preview off')}</small>
   </section>;
 }
 
 export function VoiceCheck({active,account,connected,muted,reason,deafened,serverMuted,mode,stats}: {
-  active:boolean; account:string; connected:boolean; muted:boolean; reason?:string; deafened:boolean; serverMuted:boolean; mode:string; stats:Record<string,any>;
+  active:boolean; account:string; connected:boolean; muted:boolean; reason?:string; deafened:boolean; serverMuted:boolean; mode:string; stats:Record<string,unknown>;
 }) {
   const [devices,set] = useState<MediaDeviceInfo[]>([]);
   const [result,notice] = useState('');
@@ -49,11 +75,15 @@ export function VoiceCheck({active,account,connected,muted,reason,deafened,serve
     return device ? device.label || t('Selected device') : t('Saved device unavailable');
   }
   const problem = !active ? t('Not in a call') : reason || (serverMuted ? t('A moderator has muted your microphone.') : !connected ? t('Reconnecting') : muted ? t('Microphone muted') : t('Microphone enabled'));
-  const counters = Object.values(stats).flatMap(entry => entry?.reports || []);
+  const typed = stats as MediaStatsShape;
+  const counters: StatsReportRow[] = Object.values(stats).flatMap(entry => {
+    const reports = (entry as { reports?: StatsReportRow[] } | null | undefined)?.reports;
+    return Array.isArray(reports) ? reports : [];
+  });
   const pair = counters.find(row => row.type === 'candidate-pair' && row.state === 'succeeded' && row.nominated);
-  const rtt = stats.connectionQuality?.roundTripMs ?? (pair?.currentRoundTripTime * 1000);
-  const loss = stats.connectionQuality?.speechLoss;
-  const freezes = stats.connectionQuality?.streamFreezes;
+  const rtt = typed.connectionQuality?.roundTripMs ?? (typeof pair?.currentRoundTripTime === 'number' ? pair.currentRoundTripTime * 1000 : NaN);
+  const loss = typed.connectionQuality?.speechLoss;
+  const freezes = typed.connectionQuality?.streamFreezes;
   const report = { version: __APP_VERSION__, active, connected, muted, serverMuted, deafened, mode, speechLoss: loss, streamFreezes: freezes, micBlocked: Boolean(reason), roundTripMs: Number.isFinite(rtt) ? Math.round(rtt) : undefined };
   return <section className="activity-block">
     <strong>{problem}</strong>
@@ -61,8 +91,8 @@ export function VoiceCheck({active,account,connected,muted,reason,deafened,serve
     <span>{t('Preferred input')} · {route('audioinput',selected.input)}</span>
     <span>{t('Preferred output')} · {route('audiooutput',selected.output)}</span>
     <small>{t(connected?'Connected':'Reconnecting')} {Number.isFinite(rtt) && ' · '+Math.round(rtt)+' ms'} {deafened && ' · '+t('Deafened')}</small>
-    {active && Number.isFinite(loss) && <small>{t('Concealed audio')} · <bdi>{(100 * loss).toFixed(1)}%</bdi></small>}
-    {active && Number.isFinite(freezes) && <small>{t('Video freezes')} · {freezes}</small>}
+    {active && typeof loss === 'number' && Number.isFinite(loss) && <small>{t('Concealed audio')} · <bdi>{(100 * loss).toFixed(1)}%</bdi></small>}
+    {active && typeof freezes === 'number' && Number.isFinite(freezes) && <small>{t('Video freezes')} · {freezes}</small>}
     <button className="secondary" onClick={async () => {
       try { await navigator.clipboard.writeText(JSON.stringify(report)); notice(t('Copied')); }
       catch { notice(JSON.stringify(report)); }

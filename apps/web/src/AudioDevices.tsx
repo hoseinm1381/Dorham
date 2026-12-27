@@ -54,11 +54,11 @@ export function AudioDeviceSettings({ account, transport, error, advancedControl
     speakerCleanup.current(); const context = new AudioContext(); let cancelled = false, release: (() => Promise<void>) | undefined;
     const finish = () => { cancelled = true; void release?.().catch(error); if (context.state !== 'closed') void context.close(); };
     speakerCleanup.current = finish;
-    try { release = await transport?.beginAudioTest?.(); if (cancelled) { await release?.(); return; } if (choices.output && typeof (context as any).setSinkId === 'function') await (context as any).setSinkId(choices.output); if (cancelled) return; await context.resume(); if (cancelled) return; const oscillator = context.createOscillator(), gain = context.createGain(); oscillator.frequency.value = 520; gain.gain.value = 0.04; oscillator.connect(gain).connect(context.destination); oscillator.start(); oscillator.stop(context.currentTime + 0.3); oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); finish(); }; setNotice('Test sound played.'); }
+    try { release = await transport?.beginAudioTest?.(); if (cancelled) { await release?.(); return; } const routed = context as AudioContext & { setSinkId?: (id: string) => Promise<void> }; if (choices.output && typeof routed.setSinkId === 'function') await routed.setSinkId(choices.output); if (cancelled) return; await context.resume(); if (cancelled) return; const oscillator = context.createOscillator(), gain = context.createGain(); oscillator.frequency.value = 520; gain.gain.value = 0.04; oscillator.connect(gain).connect(context.destination); oscillator.start(); oscillator.stop(context.currentTime + 0.3); oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); finish(); }; setNotice('Test sound played.'); }
     catch (e) { finish(); error(e); }
   }
   if (transport?.getCapabilities().nativeVideo) return <section className="native-audio-settings"><NativeAudioRoutes/>{advancedControls}</section>;
-  const outputSupported = transport?.getCapabilities().outputSelection ?? (typeof (AudioContext.prototype as any).setSinkId === 'function');
+  const outputSupported = transport?.getCapabilities().outputSelection ?? (typeof (AudioContext.prototype as AudioContext & { setSinkId?: unknown }).setSinkId === 'function');
   return <section className="audio-device-settings">
     <details className="audio-voice-test" onToggle={e => { const open = e.currentTarget.open; setVoiceTestOpen(open); if (!open) { generation.current++; cleanup.current(); speakerCleanup.current(); setTesting(false); setLevel(0); } }}><summary>{t('Test your voice')}</summary>
       {voiceTestOpen && <MicrophoneVoiceTest input={choices.input} output={choices.output} transport={transport} error={error}/>}</details>

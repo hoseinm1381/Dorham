@@ -4,7 +4,17 @@ import type { RemoteScreen } from '@dorham/media';
 import { t } from './i18n';
 import type { StreamPointer } from './StreamAudience';
 import { pictureIn, usePictureTouch, type Picture } from './native-picture';
-const media = registerPlugin<any>('DorhamMedia');
+interface DorhamMediaVideoPlugin {
+  enterStreamMini(options: { id: string }): Promise<void>;
+  setVideoPointer(options: { id: string; marker: StreamPointer | null }): Promise<void>;
+  addListener(
+    eventName: 'videoView',
+    listener: (event: { id: string; ready: boolean; width?: number; height?: number }) => void,
+  ): Promise<{ remove(): Promise<void> }>;
+  setVideoView(options: Record<string, unknown>): Promise<void>;
+  removeVideoView(options: { id: string }): Promise<void>;
+}
+const media = registerPlugin<DorhamMediaVideoPlugin>('DorhamMedia');
 
 export function NativeScreenSurface({ screen, controlling, onReady, marker, point, enterMini, watch, controlsVisible, resetZoom }: { screen: RemoteScreen; controlling?: boolean; onReady?: (ready: boolean) => void; watch?: () => void; controlsVisible?: boolean; resetZoom?: RefObject<(() => void) | null>; marker?: StreamPointer; point?: (x: number, y: number) => void; enterMini?: RefObject<(() => Promise<void>) | null> }) {
   const id = useId(), surface = useRef<HTMLDivElement>(null), [ready, setReady] = useState(false), [failed, setFailed] = useState(false);

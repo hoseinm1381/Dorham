@@ -13,7 +13,11 @@ import { onDemandDesktopAudio } from './notifications';
 import loadingEnglish from '../../../assets/tts-loading/tts-loading-en.wav?url';
 import loadingPersian from '../../../assets/tts-loading/tts-loading-fa.wav?url';
 declare const __APP_VERSION__: string;
-const nativeSpeech = registerPlugin<any>('DorhamMedia');
+interface DorhamMediaSpeechPlugin {
+  stopSpeech(): Promise<void>;
+  playSpeech(options: { wav: string; channelId: string; epoch?: string; volume: number }): Promise<void>;
+}
+const nativeSpeech = registerPlugin<DorhamMediaSpeechPlugin>('DorhamMedia');
 const androidSpeech = Capacitor.getPlatform() === 'android';
 type Playback = VoiceTts & { voiceEpoch?: string; loadingLanguage?: 'en' | 'fa' };
 export function useVoiceTts(socket: React.RefObject<Socket | null>, room: VoiceRoom | null, blocked: boolean, enabled: boolean, userId: string | undefined, notice: (text: string) => void) {

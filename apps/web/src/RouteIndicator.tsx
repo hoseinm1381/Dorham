@@ -7,15 +7,22 @@ import { t } from './i18n';
 import { onBackup, switchRoute } from './launch-route';
 import './route-indicator.css';
 
-export function packetLoss(stats: Record<string,any>) {
-  let received = stats.connectionQuality?.audioPacketsReceived ?? 0;
-  let lost = stats.connectionQuality?.audioPacketsLost ?? 0;
+type InboundAudioRow = { type?: string; kind?: string; packetsLost?: number; packetsReceived?: number };
+type RouteStatsShape = Record<string, unknown> & {
+  connectionQuality?: { audioPacketsReceived?: number; audioPacketsLost?: number };
+};
+
+export function packetLoss(stats: Record<string, unknown>) {
+  const typed = stats as RouteStatsShape;
+  let received = typed.connectionQuality?.audioPacketsReceived ?? 0;
+  let lost = typed.connectionQuality?.audioPacketsLost ?? 0;
   for (const entry of Object.values(stats)) {
-    for (const report of entry?.tracks ?? []) {
+    const tracks = (entry as { tracks?: Array<{ values?: () => Iterable<InboundAudioRow> }> } | null | undefined)?.tracks;
+    for (const report of tracks ?? []) {
       for (const row of report?.values?.() ?? []) {
         if (row.type !== 'inbound-rtp' || row.kind !== 'audio' || !Number.isFinite(row.packetsLost)) continue;
         received += row.packetsReceived ?? 0;
-        lost += Math.max(0, row.packetsLost);
+        lost += Math.max(0, row.packetsLost!);
       }
     }
   }
@@ -27,7 +34,7 @@ export function elapsedTime(ms:number) {
   return [Math.floor(seconds / 3600), Math.floor(seconds/60)%60, seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
 }
 
-type Props = { id:string; connected:boolean; busy:boolean; inCall:boolean; prefix:string; open:boolean; toggle:(value:boolean)=>void; stats:Record<string,any> };
+type Props = { id:string; connected:boolean; busy:boolean; inCall:boolean; prefix:string; open:boolean; toggle:(value:boolean)=>void; stats:Record<string,unknown> };
 export function RouteIndicator({ id, connected, busy, inCall, prefix, open, toggle, stats }: Props) {
   const [online,setOnline] = useState(navigator.onLine);
   const [since,start] = useState(Date.now);

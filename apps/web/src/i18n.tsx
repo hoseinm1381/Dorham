@@ -34,4 +34,9 @@ export function LanguagePicker({ save }: { save?: (language: Language) => Promis
   const value = useLanguage();
   return <label className="language-picker">{t('Language')}<select aria-label={t('Language')} value={value} onChange={e => { const next = e.target.value as Language; setLanguage(next); void save?.(next); }}><option value="en-US">English</option><option value="fa-IR">فارسی</option></select></label>;
 }
-export function translatedError(error: any) { const message = error?.message || String(error); if (language === 'en-US' || (fa as Record<string, string>)[message]) return t(message); return t(error?.code === 'VALIDATION' ? 'Please check the input.' : 'Request failed. Please retry.'); }
+export function translatedError(error: unknown) {
+  const err = error as { message?: unknown; code?: unknown } | null | undefined;
+  const message = typeof err?.message === 'string' && err.message ? err.message : String(error);
+  if (language === 'en-US' || (fa as Record<string, string>)[message]) return t(message);
+  return t(err?.code === 'VALIDATION' ? 'Please check the input.' : 'Request failed. Please retry.');
+}
