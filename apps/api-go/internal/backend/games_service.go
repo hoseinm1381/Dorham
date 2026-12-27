@@ -25,11 +25,6 @@ type Games struct {
 	deadlineDirty map[string]bool
 }
 
-var gameLimits = map[string][2]int{
-	"poker": {2, 8}, "domino": {2, 4}, "telephone": {3, 8}, "drawing": {2, 8}, "words": {4, 8}, "ludo": {2, 4}, "four": {2, 2},
-	"rps": {2, 16}, "high-low": {2, 16}, "target-dice": {2, 16}, "odd-one": {2, 16}, "color-sequence": {2, 16},
-	"memory-match": {2, 8}, "number-hunt": {2, 8}, "treasure-grid": {2, 4},
-}
 
 func NewGames(a *App) *Games {
 	g := &Games{a: a, online: a.Hub.Online, now: gamesNow, stop: make(chan struct{}), wake: make(chan struct{}, 1), rates: map[string][2]int64{}, observed: map[string]M{}, chessObserved: map[string]*ChessGame{}}

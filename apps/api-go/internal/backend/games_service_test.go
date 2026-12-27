@@ -314,3 +314,48 @@ func TestGamesAtomicLastSeat(t *testing.T) {
 		t.Fatal("seat overwrite")
 	}
 }
+
+func TestGamePauseAndChessClocks(t *testing.T) {
+	s := M{"seats": []any{M{"id": "a", "left": false, "grace": 30000, "missingAt": 1000}, M{"id": "b", "left": false, "grace": 21000, "missingAt": 2000}}, "state": M{"deadline": 60000, "started": 500}, "pauseStarted": 1000}
+	gameReconcilePause(s, 3000)
+	if N(s["pausedUntil"]) != 23000 {
+		t.Fatal("earliest remaining grace")
+	}
+	for _, p := range gameSeats(s) {
+		p["missingAt"] = 0
+	}
+	gameReconcilePause(s, 10000)
+	if N(s["pausedUntil"]) != 0 || N(s["pauseStarted"]) != 0 || N(Obj(s["state"])["deadline"]) != 69000 || N(Obj(s["state"])["started"]) != 9500 {
+		t.Fatal("pause shifts deadlines and scoring time")
+	}
+	c := &ChessGame{Status: "playing", Position: InitialChess("standard"), Remaining: [2]int64{300000, 300000}, RunningSince: 1000}
+	chessCharge(c, 4750)
+	if c.Remaining[0] != 296250 {
+		t.Fatal("clock charge")
+	}
+	c.PausedUntil = 40000
+	chessCharge(c, 20000)
+	if c.Remaining[0] != 296250 {
+		t.Fatal("paused clock charged")
+	}
+	c.WhiteID = "a"
+	c.Missing = []string{"a"}
+	chessExpire(c, 40000)
+	if c.Status != "finished" || c.Result != "Black wins by disconnection" {
+		t.Fatal("disconnect expiry")
+	}
+	c = &ChessGame{Status: "playing", Position: InitialChess("standard"), Remaining: [2]int64{1, 300000}, RunningSince: 1000}
+	chessCharge(c, 1001)
+	if c.Result != "Black wins by timeout" {
+		t.Fatal("timeout")
+	}
+	c = &ChessGame{Status: "pending", OpenSeat: true, CreatedAt: 1000}
+	chessExpire(c, 600999)
+	if c.Status != "pending" {
+		t.Fatal("premature lobby expiry")
+	}
+	chessExpire(c, 601000)
+	if c.Status != "finished" || c.Result != "Challenge expired" {
+		t.Fatal("lobby expiry")
+	}
+}

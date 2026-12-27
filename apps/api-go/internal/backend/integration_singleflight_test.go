@@ -10,17 +10,14 @@ import (
 
 func flightRequest(f *revisionFlight, work func()) <-chan any {
 	done := make(chan any, 1)
-	go func() { defer func() { done <- recover() }(); f.run(work) }()
+	go func() { defer func() { done <- recover() }(); f.Run(work) }()
 	return done
 }
 func flightQueued(t *testing.T, f *revisionFlight, want uint64) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		f.mu.Lock()
-		got := f.requested
-		f.mu.Unlock()
-		if got >= want {
+		if f.Requested() >= want {
 			return
 		}
 		time.Sleep(time.Millisecond)
@@ -167,10 +164,7 @@ func TestIntegrationRevisionFlightFailureRejectsWaitersAndRecovers(t *testing.T)
 	for _, done := range queued {
 		flightResult(t, done, marker)
 	}
-	f.mu.Lock()
-	active, pending := f.active, len(f.waiters)
-	f.mu.Unlock()
-	if active || pending != 0 {
+	if !f.Idle() {
 		t.Fatal("failed refresh left stale active flight or waiters")
 	}
 	flightResult(t, flightRequest(&f, work), nil)
