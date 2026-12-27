@@ -62,6 +62,7 @@ export function useGameSound(silenced: boolean) {
       const source = context.createBufferSource(), gain = context.createGain();
       source.buffer = sample;
       gain.gain.value = 0.17 * level;
+      source.onended = () => { source.disconnect(); gain.disconnect(); };
       source.connect(gain).connect(context.destination);
       source.start();
       return;
@@ -73,6 +74,7 @@ export function useGameSound(silenced: boolean) {
       gain.gain.setValueAtTime(0.001 * level, start);
       gain.gain.exponentialRampToValueAtTime(0.055 * level, start + 0.008);
       gain.gain.exponentialRampToValueAtTime(0.001 * level, start + 0.1);
+      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
       oscillator.connect(gain).connect(context.destination);
       oscillator.start(start);
       oscillator.stop(start + 0.11);
