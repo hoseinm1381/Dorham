@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { createGoApp } from './go-harness';
-import { config } from '../apps/api/src/config';
+import { config } from './test-config';
 import { completeRecovery } from './browser/recovery-helper';
 
 // Run only through the guarded Windows wrapper, which backs up and restores the

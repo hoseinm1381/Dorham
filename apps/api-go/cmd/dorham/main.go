@@ -1,15 +1,16 @@
 package main
 
 import (
-	backend "dorham.local/backend/internal/backend"
 	"fmt"
-	"github.com/joho/godotenv"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+
+	backend "dorham.local/backend/internal/backend"
+	"github.com/joho/godotenv"
 )
 
 func main() {
@@ -21,12 +22,21 @@ func main() {
 	}()
 	_ = godotenv.Load()
 	c := backend.LoadConfig()
-	if len(os.Args) > 1 && os.Args[1] == "backup" {
-		if len(os.Args) != 3 {
-			panic("usage: dorham backup <new-private.sqlite>")
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "backup":
+			if len(os.Args) != 3 {
+				panic("usage: dorham backup <new-private.sqlite>")
+			}
+			backend.OfflineBackup(c, os.Args[2])
+			return
+		case "migrate":
+			db := backend.OpenDB(c)
+			dialect := db.Dialect
+			db.Close()
+			log.Printf("Schema ready (%s).", dialect)
+			return
 		}
-		backend.OfflineBackup(c, os.Args[2])
-		return
 	}
 	a := backend.NewApp(c)
 	defer a.Close()

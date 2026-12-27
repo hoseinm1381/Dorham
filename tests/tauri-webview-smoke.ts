@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { config } from '../apps/api/src/config';
+import { config } from './test-config';
 import { completeRecovery } from './browser/recovery-helper';
 import { createGoApp } from './go-harness';
 import { proveCaptureBridge } from './tauri-capture-bridge';
