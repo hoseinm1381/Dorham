@@ -10,7 +10,7 @@ import (
 )
 
 func TestGamesTypeScriptCompatibility(t *testing.T) {
-	data, e := os.ReadFile("games_contract_fixtures.json")
+	data, e := os.ReadFile("testdata/games_contract_fixtures.json")
 	if e != nil {
 		t.Fatal(e)
 	}

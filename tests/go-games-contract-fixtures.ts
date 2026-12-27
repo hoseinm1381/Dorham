@@ -36,5 +36,5 @@ for(const kind of ['four','domino','ludo','poker','drawing','telephone','words']
  const t=startEngine(kind,n,settings,1000);change(kind,t,0,{},61000,'timeout');
 }
 for(let i=0;i<400;i++){const deck=Array.from({length:52},(_,i)=>i).sort(()=>Math.random()-.5);const cards=deck.slice(0,5+i%3);fixtures.ranks.push({cards,expected:rankHand(cards)});}
-writeFileSync('apps/api-go/internal/backend/games_contract_fixtures.json',JSON.stringify(fixtures));
+writeFileSync('apps/api-go/internal/backend/testdata/games_contract_fixtures.json',JSON.stringify(fixtures));
 console.log(Object.fromEntries(Object.entries(fixtures).map(([k,v])=>[k,(v as any[]).length])));
