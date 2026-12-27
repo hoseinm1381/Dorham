@@ -16,5 +16,5 @@ func prepareSpeechCPU(_ *exec.Cmd, percent int) (*speechCPUGroup, func(), error)
 	}
 	return nil, func() {}, nil
 }
-func (g *speechCPUGroup) kill()      {}
+func (g *speechCPUGroup) kill()          {}
 func (g *speechCPUGroup) metrics() kit.M { return kit.M{"enabled": false} }

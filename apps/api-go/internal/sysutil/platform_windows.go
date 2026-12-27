@@ -34,7 +34,9 @@ func ProcessCPU() CPUUsage {
 	if windows.GetProcessTimes(windows.CurrentProcess(), &created, &ended, &kernel, &user) != nil {
 		return CPUUsage{}
 	}
-	micros := func(v windows.Filetime) int64 { return int64((uint64(v.HighDateTime)<<32 | uint64(v.LowDateTime)) / 10) }
+	micros := func(v windows.Filetime) int64 {
+		return int64((uint64(v.HighDateTime)<<32 | uint64(v.LowDateTime)) / 10)
+	}
 	return CPUUsage{User: micros(user), System: micros(kernel)}
 }
 

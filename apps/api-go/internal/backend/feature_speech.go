@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -392,7 +393,8 @@ func reservePlusSpeech(tx *DB, uid, text, month string) M {
 
 func (s *mediaSpeech) runPlus(job mediaSpeechJob) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			log.Printf("dorham: tts plus job panic: %v", r)
 			s.progress(job, 100, "finished")
 		}
 	}()

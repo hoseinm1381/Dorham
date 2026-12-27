@@ -232,7 +232,16 @@ func (h *Hub) valid(p *peer) {
 }
 func (h *Hub) DisconnectInvalid() {
 	for _, p := range h.snapshot() {
-		func() { defer func() { _ = recover() }(); h.valid(p) }()
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					if _, isAPI := r.(APIError); !isAPI {
+						log.Printf("dorham: hub session validation panic: %v", r)
+					}
+				}
+			}()
+			h.valid(p)
+		}()
 	}
 	h.checkDetachedVoice()
 }

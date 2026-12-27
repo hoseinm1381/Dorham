@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"dorham.local/backend/internal/gamesengine"
 	"strings"
 	"testing"
 )
@@ -61,11 +62,11 @@ func gamesTestCommand(g *Games, uid string, s M, kind string, action M) M {
 	return Obj(g.command(uid, S(s["id"]), gameTestVersion, b))
 }
 func TestGamesAllLobbiesPermissionsPrivacyAndIdempotency(t *testing.T) {
-	for kind, limit := range gameLimits {
+	for kind, limit := range gamesengine.Limits {
 		t.Run(kind, func(t *testing.T) {
 			g, _, _ := gamesTestFixture(t)
 			s := Obj(g.create("a", gameTestVersion, M{"requestId": ID(), "channelId": "voice", "kind": kind, "settings": M{"maxPlayers": limit[1]}}))
-			if S(s["status"]) != "waiting" || gi(s["players"]) != 1 || S(Obj(s["state"])["phase"]) != "lobby" {
+			if S(s["status"]) != "waiting" || gamesengine.Int(s["players"]) != 1 || S(Obj(s["state"])["phase"]) != "lobby" {
 				t.Fatal("waiting projection")
 			}
 			gamesExpectError(t, "CAPACITY", func() {
@@ -87,7 +88,7 @@ func TestGamesAllLobbiesPermissionsPrivacyAndIdempotency(t *testing.T) {
 				t.Fatal("start")
 			}
 			watch := Obj(g.View("e", S(s["id"]), gameTestVersion))
-			if gi(watch["self"]) != -1 || B(watch["canPlay"]) {
+			if gamesengine.Int(watch["self"]) != -1 || B(watch["canPlay"]) {
 				t.Fatal("spectator seat")
 			}
 			gamesExpectError(t, "FORBIDDEN", func() { gamesTestCommand(g, "e", s, "action", M{"type": "drop", "column": 0}) })
@@ -96,7 +97,7 @@ func TestGamesAllLobbiesPermissionsPrivacyAndIdempotency(t *testing.T) {
 			case "poker":
 				for _, h := range Arr(state["holes"]) {
 					for _, card := range Arr(h) {
-						if gi(card) != -1 {
+						if gamesengine.Int(card) != -1 {
 							t.Fatal("private poker card")
 						}
 					}
@@ -178,7 +179,7 @@ func TestGamesRetriesPauseBudgetRestartAndHostTransfer(t *testing.T) {
 	s = gamesTestCommand(g, "c", s, "join", nil)
 	gamesTestCommand(g, "b", s, "leave", nil)
 	s = Obj(g.View("c", S(s["id"]), gameTestVersion))
-	if S(s["hostId"]) != "c" || gi(s["players"]) != 1 {
+	if S(s["hostId"]) != "c" || gamesengine.Int(s["players"]) != 1 {
 		t.Fatal("host transfer")
 	}
 }
@@ -190,7 +191,7 @@ func TestChessVoiceSeatRetriesClockAndRestart(t *testing.T) {
 	}
 	*now += 20000
 	s = Obj(g.ChessView("a", S(s["id"])))
-	if gi(Arr(s["remaining"])[0]) != 300000 {
+	if gamesengine.Int(Arr(s["remaining"])[0]) != 300000 {
 		t.Fatal("pending clock charged")
 	}
 	body := M{"requestId": ID(), "revision": s["revision"], "kind": "join"}
@@ -254,7 +255,7 @@ func TestGamesBlocksVoiceAndConcurrentPrivateSubmissions(t *testing.T) {
 	for _, uid := range []string{"a", "b", "c"} {
 		s = Obj(g.command(uid, S(s["id"]), gameTestVersion, M{"requestId": ID(), "revision": revision, "kind": "action", "action": M{"type": "submit", "token": token, "text": "private-" + uid}}))
 	}
-	if gi(Obj(s["state"])["step"]) != 1 {
+	if gamesengine.Int(Obj(s["state"])["step"]) != 1 {
 		t.Fatal("concurrent token submissions stalled")
 	}
 	watch := Obj(g.View("d", S(s["id"]), gameTestVersion))
@@ -310,7 +311,7 @@ func TestGamesAtomicLastSeat(t *testing.T) {
 		t.Fatalf("%d last-seat claims succeeded", success)
 	}
 	s = Obj(g.View("a", S(s["id"]), gameTestVersion))
-	if gi(s["players"]) != 2 {
+	if gamesengine.Int(s["players"]) != 2 {
 		t.Fatal("seat overwrite")
 	}
 }
@@ -328,7 +329,7 @@ func TestGamePauseAndChessClocks(t *testing.T) {
 	if N(s["pausedUntil"]) != 0 || N(s["pauseStarted"]) != 0 || N(Obj(s["state"])["deadline"]) != 69000 || N(Obj(s["state"])["started"]) != 9500 {
 		t.Fatal("pause shifts deadlines and scoring time")
 	}
-	c := &ChessGame{Status: "playing", Position: InitialChess("standard"), Remaining: [2]int64{300000, 300000}, RunningSince: 1000}
+	c := &ChessGame{Status: "playing", Position: gamesengine.InitialChess("standard"), Remaining: [2]int64{300000, 300000}, RunningSince: 1000}
 	chessCharge(c, 4750)
 	if c.Remaining[0] != 296250 {
 		t.Fatal("clock charge")
@@ -344,7 +345,7 @@ func TestGamePauseAndChessClocks(t *testing.T) {
 	if c.Status != "finished" || c.Result != "Black wins by disconnection" {
 		t.Fatal("disconnect expiry")
 	}
-	c = &ChessGame{Status: "playing", Position: InitialChess("standard"), Remaining: [2]int64{1, 300000}, RunningSince: 1000}
+	c = &ChessGame{Status: "playing", Position: gamesengine.InitialChess("standard"), Remaining: [2]int64{1, 300000}, RunningSince: 1000}
 	chessCharge(c, 1001)
 	if c.Result != "Black wins by timeout" {
 		t.Fatal("timeout")

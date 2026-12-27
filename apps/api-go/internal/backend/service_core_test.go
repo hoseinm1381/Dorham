@@ -424,8 +424,8 @@ func TestCoreCloudflareTURNBoundedSingleFlightAndSafeFailure(t *testing.T) {
 	}))
 	defer server.Close()
 	turn := NewCloudflareTurn("fixture", "fixture-secret")
-	turn.baseURL = server.URL
-	turn.client = server.Client()
+	turn.BaseURL = server.URL
+	turn.HTTPClient = server.Client()
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
@@ -447,7 +447,7 @@ func TestCoreCloudflareTURNBoundedSingleFlightAndSafeFailure(t *testing.T) {
 	}))
 	defer bad.Close()
 	turn = NewCloudflareTurn("fixture", "super-secret")
-	turn.baseURL = bad.URL
-	turn.client = bad.Client()
+	turn.BaseURL = bad.URL
+	turn.HTTPClient = bad.Client()
 	coreWantError(t, "TURN_UNAVAILABLE", func() { turn.ForUser("u") })
 }

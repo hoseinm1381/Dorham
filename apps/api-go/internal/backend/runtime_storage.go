@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"dorham.local/backend/internal/sysutil"
 	"fmt"
 	"strings"
 )
@@ -78,7 +79,7 @@ func (d *DB) TunePageCache() {
 	if d.conn == nil || d.stats == nil {
 		return
 	}
-	host, service, ok := cacheMemoryHeadroom()
+	host, service, ok := sysutil.MemoryHeadroom()
 	current := d.stats.cacheMiB.Load()
 	budget := pageCacheBudget(host, service, ok, current)
 	if budget != current {

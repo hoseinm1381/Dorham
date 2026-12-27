@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"dorham.local/backend/internal/gamesengine"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -8,31 +9,31 @@ import (
 )
 
 type ChessGame struct {
-	ChannelID    *string          `json:"channelId"`
-	OpenSeat     bool             `json:"openSeat"`
-	ID           string           `json:"id"`
-	ServerID     string           `json:"serverId"`
-	WhiteID      string           `json:"whiteId"`
-	BlackID      *string          `json:"blackId"`
-	WhiteName    string           `json:"whiteName"`
-	BlackName    string           `json:"blackName"`
-	Difficulty   *string          `json:"difficulty"`
-	Status       string           `json:"status"`
-	Position     ChessPosition    `json:"position"`
-	Revision     int64            `json:"revision"`
-	Minutes      int              `json:"minutes"`
-	Increment    int              `json:"increment"`
-	Remaining    [2]int64         `json:"remaining"`
-	RunningSince int64            `json:"runningSince"`
-	PausedUntil  int64            `json:"pausedUntil"`
-	Missing      []string         `json:"missing"`
-	MissingAt    map[string]int64 `json:"missingAt"`
-	Grace        [2]int64         `json:"grace"`
-	Result       any              `json:"result"`
-	DrawBy       *string          `json:"drawBy"`
-	CreatedAt    int64            `json:"createdAt"`
-	UpdatedAt    int64            `json:"updatedAt"`
-	Log          []string         `json:"log"`
+	ChannelID    *string                   `json:"channelId"`
+	OpenSeat     bool                      `json:"openSeat"`
+	ID           string                    `json:"id"`
+	ServerID     string                    `json:"serverId"`
+	WhiteID      string                    `json:"whiteId"`
+	BlackID      *string                   `json:"blackId"`
+	WhiteName    string                    `json:"whiteName"`
+	BlackName    string                    `json:"blackName"`
+	Difficulty   *string                   `json:"difficulty"`
+	Status       string                    `json:"status"`
+	Position     gamesengine.ChessPosition `json:"position"`
+	Revision     int64                     `json:"revision"`
+	Minutes      int                       `json:"minutes"`
+	Increment    int                       `json:"increment"`
+	Remaining    [2]int64                  `json:"remaining"`
+	RunningSince int64                     `json:"runningSince"`
+	PausedUntil  int64                     `json:"pausedUntil"`
+	Missing      []string                  `json:"missing"`
+	MissingAt    map[string]int64          `json:"missingAt"`
+	Grace        [2]int64                  `json:"grace"`
+	Result       any                       `json:"result"`
+	DrawBy       *string                   `json:"drawBy"`
+	CreatedAt    int64                     `json:"createdAt"`
+	UpdatedAt    int64                     `json:"updatedAt"`
+	Log          []string                  `json:"log"`
 }
 
 func chessString(p *string) string {
@@ -63,10 +64,10 @@ func chessCharge(c *ChessGame, now int64) {
 	c.RunningSince = now
 	if c.Remaining[color] == 0 {
 		c.Status = "finished"
-		if c.Position.Mode == "standard" && !chessCanMate(c.Position, 1-color) {
+		if c.Position.Mode == "standard" && !gamesengine.ChessCanMate(c.Position, 1-color) {
 			c.Result = "Draw by insufficient material"
 		} else {
-			c.Result = chessWinner(1-color, "timeout")
+			c.Result = gamesengine.ChessWinner(1-color, "timeout")
 		}
 	}
 }
@@ -90,7 +91,7 @@ func chessExpire(c *ChessGame, now int64) {
 			if len(c.Missing) > 0 && c.Missing[0] == c.WhiteID {
 				color = 1
 			}
-			c.Result = chessWinner(color, "disconnection")
+			c.Result = gamesengine.ChessWinner(color, "disconnection")
 		}
 	} else {
 		chessCharge(c, now)
@@ -140,12 +141,12 @@ func (g *Games) chessView(uid, id string) M {
 		chessCharge(c, now)
 		ownTurn := (c.Position.Turn == 0 && uid == c.WhiteID) || (c.Position.Turn == 1 && uid == chessString(c.BlackID))
 		voice := c.ChannelID == nil || tx.One("SELECT user_id FROM voice_members WHERE user_id=? AND channel_id=?", uid, chessString(c.ChannelID)) != nil
-		actions := []ChessAction{}
+		actions := []gamesengine.ChessAction{}
 		if c.Status == "playing" && c.PausedUntil == 0 && ownTurn && voice {
-			actions = LegalChess(c.Position)
+			actions = gamesengine.LegalChess(c.Position)
 		}
 		m := Obj(Parse(JSON(c)))
-		return Merge(m, M{"serverNow": now, "actions": actions, "canPlay": c.OpenSeat && c.Status == "pending" && c.BlackID == nil && uid != c.WhiteID && voice && c.PausedUntil == 0, "check": chessCheck(c.Position, c.Position.Turn), "canClaimDraw": c.Position.Mode == "standard" && (c.Position.Half >= 100 || chessRepetition(c.Position) >= 3)})
+		return Merge(m, M{"serverNow": now, "actions": actions, "canPlay": c.OpenSeat && c.Status == "pending" && c.BlackID == nil && uid != c.WhiteID && voice && c.PausedUntil == 0, "check": gamesengine.ChessCheck(c.Position, c.Position.Turn), "canClaimDraw": c.Position.Mode == "standard" && (c.Position.Half >= 100 || gamesengine.ChessRepetition(c.Position) >= 3)})
 	}).(M)
 }
 func (g *Games) ChessList(uid, channel string) any {
@@ -171,7 +172,7 @@ func (g *Games) chessServerList(uid, server string) any {
 func (g *Games) chessCreate(uid string, b M) any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	validateChessCreate(b)
+	gamesengine.ValidateChessCreate(b)
 	r := Obj(g.a.Service.Mutate(uid, S(b["requestId"]), "chess.create", b, func(tx *DB) any {
 		Check(!g.busy(tx, uid, ""), 409, "CAPACITY", "Finish or leave your existing game first.")
 		server, channel, opponent := S(b["serverId"]), S(b["channelId"]), S(b["opponentId"])
@@ -208,8 +209,8 @@ func (g *Games) chessCreate(uid string, b M) any {
 		if opponent != "" || B(b["openSeat"]) {
 			status = "pending"
 		}
-		minutes := gi(b["minutes"])
-		c := &ChessGame{ChannelID: chessPtr(channel), OpenSeat: B(b["openSeat"]), ID: ID(), ServerID: server, WhiteID: uid, BlackID: chessPtr(opponent), WhiteName: names[0], BlackName: name, Difficulty: chessPtr(S(b["difficulty"])), Status: status, Position: InitialChess(S(b["mode"])), Revision: 1, Minutes: minutes, Increment: gi(b["increment"]), Remaining: [2]int64{int64(minutes) * 60000, int64(minutes) * 60000}, RunningSince: now, Missing: []string{}, MissingAt: map[string]int64{}, Grace: [2]int64{30000, 30000}, CreatedAt: now, UpdatedAt: now, Log: []string{}}
+		minutes := gamesengine.Int(b["minutes"])
+		c := &ChessGame{ChannelID: chessPtr(channel), OpenSeat: B(b["openSeat"]), ID: ID(), ServerID: server, WhiteID: uid, BlackID: chessPtr(opponent), WhiteName: names[0], BlackName: name, Difficulty: chessPtr(S(b["difficulty"])), Status: status, Position: gamesengine.InitialChess(S(b["mode"])), Revision: 1, Minutes: minutes, Increment: gamesengine.Int(b["increment"]), Remaining: [2]int64{int64(minutes) * 60000, int64(minutes) * 60000}, RunningSince: now, Missing: []string{}, MissingAt: map[string]int64{}, Grace: [2]int64{30000, 30000}, CreatedAt: now, UpdatedAt: now, Log: []string{}}
 		tx.Run("DELETE FROM chess_games WHERE id IN (SELECT id FROM chess_games WHERE status='finished' ORDER BY updated_at DESC LIMIT 10000 OFFSET 999)")
 		g.chessSave(tx, c)
 		return M{"id": c.ID}
@@ -223,7 +224,7 @@ func (g *Games) chessCreate(uid string, b M) any {
 func (g *Games) chessCommand(uid, id string, b M) any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	validateChessCommand(b)
+	gamesengine.ValidateChessCommand(b)
 	g.a.Service.Mutate(uid, S(b["requestId"]), "chess.command", Merge(M{"id": id}, b), func(tx *DB) any {
 		c := g.chessLoad(tx, id)
 		g.chessAllowed(tx, uid, c)
@@ -274,7 +275,7 @@ func (g *Games) chessCommand(uid, id string, b M) any {
 			if uid == c.WhiteID {
 				color = 1
 			}
-			c.Result = chessWinner(color, "resignation")
+			c.Result = gamesengine.ChessWinner(color, "resignation")
 		} else {
 			Check(c.PausedUntil == 0, 409, "PAUSED", "Waiting for reconnection.")
 			chessCharge(c, now)
@@ -283,7 +284,7 @@ func (g *Games) chessCommand(uid, id string, b M) any {
 			case "action":
 				Check(ownTurn, 403, "WRONG_TURN", "Wait for your turn.")
 				Check(b["action"] != nil, 400, "INVALID_REQUEST", "Choose a move.")
-				var a ChessAction
+				var a gamesengine.ChessAction
 				gameDecode(b["action"], &a)
 				g.chessMove(c, a)
 			case "offerDraw":
@@ -297,7 +298,7 @@ func (g *Games) chessCommand(uid, id string, b M) any {
 				Check(c.DrawBy != nil && *c.DrawBy != uid, 400, "INVALID_REQUEST", "That match action is unavailable.")
 				c.DrawBy = nil
 			case "claimDraw":
-				Check(ownTurn && c.Position.Mode == "standard" && (c.Position.Half >= 100 || chessRepetition(c.Position) >= 3), 400, "INVALID_REQUEST", "That match action is unavailable.")
+				Check(ownTurn && c.Position.Mode == "standard" && (c.Position.Half >= 100 || gamesengine.ChessRepetition(c.Position) >= 3), 400, "INVALID_REQUEST", "That match action is unavailable.")
 				c.Status = "finished"
 				c.Result = "Draw claimed by rule"
 			default:
@@ -314,22 +315,22 @@ func (g *Games) chessCommand(uid, id string, b M) any {
 	}
 	return g.chessView(uid, id)
 }
-func (g *Games) chessMove(c *ChessGame, a ChessAction) {
+func (g *Games) chessMove(c *ChessGame, a gamesengine.ChessAction) {
 	color := c.Position.Turn
-	c.Position = ApplyChess(c.Position, a)
+	c.Position = gamesengine.ApplyChess(c.Position, a)
 	c.Remaining[color] += int64(c.Increment) * 1000
 	c.DrawBy = nil
 	entry := ""
 	if a.Buy != "" {
-		entry = strings.ToUpper(a.Buy) + " @ " + chessSquare(a.To)
+		entry = strings.ToUpper(a.Buy) + " @ " + gamesengine.ChessSquare(a.To)
 	} else {
-		entry = chessSquare(*a.From) + "–" + chessSquare(a.To)
+		entry = gamesengine.ChessSquare(*a.From) + "–" + gamesengine.ChessSquare(a.To)
 		if a.Promotion != "" {
 			entry += "=" + strings.ToUpper(a.Promotion)
 		}
 	}
 	c.Log = append(c.Log, entry)
-	if result := chessOutcome(c.Position); result != nil {
+	if result := gamesengine.ChessOutcome(c.Position); result != nil {
 		c.Status = "finished"
 		c.Result = result
 	}
@@ -489,7 +490,7 @@ func (g *Games) chessChanged(id string) {
 				}
 				chessExpire(c, g.now())
 				if c.Status == "playing" {
-					if a := chessAI(c.Position, *c.Difficulty); a != nil {
+					if a := gamesengine.ChessAI(c.Position, *c.Difficulty); a != nil {
 						chessCharge(c, g.now())
 						if c.Status == "playing" {
 							g.chessMove(c, *a)

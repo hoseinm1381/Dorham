@@ -147,7 +147,10 @@ func mediaHashReader(f *os.File) (string, []byte, error) {
 }
 func mediaSafe(fn func()) (ok bool) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			if _, isAPI := r.(APIError); !isAPI {
+				log.Printf("dorham: media background panic: %v", r)
+			}
 			ok = false
 		}
 	}()

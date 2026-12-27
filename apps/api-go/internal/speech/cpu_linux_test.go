@@ -3,9 +3,9 @@
 package speech
 
 import (
-	"dorham.local/backend/internal/kit"
 	"bytes"
 	"crypto/sha256"
+	"dorham.local/backend/internal/kit"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"

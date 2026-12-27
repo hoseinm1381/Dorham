@@ -397,4 +397,3 @@ func (m *Music) command(r *Request) any {
 	}
 	return out
 }
-

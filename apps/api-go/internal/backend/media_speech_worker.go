@@ -3,6 +3,7 @@ package backend
 import (
 	"bufio"
 	"bytes"
+	"dorham.local/backend/internal/sysutil"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -61,7 +62,7 @@ func (w *mediaSpeechWorker) launch() error {
 		}
 		cmd = exec.Command(python, "-u", worker)
 	}
-	mediaHideWindow(cmd)
+	sysutil.HideWindow(cmd)
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
 	}
@@ -313,7 +314,7 @@ const speechMemoryNotice = "TTS was unloaded to free server memory. Speech will 
 func (w *mediaSpeechWorker) memorySafeLocked(launch bool) bool {
 	read := w.memory
 	if read == nil {
-		read = cacheMemoryHeadroom
+		read = sysutil.MemoryHeadroom
 	}
 	host, service, ok := read()
 	if !ok {

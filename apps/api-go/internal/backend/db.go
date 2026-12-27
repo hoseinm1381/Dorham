@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"log"
 	_ "modernc.org/sqlite"
 	"os"
 	"path/filepath"
@@ -400,7 +401,11 @@ func (d *DB) migrate() {
 			if v == 3 {
 				for _, r := range tx.All("SELECT response FROM mutations WHERE operation='invite.create' ORDER BY created_at DESC LIMIT 5000") {
 					func() {
-						defer func() { _ = recover() }()
+						defer func() {
+							if r := recover(); r != nil {
+								log.Printf("dorham: skipping unreadable legacy invite mutation in migration v3: %v", r)
+							}
+						}()
 						code := Str(Obj(Parse(Str(r, "response"))), "code")
 						if len(code) >= 10 && len(code) <= 100 {
 							tx.Run("UPDATE invites SET code=? WHERE hash=? AND expires_at>? AND remaining>0", code, Hash(code), Now())

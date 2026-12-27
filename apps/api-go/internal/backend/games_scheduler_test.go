@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"dorham.local/backend/internal/gamesengine"
 	"runtime"
 	"testing"
 	"time"
@@ -20,13 +21,13 @@ func TestGamesSchedulerHeavyAlbumWakesUseCompactMetadata(t *testing.T) {
 	}
 	s = gamesTestCommand(g, "a", s, "start", nil)
 	id := S(s["id"])
-	picture := gamePicture()
+	picture := gamesengine.GamePicture()
 	for stroke := 0; stroke < 10; stroke++ {
 		points := []any{}
 		for point := 0; point < 100; point++ {
 			points = append(points, []any{1000, 1000})
 		}
-		gameStroke(picture, M{"color": "#20232b", "width": 7, "points": points})
+		gamesengine.GameStroke(picture, M{"color": "#20232b", "width": 7, "points": points})
 	}
 	albums, pictures := []any{}, []any{}
 	for seat := 0; seat < 8; seat++ {

@@ -13,6 +13,7 @@ flowchart TD
     BACKEND --> SYS["internal/sysutil"]
     BACKEND --> GAMES["internal/gamesengine"]
     BACKEND --> SPEECH["internal/speech"]
+    BACKEND --> TURN["internal/turn"]
     SPEECH --> PY["deployment/tts-worker.py"]
     BACKEND --> DB["SQLite / Postgres"]
     BACKEND --> LK["LiveKit SFU"]
@@ -27,6 +28,7 @@ flowchart TD
 | `internal/sysutil` | OS-conditional helpers (`FreeBytes`, `FileVersion`, `HideWindow`, `MemoryHeadroom`, `ProcessAlive/CPU/RSS`) | Isolates `linux` / `windows` / `!windows` build tags |
 | `internal/gamesengine` | Pure stateless rules for Chess, Poker, Domino, Ludo, Four, Drawing, Telephone, Words, and Quick Games | Zero DB/HTTP/Socket coupling; has isolated `testdata/` contract suite |
 | `internal/speech` | Linux cgroup v2 CPU isolation for the TTS Python worker | Prevents TTS synthesis from starving live voice |
+| `internal/turn` | Typed Cloudflare TURN credential client with bounded single-flight cache | Explicit `error` return (`ErrUnavailable`), never leaks credentials |
 | `internal/backend` | HTTP router, Auth/Sessions, Core Services, Socket.IO Hub, Voice/SFU, Attachments/Images, Music, TTS Orchestration | See file layout below |
 
 ---
@@ -38,11 +40,11 @@ flowchart TD
 - **Core Domain Services:** `service.go`, `service_servers.go`, `service_messages.go`, `service_message_navigation.go`, `service_voice.go`, `service_moderation.go`, `service_turn.go`, `service_receipts.go`, `core_routes.go`, `core_reactions.go`, `direct_calls.go`, `notifications.go`, `channel_discovery.go`
 - **Realtime Hub (Socket.IO v4):** `hub.go` (connection lifecycle, presence, notifications) + `hub_dispatch.go` (inbound event routing, WebRTC signaling, latency probes)
 - **Screen Sharing & Control:** `share_audience.go`, `share_control.go`, `share_pointer.go`, `share_preview.go`, `voice_recovery.go`
-- **Media & Attachments:** `media.go`, `media_attachments.go`, `media_images.go`, `media_thumbnail.go`, `media_transfers.go`, `media_sfu.go`, `media_screen_relay.go`
+- **Media & Attachments:** `media.go`, `media_attachments.go`, `media_attachments_helpers.go`, `media_images.go`, `media_thumbnail.go`, `media_transfers.go`, `media_sfu.go`, `media_screen_relay.go`
 - **TTS / Speech:** `media_speech.go` (queue, cooldowns, audience, HTTP clips) + `media_speech_worker.go` (Python subprocess lifecycle & NDJSON IPC) + `media_speech_cache.go` + `feature_speech.go` + `feature_speech_realtime.go` + `feature_speech_meter.go`
 - **Music:** `music.go`, `music_controls.go` (HTTP/auth commands), `music_queue.go` (queue fairness & playlists), `music_library.go`, `music_schedule.go`, `music_worker.go`, `music_members.go`
 - **Features & Soundboard:** `features.go`, `feature_catalog.go`, `feature_soundboard.go`, `feature_soundboard_seed.go`, `client_features.go`
-- **Games Wiring:** `games_service.go`, `chess_service.go`, `game_deltas.go`, `games_engine_bridge.go`
+- **Games Wiring:** `games_service.go`, `games_commands.go`, `chess_service.go`, `game_deltas.go`
 
 ---
 

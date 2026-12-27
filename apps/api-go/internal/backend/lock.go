@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"dorham.local/backend/internal/sysutil"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ func (a *App) acquireLock() {
 		if e != nil || pid <= 0 {
 			panic(fmt.Errorf("invalid instance.lock: verify the previous server before removing it"))
 		}
-		if processAlive(pid) {
+		if sysutil.ProcessAlive(pid) {
 			panic(fmt.Errorf("another server already owns this data directory"))
 		}
 		if e = os.Remove(a.lockPath); e != nil {

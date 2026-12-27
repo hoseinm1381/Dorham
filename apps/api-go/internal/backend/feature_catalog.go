@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"crypto/sha256"
+	"dorham.local/backend/internal/sysutil"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -304,7 +305,7 @@ func (a *App) uploadCatalog(r *Request, admin bool) any {
 		if slot > 0 {
 			freeSlot = slot
 		}
-		freeBytes, diskErr := mediaFreeBytes(a.C.DataDir)
+		freeBytes, diskErr := sysutil.FreeBytes(a.C.DataDir)
 		Check(diskErr == nil && freeBytes-int64(len(data)) >= int64(a.C.UploadReserveMiB)*mediaMiB, 507, "CATALOG_STORAGE", "Catalog storage is below its disk reserve.")
 		catalogPutFile(filepath.Join(a.C.DataDir, "catalog"), digest, data)
 		id := ID()

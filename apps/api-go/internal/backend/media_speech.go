@@ -2,6 +2,7 @@ package backend
 
 import (
 	"errors"
+	"log"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -291,7 +292,8 @@ func (s *mediaSpeech) loop() {
 func (s *mediaSpeech) run(job mediaSpeechJob) {
 	defer func() { s.progress(job, 100, "finished") }()
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			log.Printf("dorham: tts job panic: %v", r)
 			s.mu.Lock()
 			closed := s.closed
 			s.mu.Unlock()
@@ -479,4 +481,3 @@ func (m *Media) registerSpeech() {
 		return nil
 	})
 }
-

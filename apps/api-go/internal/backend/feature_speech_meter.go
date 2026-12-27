@@ -69,8 +69,8 @@ func tokenBreakdownMatches(details speechTokenDetails, total int64) bool {
 func recordSpeechMeter(db *DB, uid, month, model string, realtime bool, usage *speechTokenUsage) {
 	// A storage error in the usage meter should never interrupt speech playback.
 	defer func() {
-		if recover() != nil {
-			log.Print("dorham: could not record TTS Plus usage")
+		if r := recover(); r != nil {
+			log.Printf("dorham: could not record TTS Plus usage: %v", r)
 		}
 	}()
 	var reported, priced, input, output, cost int64
