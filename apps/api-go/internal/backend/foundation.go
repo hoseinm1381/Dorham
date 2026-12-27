@@ -1,6 +1,22 @@
 package backend
 
-import "dorham.local/backend/internal/kit"
+import (
+	"fmt"
+
+	"dorham.local/backend/internal/kit"
+)
+
+func safePanicSummary(v any) string {
+	switch e := v.(type) {
+	case APIError:
+		return e.Code
+	case *APIError:
+		if e != nil {
+			return e.Code
+		}
+	}
+	return fmt.Sprintf("%T", v)
+}
 
 type M = kit.M
 type Rows = kit.Rows

@@ -70,7 +70,7 @@ func recordSpeechMeter(db *DB, uid, month, model string, realtime bool, usage *s
 	// A storage error in the usage meter should never interrupt speech playback.
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("dorham: could not record TTS Plus usage: %v", r)
+			log.Printf("dorham: could not record TTS Plus usage: %s", safePanicSummary(r))
 		}
 	}()
 	var reported, priced, input, output, cost int64

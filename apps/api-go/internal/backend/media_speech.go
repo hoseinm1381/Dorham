@@ -293,7 +293,7 @@ func (s *mediaSpeech) run(job mediaSpeechJob) {
 	defer func() { s.progress(job, 100, "finished") }()
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("dorham: tts job panic: %v", r)
+			log.Printf("dorham: tts job panic: %s", safePanicSummary(r))
 			s.mu.Lock()
 			closed := s.closed
 			s.mu.Unlock()

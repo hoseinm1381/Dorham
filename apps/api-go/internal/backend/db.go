@@ -403,7 +403,7 @@ func (d *DB) migrate() {
 					func() {
 						defer func() {
 							if r := recover(); r != nil {
-								log.Printf("dorham: skipping unreadable legacy invite mutation in migration v3: %v", r)
+								log.Printf("dorham: skipping unreadable legacy invite mutation in migration v3: %s", safePanicSummary(r))
 							}
 						}()
 						code := Str(Obj(Parse(Str(r, "response"))), "code")

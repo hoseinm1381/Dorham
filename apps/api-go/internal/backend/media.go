@@ -144,7 +144,7 @@ func mediaSafe(fn func()) (ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			if _, isAPI := r.(APIError); !isAPI {
-				log.Printf("dorham: media background panic: %v", r)
+				log.Printf("dorham: media background panic: %s", safePanicSummary(r))
 			}
 			ok = false
 		}
