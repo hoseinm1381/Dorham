@@ -69,7 +69,9 @@ function shareAudioLabel(screen: RemoteScreen) {
 
 export function GamingVoice(p: Props) {
   const android = Capacitor.getPlatform() === 'android';
-  const [selected, setSelected] = useState<string[]>([]), [previewClosed, setPreviewClosed] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]), [previewClosedLease, setPreviewClosedLease] = useState<string | null>(null);
+  const previewClosed = Boolean(p.localScreen?.leaseId && previewClosedLease === p.localScreen.leaseId);
+  const setPreviewClosed = (closed: boolean) => setPreviewClosedLease(closed && p.localScreen?.leaseId ? p.localScreen.leaseId : null);
   const [layout, setLayout] = useState<'grid' | 'focus'>('grid'), [focusId, setFocusId] = useState<string>(), [focusedUser, setFocusedUser] = useState<string>();
   const [showMembers, setShowMembers] = useState(true), [replaceWith, setReplaceWith] = useState<string>();
   const [selectionBusy, setSelectionBusy] = useState(false);
@@ -79,7 +81,8 @@ export function GamingVoice(p: Props) {
   const [miniId, setMiniId] = useState<string>(), [pointerBusy, setPointerBusy] = useState(false);
   const selectedRef = useRef(selected); selectedRef.current = selected;
   const own = p.room.shares.find(s => s.userId === p.userId), previewSelected = p.previewOwn && !previewClosed, showOwn = previewSelected && Boolean(own && p.localScreen);
-  const mini = selected.length === 1 && selected[0] === miniId && !showOwn;
+  const effectiveMiniId = miniId && selected.includes(miniId) ? miniId : undefined;
+  const mini = selected.length === 1 && selected[0] === effectiveMiniId && !showOwn;
   const active = (selected.length > 0 || showOwn) && !mini;
   const focusedStream = selected.includes(focusId || '') ? focusId : selected[0];
   const primaryStream = showOwn && (focusId === own?.id || !focusedStream) ? own?.id : focusedStream;
@@ -88,8 +91,10 @@ export function GamingVoice(p: Props) {
     [selected, p.screens, p.room.shares],
   );
   const watchingKey = watchingIds.join('\n');
-  useEffect(() => { p.watching(watchingKey ? watchingKey.split('\n') : []); }, [p.watching, watchingKey]);
-  useEffect(() => () => p.watching([]), [p.watching]);
+  useEffect(() => {
+    p.watching(watchingKey ? watchingKey.split('\n') : []);
+    return () => p.watching([]);
+  }, [p.watching, watchingKey]);
   async function stopWatching(id: string) {
     const share = p.room.shares.find(s => s.id === id);
     if (share) await p.transport?.subscribe(share, false);
@@ -107,6 +112,7 @@ export function GamingVoice(p: Props) {
   async function closeViewer() {
     setPreviewClosed(true);
     setStreamListOpen(false);
+    setCallControlsOpen(false);
     setReplaceWith(undefined);
     await updateSelection(async () => { for (const id of selectedRef.current) await stopWatching(id); });
   }
@@ -127,8 +133,10 @@ export function GamingVoice(p: Props) {
     setMiniId(focusedStream);
     void updateSelection(async () => { for (const id of selectedRef.current) if (id !== focusedStream) await stopWatching(id); });
   }, [p.navigation, p.returnSignal, selectionBusy, focusedStream]);
-  useEffect(() => { setPreviewClosed(false); }, [p.localScreen?.leaseId]);
-  useEffect(() => { p.viewer(active); }, [active]);
+  useEffect(() => {
+    p.viewer(active);
+    return () => p.viewer(false);
+  }, [active]);
   useEffect(() => {
     if (!android || !active) return;
     const back = (event: Event) => {
@@ -140,15 +148,12 @@ export function GamingVoice(p: Props) {
     window.addEventListener('dorham-back', back, true);
     return () => window.removeEventListener('dorham-back', back, true);
   }, [android, active, streamListOpen, p.error]);
-  useEffect(() => { if (!active) { setStreamListOpen(false); setCallControlsOpen(false); } }, [active]);
   useEffect(() => {
     setSelected(old => {
       const next = old.filter(id => p.room.shares.some(s => s.id === id));
       return next.length === old.length ? old : next;
     });
   }, [p.room.shares]);
-  useEffect(() => { if (miniId && !selected.includes(miniId)) setMiniId(undefined); }, [selected, miniId]);
-  useEffect(() => () => { p.viewer(false); }, []);
   function watch(share: Share, mode: 'only' | 'add', replace?: string) {
     const current = selectedRef.current;
     if (updatingSelection.current || !p.transport) return;
@@ -206,11 +211,19 @@ export function GamingVoice(p: Props) {
   const closeChatRef = useRef(p.closeChat);
   closeChatRef.current = p.closeChat;
   useEffect(() => { if (focused) closeChatRef.current(); }, [focused]);
-  const [controlsVisible, setControlsVisible] = useState(false);
+  const controlsScope = `${active}:${p.navigation ?? ''}`;
+  const [controlsVisibleScope, setControlsVisibleScope] = useState<string | null>(null);
+  const controlsVisible = controlsVisibleScope === controlsScope;
+  const setControlsVisible = (next: boolean | ((prev: boolean) => boolean)) => {
+    setControlsVisibleScope(prev => {
+      const currentlyVisible = prev === controlsScope;
+      const value = typeof next === 'function' ? next(currentlyVisible) : next;
+      return value ? controlsScope : null;
+    });
+  };
   const shareListButton = useRef<HTMLButtonElement>(null);
   const [interaction, setInteraction] = useState(0);
   const stage = useRef<HTMLElement>(null);
-  useEffect(() => { setControlsVisible(false); }, [active, p.navigation]);
   useEffect(() => {
     if (!focused || !controlsVisible || streamListOpen || callControlsOpen || p.chatOpen) return;
     const timer = setTimeout(() => {

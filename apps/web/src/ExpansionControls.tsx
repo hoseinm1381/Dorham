@@ -68,17 +68,24 @@ export function FileComposer({ conversationId, files, change, error, androidPick
     return () => window.removeEventListener('dorham-upload-state', listener);
   }, [transferKey, scope, conversationId]);
   useEffect(() => () => { if (picture) URL.revokeObjectURL(picture.url); }, [picture]);
+  const chooseRef = useRef(choose);
+  chooseRef.current = choose;
   useEffect(() => {
     const composer = element.current?.closest('.composer-wrap');
     const paste = (event: Event) => {
       const e = event as ClipboardEvent;
       if (!(e.target instanceof HTMLTextAreaElement) || e.target.disabled) return;
-      const item = [...(e.clipboardData?.items || [])].find(item => item.kind === 'file' && /^image\/(png|jpeg|webp|gif)$/.test(item.type));
-      const file = item?.getAsFile(); if (!file) return;
-      e.preventDefault(); void choose(file);
+      const item = [...(e.clipboardData?.items || [])].find(
+        entry => entry.kind === 'file' && /^image\/(png|jpeg|webp|gif)$/.test(entry.type),
+      );
+      const file = item?.getAsFile();
+      if (!file) return;
+      e.preventDefault();
+      void chooseRef.current(file);
     };
-    composer?.addEventListener('paste', paste); return () => composer?.removeEventListener('paste', paste);
-  });
+    composer?.addEventListener('paste', paste);
+    return () => composer?.removeEventListener('paste', paste);
+  }, []);
   function transfer(file: File, draft: UploadDraft = { file, requestId: crypto.randomUUID() }) {
     if (storageScope() !== scope || activeUploads.has(transferKey)) return;
     const controller = new AbortController(); setAbort(controller); setBusy(true); setPicture(null);
@@ -274,7 +281,19 @@ export function MessageAttachments({ files, conversation, error }: { files?: Att
 export function Tags({ tags }: { tags?: Tag[] }) { return <span className="user-tags">{tags?.map(t => <span key={t.id} style={{ borderColor: t.color }} dir="auto">{t.name}</span>)}</span>; }
 export function VoicePolicy({ channel, refresh, error }: { channel: Channel; refresh: () => Promise<void>; error: (e: unknown) => void }) {
   const [locked, setLocked] = useState(Boolean(channel.locked)), [limit, setLimit] = useState(channel.userLimit || 16), [mode, setMode] = useState(channel.tagMode || 'ANY'), [required, setRequired] = useState<string[]>(channel.requiredTags || []), [tags, setTags] = useState<Tag[]>([]);
-  useEffect(() => { void request(`/servers/${channel.serverId}/tags`).then(v => setTags(v.tags)).catch(error); }, [channel.serverId]);
+  useEffect(() => {
+    let active = true;
+    void request(`/servers/${channel.serverId}/tags`)
+      .then(v => {
+        if (active) setTags(v.tags);
+      })
+      .catch(cause => {
+        if (active) error(cause);
+      });
+    return () => {
+      active = false;
+    };
+  }, [channel.serverId]);
   if (channel.kind !== 'voice' || !channel.permissions.manageChannels) return null;
   return <form className="settings-voice-policy" onSubmit={e => { e.preventDefault(); void request(`/voice/${channel.id}/policy`, { locked, userLimit: limit, tagMode: mode, requiredTags: required }, 'PATCH').then(refresh).catch(error); }}><label className="check-row"><input type="checkbox" checked={locked} onChange={e => setLocked(e.target.checked)}/>{tr("Lock new joins")}</label><label>{tr("User limit")}<input type="number" min={1} max={16} required value={limit} onChange={e => setLimit(Number(e.target.value))}/></label><label>{tr("Required tags")}<select value={mode} onChange={e => setMode(e.target.value as typeof mode)}><option value="ANY">{tr("Any selected tag")}</option><option value="ALL">{tr("All selected tags")}</option></select></label>{tags.map(t => <label className="check-row" key={t.id}><input type="checkbox" checked={required.includes(t.id)} onChange={e => setRequired(old => e.target.checked ? [...old, t.id] : old.filter(id => id !== t.id))}/>{t.name}</label>)}<p>{tr("No selected tags means normal role permissions apply. Owners retain access. Removing a required member tag disconnects that member immediately.")}</p><button className="secondary">{tr("Save voice settings")}</button></form>;
 }

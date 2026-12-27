@@ -169,8 +169,15 @@ function CatchUp({ snapshot, places, open, flag }: { snapshot: Snapshot; places:
 function Alerts({snapshot,scope, spaces, current, places, channels}: {snapshot:Snapshot; scope:string; spaces:Server[]; current:string|null; places:Map<string,Destination>; channels:Channel[]}) {
   const [failed, failure] = useState(false);
   const [now, tick] = useState(Date.now);
-  useEffect(() => { const timer = setInterval(() => tick(Date.now()), 15000); return () => clearInterval(timer); },[]);
   const rules = activity(scope).alerts;
+  const hasActiveMute = Object.values(rules).some(rule => rule.until > now);
+  useEffect(() => {
+    if (!hasActiveMute) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) tick(Date.now());
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [hasActiveMute]);
   const update = (id:string, value?:AlertRule) => {
     changeActivity(scope, data => { if (value) data.alerts[id] = value; else delete data.alerts[id]; });
     tick(Date.now());

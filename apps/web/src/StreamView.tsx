@@ -104,9 +104,6 @@ export function StreamView({
 
   const [pointing, setPointing] = useState(false);
   const [otherCorner, setOtherCorner] = useState(false);
-  useEffect(() => {
-    if (!pointerEnabled || mini) setPointing(false);
-  }, [pointerEnabled, mini]);
 
   const [received, setReceived] = useState(false);
   const [delayed, setDelayed] = useState(false);
@@ -212,6 +209,7 @@ export function StreamView({
       document.documentElement.removeAttribute('data-stream-window');
     }
     if (isFullscreen) await toggleFullscreen();
+    if (!mini) setPointing(false);
     setMini?.(!mini);
   };
 
@@ -240,16 +238,9 @@ export function StreamView({
   const [nativeReady, setNativeReady] = useState(false);
   const ready = screen?.native ? nativeReady : received && !stalled;
   const control = useViewerControl(viewerControl, !mini && ready ? screen?.leaseId : undefined);
-  const sendPoint = control.active
-    ? control.click
-    : pointing && pointerEnabled && !mini
-      ? point
-      : undefined;
   const controlling = control.active || control.state === 'pending';
-
-  useEffect(() => {
-    if (controlling) setPointing(false);
-  }, [controlling]);
+  const activePointing = pointing && Boolean(pointerEnabled) && !mini && !controlling;
+  const sendPoint = control.active ? control.click : activePointing ? point : undefined;
 
   const hasPicture = Boolean(android || screen || lastFrame.current?.width);
   const player = (
@@ -387,8 +378,8 @@ export function StreamView({
                   aria-label={t('Point on shared screen')}
                   title={t('Point on shared screen')}
                   className="pointer-mode"
-                  aria-pressed={pointing}
-                  onClick={() => setPointing(!pointing)}
+                  aria-pressed={activePointing}
+                  onClick={() => setPointing(!activePointing)}
                 >
                   <MousePointer2 size={17} />
                 </button>
@@ -448,7 +439,7 @@ export function StreamView({
       ) : (
         <ConnectingStream cancel={close} />
       )}
-      {pointing && pointerEnabled && !mini && (
+      {activePointing && (
         <p className="stream-pointer-instructions" role="status">
           {t('Tap or click the video to show everyone where you’re pointing.')}
         </p>
