@@ -5,14 +5,14 @@
    ========================================================================== */
 
 /* Shared styles for the 2.0 Migration Popup & Appearance UI Switcher (visible in both modes) */
-.ui-migration-modal {
+.modal.wide.ui-migration-modal {
   width: 680px;
   max-width: 96vw;
-  padding: 28px !important;
-  border-radius: 16px !important;
-  background: #1e1f22 !important;
-  color: #f2f3f5 !important;
-  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  padding: 28px;
+  border-radius: 16px;
+  background: #1e1f22;
+  color: #f2f3f5;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 .ui-migration-badge {
   display: inline-flex;
@@ -33,9 +33,9 @@
   margin: 0 0 8px;
   color: #ffffff;
 }
-.ui-migration-lead {
-  font-size: 13px !important;
-  color: #b5bac1 !important;
+.ui-migration-modal p.ui-migration-lead {
+  font-size: 13px;
+  color: #b5bac1;
   line-height: 1.65;
   margin-bottom: 22px;
 }
@@ -107,7 +107,7 @@
 .ui-choice-info strong { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; font-size: 14px; color: #f2f3f5; }
 .ui-choice-info small { font-size: 12px; color: #949ba4; line-height: 1.55; }
 .ui-choice-pill { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: #5865f2; color: #fff; }
-.ui-choice-cta { width: 100%; min-height: 38px !important; font-size: 12px !important; }
+.ui-choice-card .ui-choice-cta { width: 100%; min-height: 38px; font-size: 12px; }
 
 /* Settings UI Mode Selector */
 .appearance-settings-wrap { display: flex; flex-direction: column; gap: 20px; }
@@ -1223,10 +1223,11 @@ html[dir="rtl"]:root[data-ui="discord"] .voice-mini-members {
   height: 38px;
   color: var(--dc-text-muted);
 }
-.discord-search-field input {
-  border: 0 !important;
-  background: transparent !important;
-  padding: 0 !important;
+label.discord-search-field input,
+:root[data-ui="discord"] label.discord-search-field input {
+  border: 0;
+  background: transparent;
+  padding: 0;
   font-size: 14px;
   flex: 1;
 }
@@ -1604,10 +1605,11 @@ html[dir="rtl"]:root[data-ui="discord"] .voice-mini-members {
   border-radius: 8px;
   padding: 2px 8px;
 }
-.discord-popout-dm-form input {
-  border: 0 !important;
-  background: transparent !important;
-  padding: 8px 4px !important;
+form.discord-popout-dm-form input,
+:root[data-ui="discord"] form.discord-popout-dm-form input {
+  border: 0;
+  background: transparent;
+  padding: 8px 4px;
   font-size: 13px;
 }
 .discord-popout-dm-form button {
@@ -1891,15 +1893,16 @@ html[dir="rtl"]:root[data-ui="discord"] .voice-mini-members {
 :root[data-ui="discord"] input[type="range"] {
   accent-color: var(--dc-blurple);
 }
-.category-add-form {
+form.channel-form.category-add-form {
   margin-top: 8px;
-  grid-template-columns: 1fr auto !important;
+  grid-template-columns: 1fr auto;
 }
-.settings-channel-cat {
-  width: auto !important;
+.settings-dialog select.settings-channel-cat,
+:root[data-ui="discord"] select.settings-channel-cat {
+  width: auto;
   max-width: 140px;
-  padding: 5px 8px !important;
-  font-size: 11px !important;
+  padding: 5px 8px;
+  font-size: 11px;
 }
 
 /* ==========================================================================
