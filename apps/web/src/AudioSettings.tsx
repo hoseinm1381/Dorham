@@ -2,6 +2,7 @@ import { updateAudio } from './audio-updates';
 import { useEffect, useState } from 'react';
 import type { MediaTransport, NoiseRemoval } from '@dorham/media';
 import { AudioDeviceSettings } from './AudioDevices';
+import { useMicrophoneMeter } from './audio-meter';
 import { AudioProcessingControls, readAudioProcessingPreferences } from './AudioProcessingControls';
 import { MicrophoneGainControl } from './MicrophoneGainControl';
 import { VoiceInputSettings } from './VoiceInput';
@@ -12,38 +13,9 @@ import './audio-settings.css';
 export function AudioSettings({ account, transport, error }: { account: string; transport: MediaTransport | null; error: (e: unknown) => void }) {
   const [autoSensitivity, setAutoSensitivity] = useState(() => readBoostNoise().activationDb === undefined);
   const [cutoff, setCutoff] = useState(() => readBoostNoise().activationDb ?? -45);
-  const [liveDb, setLiveDb] = useState(-76);
+  const liveDb = useMicrophoneMeter(transport);
   const [mode, setMode] = useState(readNoiseRemoval), [busy, setBusy] = useState(false), [, refresh] = useState(0);
   useEffect(() => { const timer = setInterval(() => refresh(n => n + 1), 1000); return () => clearInterval(timer); }, []);
-  useEffect(() => {
-    const stream = transport?.getLocalAudioStream?.();
-    if (!stream || !stream.getAudioTracks().length) { setLiveDb(-76); return; }
-    let closed = false;
-    let ctx: AudioContext | null = null;
-    let timer: ReturnType<typeof setInterval> | undefined;
-    try {
-      ctx = new AudioContext();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
-      const buf = new Float32Array(analyser.fftSize);
-      timer = setInterval(() => {
-        if (closed) return;
-        analyser.getFloatTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-        const rms = Math.sqrt(sum / buf.length);
-        const db = rms > 1e-5 ? Math.max(-76, Math.min(-10, Math.round(20 * Math.log10(rms)))) : -76;
-        setLiveDb(db);
-      }, 65);
-    } catch { /* Meter optional when Web Audio unavailable. */ }
-    return () => {
-      closed = true;
-      if (timer) clearInterval(timer);
-      void ctx?.close().catch(() => {});
-    };
-  }, [transport, transport?.getLocalAudioStream?.()]);
   const native = transport && !transport.getCapabilities().microphoneGain;
   const state = transport?.getNoiseRemoval?.();
   function applyThreshold(auto: boolean, db: number) {

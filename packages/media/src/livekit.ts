@@ -349,7 +349,16 @@ export class LiveKitTransport implements MediaTransport {
   }
   setStreamVolume(leaseId: string, value: number) { this.streamVolumes.set(leaseId, Math.max(0, Math.min(2, value))); this.applyVolumes(); if (value > 0) this.resumePlayback(); }
   async setOutputDevice(deviceId: string) { await this.media.switchActiveDevice('audiooutput', deviceId || 'default'); }
-  getLocalAudioStream() { const track = this.media.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack?.mediaStreamTrack; return track ? new MediaStream([track]) : null; }
+  private localAudioTrack: MediaStreamTrack | null = null;
+  private localAudioStream: MediaStream | null = null;
+  getLocalAudioStream() {
+    const track = this.media.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack?.mediaStreamTrack ?? null;
+    if (!track) { this.localAudioTrack = null; this.localAudioStream = null; return null; }
+    if (track === this.localAudioTrack && this.localAudioStream) return this.localAudioStream;
+    this.localAudioTrack = track;
+    this.localAudioStream = new MediaStream([track]);
+    return this.localAudioStream;
+  }
   async setDevice(deviceId: string) { await this.media.switchActiveDevice('audioinput', deviceId || 'default'); await this.setAudioProcessing(this.audioProcessing); }
   getAudioProcessing() { const track = this.media.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack; return browserAudioProcessing(this.audioProcessing, track?.mediaStreamTrack, this.captureProcessing, track?.getSourceTrackSettings()); }
   async setAudioProcessing(settings: AudioProcessing) {
@@ -796,6 +805,8 @@ export class LiveKitTransport implements MediaTransport {
     await this.microphoneTask?.catch(() => {});
     await this.media.disconnect();
     await this.inputGain.destroy();
+    this.localAudioTrack = null;
+    this.localAudioStream = null;
     this.appliedMicrophone = undefined;
     this.deliveredScreens.clear();
     this.watchedShares.clear();
