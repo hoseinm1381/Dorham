@@ -122,7 +122,7 @@ export function FeatureAnnouncements() {
 }
 
 export function ProfileCatalog({ me, error }: { me: PublicUser; error: (err: unknown) => void }) {
-  const { catalog, grants, voices, plusSelected, refresh } = useFeatures();
+  const { catalog, grants, refresh } = useFeatures();
   const [busy, setBusy] = useState(false);
   const [accent, setAccent] = useState(me.profileAccent || '#86e5bd');
   const visible = catalog.filter(item => item.active && item.usable && ['badge', 'banner', 'frame'].includes(item.kind));
