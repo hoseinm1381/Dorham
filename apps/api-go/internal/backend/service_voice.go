@@ -132,8 +132,16 @@ func (s *Service) RoomView(tx *DB, id string) M {
 }
 
 func (s *Service) roomViewWithBatch(tx *DB, id string, batch *channelViewBatch, now int64) M {
-	members := []M{}
-	for _, vm := range tx.All("SELECT v.*,u.username,u.display_name,u.bio,u.avatar,u.status,u.instance_admin,u.rank_badge,u.profile_frame,u.profile_badge,u.profile_badge_award,u.catalog_avatar FROM voice_members v JOIN users u ON u.id=v.user_id WHERE v.channel_id=? ORDER BY v.joined_at", id) {
+	vms := tx.All("SELECT v.*,u.username,u.display_name,u.bio,u.avatar,u.status,u.instance_admin,u.rank_badge,u.profile_frame,u.profile_badge,u.profile_badge_award,u.catalog_avatar FROM voice_members v JOIN users u ON u.id=v.user_id WHERE v.channel_id=? ORDER BY v.joined_at", id)
+	if batch == nil && len(vms) > 1 {
+		uids := make([]string, len(vms))
+		for i, vm := range vms {
+			uids[i] = S(vm["user_id"])
+		}
+		batch = newChannelViewBatch(tx, []string{id}, uids, true)
+	}
+	members := make([]M, 0, len(vms))
+	for _, vm := range vms {
 		uid := S(vm["user_id"])
 		var canShare bool
 		if batch != nil {
