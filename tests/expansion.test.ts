@@ -89,7 +89,14 @@ it('streams authorized attachments, rejects forged files and handles expiry and 
   const bad = (await h.api(owner, '/attachments', { conversationId: r.text.conversationId, name: 'fake.png', size: 5 })).json();
   expect((await h.app.inject({ method: 'POST', url: `/api/v1/attachments/${bad.id}/content`, headers: { authorization: `Bearer ${owner.token}`, 'content-type': 'application/octet-stream', 'content-length': '5' }, payload: 'wrong' })).statusCode).toBe(400);
   expect((await h.api(owner, '/attachments', { conversationId: r.text.conversationId, name: '../secret.txt', size: 1 })).statusCode).toBe(400);
-  expect((await h.api(owner, '/attachments', { conversationId: r.text.conversationId, name: 'script.html', size: 1 })).statusCode).toBe(400);
+  const html = Buffer.from('<p>download only</p>');
+  const htmlId = await upload(owner, r.text.conversationId, html, 'script.html');
+  expect((await h.api(owner, '/messages', { conversationId: r.text.conversationId, content: '', attachmentIds: [htmlId] })).statusCode).toBe(200);
+  const saved = await h.api(owner, '/attachments/' + htmlId + '/download');
+  expect(saved.rawPayload).toEqual(html);
+  expect(saved.headers['content-disposition']).toMatch(/^attachment;/);
+  expect(saved.headers['content-type']).toBe('application/octet-stream');
+  expect(saved.headers['x-content-type-options']).toBe('nosniff');
   expect(retentionMs(10 * MiB)).toBe(7 * 86400000); expect(retentionMs(10 * MiB + 1)).toBe(86400000);
   const old = await upload(owner, r.text.conversationId, bytes); await h.db.run('UPDATE attachments SET expires_at=? WHERE id=?', [Date.now() - 1, old]);
   await h.attachments.cleanup(); expect((await h.db.one('SELECT state FROM attachments WHERE id=?', [old]))!.state).toBe('removed');

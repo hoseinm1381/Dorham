@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 )
 
-var mediaExtensions = map[string]bool{".pdf": true, ".txt": true, ".md": true, ".csv": true, ".json": true, ".zip": true, ".7z": true, ".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true, ".mp3": true, ".ogg": true, ".wav": true, ".mp4": true, ".webm": true}
+var validatedExtensions = map[string]bool{".pdf": true, ".txt": true, ".md": true, ".csv": true, ".json": true, ".zip": true, ".7z": true, ".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true, ".mp3": true, ".ogg": true, ".wav": true, ".mp4": true, ".webm": true}
 
 func mediaRetention(size int64) int64 {
 	if size <= 10*mediaMiB {
@@ -76,7 +76,7 @@ func (m *Media) registerAttachments() {
 		Check(!Bool(r.User, "guest"), 403, "GUEST_UPLOAD", "Guests cannot upload files.")
 		b := r.Body
 		cid, name, rid, size := Str(b, "conversationId"), strings.TrimSpace(Str(b, "name")), mediaRequest(Str(b, "requestId")), Num(b, "size")
-		valid := cid != "" && len(cid) <= 80 && utf8.RuneCountInString(name) > 0 && utf8.RuneCountInString(name) <= 180 && size >= 1 && size <= 100*mediaMiB && F(b["size"]) == float64(size)
+		valid := name != "." && name != ".." && !strings.ContainsAny(name, "\u202a\u202b\u202c\u202d\u202e") && cid != "" && len(cid) <= 80 && utf8.RuneCountInString(name) > 0 && utf8.RuneCountInString(name) <= 180 && size >= 1 && size <= 100*mediaMiB && F(b["size"]) == float64(size)
 		switch b["size"].(type) {
 		case jsonNumber, float64, int, int64:
 		default:
@@ -94,7 +94,6 @@ func (m *Media) registerAttachments() {
 			}
 		}
 		Check(valid, 400, "VALIDATION", "Invalid attachment metadata.")
-		Check(mediaExtensions[strings.ToLower(filepath.Ext(name))], 400, "FILE_TYPE", "This file type is not supported.")
 		m.cleanupAttachments(size)
 		storage := m.storage()
 		return a.DB.Tx(func(tx *DB) any {
@@ -272,7 +271,7 @@ func (p *mediaPrefix) Write(b []byte) (int, error) {
 func mediaSignature(name string, p []byte) bool {
 	hex := hex.EncodeToString(p)
 	ext := strings.ToLower(filepath.Ext(name))
-	if strings.HasPrefix(hex, "4d5a") || strings.HasPrefix(hex, "7f454c46") {
+	if validatedExtensions[ext] && (strings.HasPrefix(hex, "4d5a") || strings.HasPrefix(hex, "7f454c46")) {
 		return false
 	}
 	switch ext {
@@ -466,7 +465,7 @@ func (m *Media) serveAttachment(r *Request, preview bool) any {
 		encoded = strings.ReplaceAll(encoded, "'", "%27")
 		encoded = strings.ReplaceAll(encoded, "(", "%28")
 		encoded = strings.ReplaceAll(encoded, ")", "%29")
-		r.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"download%s\"; filename*=UTF-8''%s", filepath.Ext(Str(row, "name")), encoded))
+		r.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"download\"; filename*=UTF-8''%s", encoded))
 	}
 	r.Header("Content-Length", strconv.FormatInt(end-start+1, 10))
 	if present {

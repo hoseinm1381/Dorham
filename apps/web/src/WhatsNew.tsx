@@ -29,6 +29,10 @@ const voiceDuration = { version: '1.6.5', notes: ['See how long an active voice 
 const easierAttachments = { version: '1.6.3', notes: ['Drop files anywhere in a chat on web or Windows, then review them before sending.', 'Cancel file uploads while they’re in progress.'] };
 const compactSharing = { version: '1.6.2', notes: ['Screen share controls fit in a compact toolbar, leaving more room for the stream.', 'Choose screen share presets in a shorter setup dialog.'] };
 const sharperSharing = { version: '1.6.1', notes: ['On weak connections, Dorham sends fewer frames to keep text readable.', 'Everyone can choose 1080p at 30 FPS for screen sharing.'] };
+const v283Notes = [
+  'Redesigned Discord-style Audio settings with a live orange/green dB input sensitivity meter and smooth voice gate.',
+  'Redesigned grouped Inbox showing direct messages and channel mentions, plus more reliable speaking indicators and gentler Strong noise removal.',
+];
 const v270Notes = [
   'Backend-driven speech voices & previews so new voices appear automatically without client updates.',
   'Redesigned Server & Channel settings workspace and reworked one-screen Soundboard with custom icons, clear + Add sound button, and quick dock access.',
@@ -87,6 +91,10 @@ const dorham200 = { version: '2.0.0', notes: [
 ] };
 const changes: Record<Platform, { version: string; notes: string[] }[]> = {
   Web: [
+    { version: '2.8.3', notes: v283Notes },
+    { version: '2.8.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },
+    { version: '2.8.1', notes: ['Attach any file type to a message.'] },
+    { version: '2.8.0', notes: ['Request control while watching a Windows share. The sharer chooses who can help and can stop at any time.'] },
     { version: '2.7.1', notes: ['Built-in voice previews now play locally if the network fails.'] },
     { version: '2.7.0', notes: v270Notes },
     { version: '2.3.3', notes: previewNotes },
@@ -122,6 +130,10 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to music together in voice and set your own listening volume.'] },
   ],
   Android: [
+    { version: '2.10.3', notes: v283Notes },
+    { version: '2.10.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },
+    { version: '2.10.1', notes: ['Share text, links and files to Dorham from other apps.'] },
+    { version: '2.10.0', notes: ['Request control while watching a Windows share. The sharer chooses who can help and can stop at any time.'] },
     { version: '2.9.1', notes: ['Built-in voice previews now play locally if the network fails.'] },
     { version: '2.9.0', notes: v270Notes },
     { version: '2.8.4', notes: previewNotes },
@@ -161,6 +173,10 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to Dorham Music with friends in a voice channel.'] },
   ],
   Windows: [
+    { version: '2.8.3', notes: v283Notes },
+    { version: '2.8.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },
+    { version: '2.8.1', notes: ['Attach any file type to a message.'] },
+    { version: '2.8.0', notes: ['Request control while watching a Windows share. The sharer chooses who can help and can stop at any time.'] },
     { version: '2.7.1', notes: ['Speech previews now use a bounded cache and release old audio.'] },
     { version: '2.7.0', notes: v270Notes },
     { version: '2.6.11', notes: previewNotes },

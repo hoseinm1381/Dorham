@@ -56,7 +56,7 @@ try {
     localStorage.setItem('dorham.server', location.origin);
     window.androidBridge = {};
     const methods = {
-      DorhamSecrets:['get','set'], DorhamFiles:['consumeSharedImage','addListener'],
+      DorhamSecrets:['get','set'], DorhamFiles:['pendingShare','readShare','dismissShare','addListener'],
       DorhamNotifications:['status','addListener'], DorhamUpdates:['info','check','addListener']
     };
     window.Capacitor = {

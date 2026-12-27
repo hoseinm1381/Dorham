@@ -36,6 +36,7 @@ pub struct Call {
     pub silenced: bool,
     pub dm: Value,
     pub speakers: HashSet<String>,
+    pub(crate) reported: HashSet<String>,
     pub mic_error: String,
     pub watching: HashSet<String>,
 }
@@ -379,10 +380,10 @@ impl Actor {
         self.out.send(Signal::Error(e.into()))
     }
     fn rpc(&self, tag: String, name: String, data: Value) {
-        let w = self.wire.clone();
+        let pending = self.wire.enqueue(&name, data);
         let out = self.out.clone();
         tokio::spawn(async move {
-            let r = w.call(&name, data).await;
+            let r = match pending { Ok(reply) => reply.await, Err(e) => Err(e) };
             if !tag.is_empty() {
                 out.send(Signal::Reply(tag, r))
             } else if let Err(e) = r {
@@ -549,6 +550,7 @@ impl Actor {
         self.call.connecting = true;
         self.call.connected = false;
         self.call.speakers.clear();
+        self.call.reported.clear();
         self.recovery.reconnecting = None;
         self.recovery.mic = None;
         self.recovery.media =
@@ -898,7 +900,7 @@ impl Actor {
         }
         match event {
             RoomEvent::ActiveSpeakersChanged { speakers } => {
-                self.call.speakers = speakers
+                self.call.reported = speakers
                     .iter()
                     .map(|p| uid(&p.identity().to_string()).to_owned())
                     .collect();
@@ -939,6 +941,7 @@ impl Actor {
     ) {
         let mut tick = interval(Duration::from_millis(250));
         let mut screen_check=interval(Duration::from_secs(2));
+        let mut activity = interval(Duration::from_millis(80));
         let mut last_level = 0;
         let mut last_renew = Instant::now() - Duration::from_secs(60);
         loop {
@@ -981,6 +984,18 @@ impl Actor {
                     None if self.resume.is_object()=> self.retry_media(),
                     None=>{self.leave(false).await;self.error("Voice engine disconnected.")}
                 },
+                _=activity.tick()=>{
+                    if let Some(m) = &self.media {
+                        let mut active = self.call.reported.clone();
+                        let muted = self.call.muted() || self.cutoff.active();
+                        active.extend(m.mixer.recent(&self.me, muted));
+                        if muted { active.remove(&self.me); }
+                        if active != self.call.speakers {
+                            self.call.speakers = active;
+                            self.render();
+                        }
+                    }
+                }
                 _=screen_check.tick()=>{
                     if let Some(m)=&mut self.media && !m.watching.is_empty(){m.update_subscriptions()}
                 }

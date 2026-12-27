@@ -60,6 +60,7 @@ export function useStreamAudience(socket: RefObject<Socket | null>, connected: b
   }, [socket, connected, channel, ownShare, watchedKey, hasShares]);
   const current = connected && audience?.channel === channel ? audience?.data : undefined;
   return {
+    socket: connected ? socket : undefined,
     viewersFor: (leaseId: string) => current?.roomViewers?.[leaseId] ?? (current?.shareId === leaseId ? current.viewers : undefined),
     policy: connected ? policy : nobody,
     marker: connected ? marker : undefined,

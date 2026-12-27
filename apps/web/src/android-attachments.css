@@ -53,3 +53,14 @@
 .android-attachment-options button span { display: grid; gap: 3px; }
 .android-attachment-options small { font-size: 12px; color: var(--muted, #b4b0c3); }
 .attachment-queue { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; font-size: 12px; }
+
+.incoming-share {
+  display:flex; align-items:center; gap:6px; min-width:0; width:100%; box-sizing:border-box;
+  margin-block:4px; padding:7px 8px; border-radius:12px; background:rgba(105,111,240,.14);
+  border-inline-start:3px solid #898fff; font-size:13px;
+}
+.incoming-share > div { flex:1; min-width:0 }
+.incoming-share strong, .incoming-share span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.incoming-share span { opacity:.83; margin-top:3px }
+.incoming-share button:first-of-type { background:#5258d7; color:white; border-radius:9px; padding:7px 10px; min-height:38px; border:0; font-weight:600 }
+.incoming-share button:disabled { opacity:.6 }

@@ -283,23 +283,191 @@ impl Desktop {
         d
     }
     pub fn audio_form(&self, cx: &Context<Self>) -> Div {
+        let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
         let s = &self.rt.settings;
-        let mut devices = group()
+
+        // 1. Input & Output Devices Card (Discord-style)
+        let devices = group()
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0x9aa4c7))
+                    .child(if fa { "دستگاه‌های ورودی و خروجی" } else { "INPUT & OUTPUT DEVICES" }),
+            )
             .child(self.device_choice(true, cx))
-            .child(self.level_controls(":local:gain".into(), cx));
-        if self.rt.call.connected && self.rt.audio_check.mode().is_none() {
-            let muted = self.rt.call.muted();
-            let peak = if muted { 0 } else { self.rt.peak };
-            devices = devices.child(row().px_2().child(gauge(peak)).child(label(if muted {
-                self.tr("Muted").to_owned()
-            } else {
-                format!("{peak}%")
-            })));
-        }
-        devices = devices
+            .child(self.level_controls(":local:gain".into(), cx))
             .child(separator())
             .child(self.device_choice(false, cx))
             .child(self.level_controls(":local:volume".into(), cx));
+
+        // 2. Discord-style Input Sensitivity Card with Live Orange/Green Threshold Bar
+        let live_peak = if self.rt.audio_check.mode().is_some() {
+            self.rt.audio_check.level()
+        } else if self.rt.call.connected && !self.rt.call.muted() {
+            self.rt.peak
+        } else {
+            0
+        };
+        let threshold_pct = s.sensitivity.min(100);
+        let db_val = crate::sound::processing::sensitivity_db(threshold_pct).round() as i32;
+        let auto_sensitivity = !s.gate;
+        let active_speaking = live_peak >= threshold_pct as u32;
+
+        // Build 25 interactive segments (0..100% in 4% steps) for click-anywhere Discord threshold bar
+        let mut meter_bar = div()
+            .id("discord-threshold-bar")
+            .w_full()
+            .h(px(22.))
+            .rounded_md()
+            .overflow_hidden()
+            .bg(rgb(0x161820))
+            .border_1()
+            .border_color(rgb(0x32374a))
+            .flex()
+            .items_center()
+            .when(auto_sensitivity, |d| d.opacity(0.45));
+        for seg in 0..25u16 {
+            let seg_pct = seg * 4;
+            let seg_next = (seg + 1) * 4;
+            let is_handle = threshold_pct >= seg_pct && threshold_pct < seg_next
+                || (seg == 24 && threshold_pct == 100);
+            let lit = live_peak >= seg_next as u32 || (live_peak > seg_pct as u32 && live_peak > 0);
+            let bg = if is_handle {
+                0xffffff
+            } else if seg_pct < threshold_pct {
+                if lit { 0xf0a020 } else { 0x4a3418 }
+            } else if lit {
+                0x23a55a
+            } else {
+                0x173626
+            };
+            let target_val = if seg == 24 { 100 } else { seg_pct + 2 };
+            meter_bar = meter_bar.child(
+                div()
+                    .id(("thresh-seg", seg as usize))
+                    .flex_1()
+                    .h_full()
+                    .bg(rgb(bg))
+                    .when(is_handle, |d| d.w(px(6.)).rounded_sm())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.rt.settings.gate = true;
+                        v.rt.settings.sensitivity = target_val.min(100);
+                        v.configure_audio();
+                        v.save_local(cx);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let sensitivity_card = group()
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0x9aa4c7))
+                    .child(if fa { "حساسیت ورودی میکروفون" } else { "INPUT SENSITIVITY" }),
+            )
+            .child(
+                setting_switch(
+                    "auto-sensitivity",
+                    if fa {
+                        "تنظیم خودکار حساسیت ورودی"
+                    } else {
+                        "Automatically determine input sensitivity"
+                    },
+                    auto_sensitivity,
+                )
+                .py_1()
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.rt.settings.gate = !v.rt.settings.gate;
+                    v.configure_audio();
+                    v.save_local(cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                column()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .child(
+                        row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xs()
+                                    .text_color(rgb(if !auto_sensitivity && active_speaking {
+                                        0x57f287
+                                    } else {
+                                        0xb5bac1
+                                    }))
+                                    .child(if auto_sensitivity {
+                                        if fa {
+                                            "حالت خودکار فعال است (برای تنظیم دستی سوییچ بالا را خاموش کنید یا روی نوار کلیک کنید)"
+                                        } else {
+                                            "Automatic mode active — click the bar or turn off automatic to set a manual threshold."
+                                        }
+                                    } else if fa {
+                                        "نارنجی: صدای مسدودشده  ·  سبز: صدای ارسالی"
+                                    } else {
+                                        "Orange: blocked background  ·  Green: transmitted voice"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded_md()
+                                    .bg(rgb(0x252936))
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(if auto_sensitivity { 0x8891ad } else { 0x57f287 }))
+                                    .child(if auto_sensitivity {
+                                        if fa { "خودکار".to_owned() } else { "Auto".to_owned() }
+                                    } else {
+                                        format!("{db_val} dB")
+                                    }),
+                            ),
+                    )
+                    .child(meter_bar)
+                    .child(
+                        row()
+                            .items_center()
+                            .gap_2()
+                            .child(muted("-50 dB"))
+                            .child(div().flex_1())
+                            .child(
+                                chip("threshold-down", "−", false).on_click(cx.listener(|v, _, _, cx| {
+                                    v.rt.settings.gate = true;
+                                    v.rt.settings.sensitivity = v.rt.settings.sensitivity.saturating_sub(2);
+                                    v.configure_audio();
+                                    v.save_local(cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                chip("threshold-up", "+", false).on_click(cx.listener(|v, _, _, cx| {
+                                    v.rt.settings.gate = true;
+                                    v.rt.settings.sensitivity = v.rt.settings.sensitivity.saturating_add(2).min(100);
+                                    v.configure_audio();
+                                    v.save_local(cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(div().flex_1())
+                            .child(muted("-6 dB")),
+                    ),
+            );
+
+        // 3. Voice Processing Card (Noise Suppression + Echo + AGC + Clarity)
         let noise = if !s.suppress {
             0
         } else if s.strong {
@@ -324,88 +492,85 @@ impl Desktop {
                 }),
             ));
         }
-        let mut processing = group().child(modes);
+        let mut processing = group()
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0x9aa4c7))
+                    .child(if fa { "پردازش صدا" } else { "VOICE PROCESSING" }),
+            )
+            .child(modes);
         if s.strong {
             processing = processing.child(
                 label(self.tr("Strong mode filters more background noise and uses more CPU."))
                     .px_2(),
             );
         }
-        let mut boost = group().child(
-            label(self.tr("Extra volume"))
-                .px_2()
-                .text_color(rgb(0xbcc4db)),
-        );
         for (id, title, enabled) in [
             ("clarity", "Voice clarity", s.clarity),
             ("echo", "Echo cancellation", s.echo),
             ("auto-level", "Automatic input level", s.automatic),
-            ("gate", "Filter quiet sounds", s.gate),
-            (
-                "boost-microphone",
-                "Allow microphone boost up to +45 dB",
-                s.mic_boost,
-            ),
-            (
-                "boost-speaker",
-                "Allow playback up to 400%",
-                s.playback_boost,
-            ),
         ] {
-            let switch = setting_switch(id, self.tr(title), enabled)
-                .py_1()
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    let s = &mut v.rt.settings;
-                    let selected = match id {
-                        "echo" => &mut s.echo,
-                        "auto-level" => &mut s.automatic,
-                        "gate" => &mut s.gate,
-                        "clarity" => &mut s.clarity,
-                        "boost-microphone" => &mut s.mic_boost,
-                        _ => &mut s.playback_boost,
-                    };
-                    *selected = !*selected;
-                    s.normalize();
-                    v.clamp_remembered_levels();
-                    v.configure_audio();
-                    v.save_local(cx);
-                    cx.notify()
-                }));
-            if id.starts_with("boost-") {
-                boost = boost.child(switch);
-            } else {
-                processing = processing.child(switch);
-            }
-        }
-        if s.gate {
-            let mut threshold = row()
-                .px_2()
-                .child(div().flex_1().child(self.tr("Voice activation threshold")))
-                .child(label(format!("{}%", s.sensitivity)));
-            for up in [false, true] {
-                threshold = threshold.child(
-                    chip(
-                        if up { "threshold-up" } else { "threshold-down" },
-                        if up { "+" } else { "−" },
-                        false,
-                    )
+            processing = processing.child(
+                setting_switch(id, self.tr(title), enabled)
+                    .py_1()
                     .on_click(cx.listener(move |v, _, _, cx| {
-                        let n = &mut v.rt.settings.sensitivity;
-                        *n = if up {
-                            n.saturating_add(1).min(100)
-                        } else {
-                            n.saturating_sub(1)
-                        };
+                        let s = &mut v.rt.settings;
+                        match id {
+                            "echo" => s.echo = !s.echo,
+                            "auto-level" => s.automatic = !s.automatic,
+                            _ => s.clarity = !s.clarity,
+                        }
+                        s.normalize();
+                        v.clamp_remembered_levels();
                         v.configure_audio();
                         v.save_local(cx);
                         cx.notify()
                     })),
-                );
-            }
-            processing = processing.child(threshold);
+            );
+        }
+
+        // 4. Extra Volume / Boost Card
+        let mut boost = group().child(
+            div()
+                .px_2()
+                .pt_1()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(0x9aa4c7))
+                .child(self.tr("Extra volume")),
+        );
+        for (id, title, enabled) in [
+            ("boost-microphone", "Allow microphone boost up to +45 dB", s.mic_boost),
+            ("boost-speaker", "Allow playback up to 400%", s.playback_boost),
+        ] {
+            boost = boost.child(
+                setting_switch(id, self.tr(title), enabled)
+                    .py_1()
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        let s = &mut v.rt.settings;
+                        if id == "boost-microphone" {
+                            s.mic_boost = !s.mic_boost;
+                        } else {
+                            s.playback_boost = !s.playback_boost;
+                        }
+                        s.normalize();
+                        v.clamp_remembered_levels();
+                        v.configure_audio();
+                        v.save_local(cx);
+                        cx.notify()
+                    })),
+            );
         }
         if s.mic_boost {
-            boost=boost.child(label(self.tr("High boost also amplifies noise and can distort your voice. Start low and use the private voice test.")).text_color(rgb(0xffbf7c)).px_2());
+            boost = boost.child(
+                label(self.tr("High boost also amplifies noise and can distort your voice. Start low and use the private voice test."))
+                    .text_color(rgb(0xffbf7c))
+                    .px_2(),
+            );
         }
         boost = boost.child(
             label(self.tr(if s.playback_boost {
@@ -416,11 +581,13 @@ impl Desktop {
             .px_2()
             .when(s.playback_boost, |d| d.text_color(rgb(0xffbf7c))),
         );
+
         column()
-            .gap_2()
+            .gap_3()
             .child(devices)
-            .child(boost)
+            .child(sensitivity_card)
             .child(self.test_controls(cx))
             .child(processing)
+            .child(boost)
     }
 }

@@ -25,7 +25,53 @@ import java.util.concurrent.Executors
 
 @CapacitorPlugin(name = "DorhamFiles")
 class DorhamFilesPlugin : Plugin() {
-    companion object { @Volatile var pendingImage: Uri? = null }
+    private data class Incoming(val id: String, val uris: List<Uri>, val text: String, val invalid: Boolean)
+    companion object {
+        private val incoming = java.util.concurrent.atomic.AtomicReference<Incoming?>()
+
+        @Suppress("DEPRECATION")
+        fun receiveShare(intent: Intent): Boolean {
+            if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return false
+            val id = UUID.randomUUID().toString()
+            incoming.set(runCatching {
+                val uris = linkedSetOf<Uri>()
+                fun add(uri: Uri?) {
+                    require(uri != null && uri.scheme == "content" && !uri.authority.isNullOrBlank())
+                    uris.add(uri)
+                    require(uris.size <= 4)
+                }
+                if (intent.hasExtra(Intent.EXTRA_STREAM)) {
+                    if (intent.action == Intent.ACTION_SEND_MULTIPLE)
+                        requireNotNull(intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)).forEach { add(it) }
+                    else add(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+                }
+                val clip = intent.clipData
+                if (uris.isEmpty() && clip != null)
+                    for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { add(it) }
+                val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+                    ?: clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text)?.toString().orEmpty()
+                require(text.length <= 4000 && (uris.isNotEmpty() || text.isNotBlank()))
+                Incoming(id, uris.toList(), text, false)
+            }.getOrElse { Incoming(id, emptyList(), "", true) })
+            return true
+        }
+    }
+    private val reader = Executors.newSingleThreadExecutor()
+    @Volatile private var stream: java.io.InputStream? = null
+    private var reading = ""
+    private var position = 0
+    private fun closeShare() {
+        runCatching { stream?.close() }
+        stream = null
+        reading = ""
+        position = 0
+    }
+    private fun requireGrant(uri: Uri) {
+        val authority = requireNotNull(uri.authority)
+        require(!authority.contains('@') && authority != context.packageName + ".fileprovider")
+        require(context.checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
     private val worker = Executors.newSingleThreadExecutor()
     private var busy = false
     @Volatile private var cancelled = false
@@ -80,35 +126,71 @@ class DorhamFilesPlugin : Plugin() {
             } catch (_: Exception) { call.reject("Open the saved file from Gallery or Files.") }
         }
     }
-    @PluginMethod fun consumeSharedImage(call: PluginCall) {
-        val uri = pendingImage
-        pendingImage = null
-        if (uri == null) { call.resolve(JSObject()); return }
-        worker.execute {
+    @PluginMethod fun pendingShare(call: PluginCall) {
+        val share = incoming.get() ?: return call.resolve(JSObject())
+        reader.execute {
             try {
-                val resolver = context.contentResolver
-                val type = resolver.getType(uri)
-                val extension = when (type) {
-                    "image/png" -> "png"
-                    "image/jpeg" -> "jpg"
-                    "image/webp" -> "webp"
-                    "image/gif" -> "gif"
-                    else -> throw IllegalArgumentException()
+                require(!share.invalid)
+                val names = org.json.JSONArray()
+                for ((i, uri) in share.uris.withIndex()) {
+                    requireGrant(uri)
+                    val resolver = context.contentResolver
+                    val column = android.provider.OpenableColumns.DISPLAY_NAME
+                    val original = runCatching { resolver.query(uri, arrayOf(column), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(column)) else null
+                    } }.getOrNull()
+                    val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(resolver.getType(uri))
+                    val fallback = "Shared-" + (i+1) + (ext?.let { ".$it" } ?: "")
+                    val name = original.orEmpty().replace(Regex("""[\p{Cntrl}<>:"/\\|?*\u202a-\u202e]"""), "_")
+                        .trim().trimEnd('.', ' ').ifBlank { fallback }
+                    require(name.length <= 180)
+                    names.put(name)
                 }
-                val buffer = java.io.ByteArrayOutputStream()
-                resolver.openInputStream(uri)?.use { input ->
-                    val block = ByteArray(65536)
-                    while (true) {
-                        val count = input.read(block)
-                        if (count < 0) break
-                        require(buffer.size() + count <= 8 * 1024 * 1024)
-                        buffer.write(block, 0, count)
-                    }
+                call.resolve(JSObject().put("id", share.id).put("text", share.text).put("names", names))
+            } catch (_: Exception) {
+                incoming.compareAndSet(share, null)
+                call.reject("Unable to import this share.")
+            }
+        }
+    }
+    @PluginMethod fun dismissShare(call: PluginCall) {
+        val share = incoming.get()
+        if (share != null && share.id == call.getString("id")) incoming.compareAndSet(share, null)
+        reader.execute { if (reading.startsWith(call.getString("id") + ":")) closeShare() }
+        call.resolve()
+    }
+    // The bridge accepts only slots from the most recent system share.
+    @PluginMethod fun readShare(call: PluginCall) {
+        reader.execute {
+            try {
+                val share = requireNotNull(incoming.get())
+                require(!share.invalid && share.id == call.getString("id"))
+                val index = requireNotNull(call.getInt("index"))
+                val offset = requireNotNull(call.getInt("offset"))
+                val key = share.id + ":" + index
+                if (offset == 0) {
+                    closeShare()
+                    val uri = share.uris[index]
+                    requireGrant(uri)
+                    stream = requireNotNull(context.contentResolver.openInputStream(uri)).buffered()
+                    reading = key
                 }
-                require(buffer.size() > 0)
-                val encoded = Base64.encodeToString(buffer.toByteArray(), Base64.NO_WRAP)
-                call.resolve(JSObject().put("data", encoded).put("type", type).put("name", "Shared image.$extension"))
-            } catch (_: Exception) { call.reject("Choose a PNG, JPG, GIF or WebP image up to 8 MiB.") }
+                require(key == reading && offset == position)
+                val block = ByteArray(384 * 1024)
+                val count = requireNotNull(stream).read(block)
+                if (count < 0) {
+                    require(position > 0)
+                    closeShare()
+                    call.resolve(JSObject().put("done", true))
+                } else {
+                    require(count > 0 && position + count <= 100 * 1024 * 1024)
+                    position += count
+                    call.resolve(JSObject().put("data", Base64.encodeToString(block, 0, count, Base64.NO_WRAP)))
+                }
+            } catch (_: Exception) {
+                closeShare()
+                call.reject("Check file permissions and size (1 byte to 100 MiB).")
+            }
         }
     }
     private fun progress(value: Int, active: Boolean = true) { notifyListeners("download", JSObject().put("progress", value).put("active", active)) }
@@ -262,5 +344,5 @@ class DorhamFilesPlugin : Plugin() {
             } finally { progress(100, false); activeConnection = null; connection?.disconnect(); synchronized(this) { busy = false } }
         }
     }
-    override fun handleOnDestroy() { cancelled = true; activeConnection?.disconnect(); worker.shutdownNow(); super.handleOnDestroy() }
+    override fun handleOnDestroy() { cancelled = true; activeConnection?.disconnect(); reader.shutdownNow(); closeShare(); worker.shutdownNow(); super.handleOnDestroy() }
 }

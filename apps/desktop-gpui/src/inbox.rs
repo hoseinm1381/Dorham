@@ -113,11 +113,12 @@ impl Page {
     }
 }
 fn matches_filter(m: &Message, filter: &str, me: &str, direct: bool) -> bool {
+    let ping = !direct && m.mentions.iter().any(|x| x["userId"] == me);
     match filter {
-        "Mentions" => m.mentions.iter().any(|x| x["userId"] == me),
-        "Replies" => m.reply_to.is_some(),
+        "Mentions" => ping,
         "Direct messages" => direct,
-        _ => true,
+        "Unread" => direct || ping,
+        _ => false,
     }
 }
 impl Desktop {
@@ -130,7 +131,10 @@ impl Desktop {
         if inbox.filter.is_empty() {
             inbox.filter = "Unread"
         }
-        for r in &self.rooms {
+        let mut ordered: Vec<_> = self.rooms.iter().collect();
+        // Prioritize DM conversations first so busy channels without mentions never starve DMs.
+        ordered.sort_by_key(|r| !r.server.is_empty());
+        for r in ordered {
             if inbox.pending.len() >= limit {
                 break;
             }
@@ -247,7 +251,7 @@ impl Desktop {
         let s = &self.chat.browse;
         let inbox = &s.inbox;
         let mut filters = row().gap_1().flex_wrap();
-        for name in ["Unread", "Mentions", "Replies", "Direct messages"] {
+        for name in ["Unread", "Mentions", "Direct messages"] {
             filters = filters.child(chip(name, self.tr(name), inbox.filter == name).on_click(
                 cx.listener(move |v, _, _, cx| {
                     v.chat.browse.inbox.filter = name;
@@ -262,6 +266,9 @@ impl Desktop {
             .iter()
             .filter(|r| self.unread(&r.id) > 0 || s.flagged.contains_key(&r.id))
             .count();
+        // Group matching messages by conversation into clean Discord-style cards
+        let mut order: Vec<String> = Vec::new();
+        let mut grouped: HashMap<String, Vec<&Message>> = HashMap::new();
         for m in &inbox.messages {
             let Some(r) = self.rooms.iter().find(|r| r.id == m.conversation_id) else {
                 continue;
@@ -271,7 +278,8 @@ impl Desktop {
                 .as_u64()
                 .unwrap_or_default()
                 .max(s.reads.get(&r.id).copied().unwrap_or_default());
-            if (!marked && m.sequence <= seen)
+            if m.author.id == self.snapshot.me.id
+                || (!marked && m.sequence <= seen)
                 || !matches_filter(m, inbox.filter, &self.snapshot.me.id, r.server.is_empty())
                 || self
                     .snapshot
@@ -282,49 +290,133 @@ impl Desktop {
                 continue;
             }
             count += 1;
-            let room = r.id.clone();
-            let seen = room.clone();
-            let key = m.id.clone();
-            let group = if r.server.is_empty() {
-                self.tr("Direct messages")
-            } else {
-                r.group.as_str()
+            if !grouped.contains_key(&r.id) {
+                order.push(r.id.clone());
+            }
+            grouped.entry(r.id.clone()).or_default().push(m);
+            if count >= 120 {
+                break;
+            }
+        }
+        for rid in order {
+            let Some(r) = self.rooms.iter().find(|r| r.id == rid) else {
+                continue;
             };
-            let from = format!("{} · {} · {}", group, r.title, time_label(m.created_at));
-            let snippet = summary(m);
-            d =
-                d.child(
+            let Some(msgs) = grouped.get(&rid) else {
+                continue;
+            };
+            let is_dm = r.server.is_empty();
+            let seen_room = r.id.clone();
+            let title_text = if is_dm {
+                r.title.clone()
+            } else {
+                format!("{} · #{}", r.group, r.title)
+            };
+            let mut card = column()
+                .gap_1()
+                .p_2()
+                .rounded_lg()
+                .bg(rgb(0x1f222d))
+                .border_1()
+                .border_color(rgb(0x2f3447))
+                .flex_none()
+                .child(
+                    row()
+                        .items_center()
+                        .gap_2()
+                        .px_1()
+                        .pb_1()
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(1.))
+                                .rounded_full()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .bg(rgb(if is_dm { 0x2d355a } else { 0x4b3818 }))
+                                .text_color(rgb(if is_dm { 0xaeb9ff } else { 0xfde68a }))
+                                .child(if is_dm { "DM" } else { "@" }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0xdbe0f2))
+                                .child(title_text),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(1.))
+                                .rounded_full()
+                                .text_xs()
+                                .bg(rgb(0x2b3040))
+                                .text_color(rgb(0x9ca4bf))
+                                .child(msgs.len().to_string()),
+                        )
+                        .child(
+                            control(
+                                "seen",
+                                "check-check",
+                                self.tr("Mark as read"),
+                                false,
+                            )
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                cx.stop_propagation();
+                                v.clear_marker(&seen_room, cx);
+                                v.mark_read(&seen_room);
+                                cx.notify()
+                            })),
+                        ),
+                );
+            for m in msgs {
+                let marked = s.flagged.get(&r.id) == Some(&m.id);
+                let room = r.id.clone();
+                let key = m.id.clone();
+                let snippet = summary(m);
+                card = card.child(
                     row()
                         .id(format!("inbox-{}", m.id))
                         .p_2()
                         .rounded_md()
+                        .bg(rgb(0x262a37))
+                        .border_l_2()
+                        .border_color(rgb(if is_dm { 0x7287ef } else { 0xf59e0b }))
                         .flex_none()
                         .cursor_pointer()
-                        .hover(|d| d.bg(rgb(0x2d303c)))
-                        .child(self.portrait(&m.author, 34., false))
+                        .hover(|d| d.bg(rgb(0x313647)))
+                        .child(self.portrait(&m.author, 32., false))
                         .child(
                             column()
                                 .flex_1()
+                                .min_w_0()
                                 .gap_1()
-                                .child(label(from).truncate())
                                 .child(
                                     row()
-                                        .gap_1()
-                                        .when(marked, |d| d.child(icon("bookmark", 13., 0xffca7c)))
-                                        .child(div().truncate().child(format!(
-                                            "{}   {}",
-                                            m.author.display_name, snippet
-                                        ))),
+                                        .items_center()
+                                        .gap_2()
+                                        .when(marked, |d| d.child(icon("bookmark", 12., 0xffca7c)))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(m.author.display_name.clone()),
+                                        )
+                                        .child(muted(time_label(m.created_at))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(0xc8cede))
+                                        .truncate()
+                                        .child(snippet),
                                 ),
-                        )
-                        .child(
-                            control("seen", "check-check", self.tr("Mark as read"), false)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    cx.stop_propagation();
-                                    v.clear_marker(&seen, cx);
-                                    v.mark_read(&seen);
-                                    cx.notify()
-                                })),
                         )
                         .on_click(cx.listener(move |v, _, w, cx| {
                             if v.chat.browse.flagged.get(&room) == Some(&key) {
@@ -334,9 +426,8 @@ impl Desktop {
                             v.open_message_link(&room, &key, w, cx)
                         })),
                 );
-            if count >= 120 {
-                break;
             }
+            d = d.child(card);
         }
         if inbox.active.is_some() {
             d = d.child(muted(self.tr("Loading…")))
@@ -646,7 +737,8 @@ mod tests {
         assert_eq!(p.suffix(), "?around=other");
         assert!(!p.advance(&[], true));
         assert!(matches_filter(&m, "Mentions", "me", false));
-        assert!(!matches_filter(&m, "Replies", "me", true));
+        assert!(matches_filter(&m, "Unread", "me", true));
+        assert!(!matches_filter(&m, "Unread", "other", false));
         assert!(!matches_filter(&m, "Direct messages", "me", false));
     }
 }

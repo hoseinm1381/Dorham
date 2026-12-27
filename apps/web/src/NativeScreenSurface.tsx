@@ -6,8 +6,9 @@ import type { StreamPointer } from './StreamAudience';
 import { pictureIn, usePictureTouch, type Picture } from './native-picture';
 const media = registerPlugin<any>('DorhamMedia');
 
-export function NativeScreenSurface({ screen, marker, point, enterMini, watch, controlsVisible, resetZoom }: { screen: RemoteScreen; watch?: () => void; controlsVisible?: boolean; resetZoom?: RefObject<(() => void) | null>; marker?: StreamPointer; point?: (x: number, y: number) => void; enterMini?: RefObject<(() => Promise<void>) | null> }) {
+export function NativeScreenSurface({ screen, controlling, onReady, marker, point, enterMini, watch, controlsVisible, resetZoom }: { screen: RemoteScreen; controlling?: boolean; onReady?: (ready: boolean) => void; watch?: () => void; controlsVisible?: boolean; resetZoom?: RefObject<(() => void) | null>; marker?: StreamPointer; point?: (x: number, y: number) => void; enterMini?: RefObject<(() => Promise<void>) | null> }) {
   const id = useId(), surface = useRef<HTMLDivElement>(null), [ready, setReady] = useState(false), [failed, setFailed] = useState(false);
+  useEffect(() => { onReady?.(ready && !failed); return () => onReady?.(false); }, [onReady, ready, failed]);
   const dimensions = useRef({ width: 0, height: 0 });
   const box = useRef<Picture>({ width: 0, height: 0, left: 0, top: 0 });
   const scheduleMeasure = useRef<() => void>(() => {});
@@ -71,11 +72,11 @@ export function NativeScreenSurface({ screen, marker, point, enterMini, watch, c
     return () => { disposed = true; scheduleMeasure.current = () => {}; cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); viewport?.removeEventListener('resize', schedule); viewport?.removeEventListener('scroll', schedule); window.removeEventListener('resize', schedule); document.removeEventListener('scroll', schedule, true); document.removeEventListener('visibilitychange', schedule); window.removeEventListener('dorham-app-state', resumed); void handle?.remove(); void media.removeVideoView({ id }).catch(() => {}); };
   }, [id, screen.leaseId, screen.userId, screen.native?.local]);
   return <div className="native-video-surface"><div className="native-video-status" data-ready={ready && !failed} role="status">{t(failed ? 'Video could not be displayed. Reopen this stream.' : ready ? 'Video connected' : 'Connecting to screen…')}</div><div ref={surface} className={`native-video-frame ${point ? 'pointer-target' : ''}`} aria-label={t(screen.native?.local ? 'Your screen preview' : 'Shared screen')} onClick={event => {
-    if (!point) return;
+    if (!point || !ready || failed || (controlling && touch.moved.current)) return;
     const {width, height} = dimensions.current;
     if (!width || !height) return;
     const picture = pictureIn(box.current, dimensions.current, touch.view.current);
     const x = (event.clientX - picture.left) / picture.width, y = (event.clientY - picture.top) / picture.height;
     if (x >= 0 && x <= 1 && y >= 0 && y <= 1) point(Math.round(x * 10000), Math.round(y * 10000));
-  }}>{watch && !point && <button type="button" className="stream-tap-surface native-picture-touch" {...touch.handlers} aria-expanded={controlsVisible} aria-label={t(controlsVisible ? 'Hide player controls' : 'Show player controls')} onClick={event => { if (!event.detail || !touch.moved.current) watch(); }}/>}</div></div>;
+  }}>{watch && (!point || controlling) && <button type="button" className="stream-tap-surface native-picture-touch" {...touch.handlers} aria-expanded={controlling ? undefined : controlsVisible} aria-label={controlling ? t('Control shared screen') : t(controlsVisible ? 'Hide player controls' : 'Show player controls')} onClick={event => { if (!controlling && (!event.detail || !touch.moved.current)) watch(); }}/>}</div></div>;
 }

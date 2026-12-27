@@ -35,7 +35,7 @@ export class Attachments {
     api.post('/attachments', async req => {
       if (req.account.guest) fail(403, 'GUEST_UPLOAD', 'Guests cannot upload files.');
       const b = z.object({ conversationId: id, name: z.string().trim().min(1).max(180).refine(s => ![...s].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 || c === '/' || c === String.fromCharCode(92)), 'Invalid filename'), size: z.number().int().min(1).max(100 * MiB), requestId }).parse(req.body);
-      if (!extensions.has(path.extname(b.name).toLowerCase())) fail(400, 'FILE_TYPE', 'This file type is not supported.');
+      if (b.name === '.' || b.name === '..' || /[\u202a-\u202e]/u.test(b.name)) fail(400, 'VALIDATION', 'Invalid filename');
       await this.cleanup(b.size);
       const storage = await this.status();
       return db.transaction(async tx => {
@@ -81,7 +81,7 @@ export class Attachments {
         if (received !== Number(upload!.size)) fail(400, 'UPLOAD_SIZE', 'Upload was incomplete.');
         const ext = path.extname(upload!.name).toLowerCase(), hex = prefix.toString('hex');
         const signatures: Record<string, boolean> = { '.pdf': prefix.subarray(0, 5).toString() === '%PDF-', '.png': hex.startsWith('89504e470d0a1a0a'), '.jpg': hex.startsWith('ffd8ff'), '.jpeg': hex.startsWith('ffd8ff'), '.gif': prefix.toString().startsWith('GIF8'), '.zip': hex.startsWith('504b'), '.webp': prefix.subarray(8, 12).toString() === 'WEBP', '.7z': hex.startsWith('377abcaf271c') };
-        if (signatures[ext] === false || hex.startsWith('4d5a') || hex.startsWith('7f454c46')) fail(400, 'FILE_TYPE', 'File contents do not match the supported file type.');
+        if (signatures[ext] === false || (extensions.has(ext) && (hex.startsWith('4d5a') || hex.startsWith('7f454c46')))) fail(400, 'FILE_TYPE', 'File contents do not match the supported file type.');
         await rename(this.file(uploadId, true), this.file(uploadId));
         await db.run("UPDATE attachments SET state='ready',digest=? WHERE id=? AND state='reserved'", [digest.digest('hex'), uploadId]);
         return { id: uploadId, state: 'ready' };
@@ -108,7 +108,7 @@ export class Attachments {
         if (!info || info.size !== Number(file!.size)) { await db.run("UPDATE attachments SET state='unavailable' WHERE id=?", [uploadId]); fail(410, 'FILE_UNAVAILABLE', 'This attachment is missing or corrupted.'); }
         const check = createHash('sha256'); for await (const chunk of createReadStream(this.file(uploadId))) check.update(chunk);
         if (!file!.digest || check.digest('hex') !== file!.digest) { await db.run("UPDATE attachments SET state='unavailable' WHERE id=?", [uploadId]); fail(410, 'FILE_UNAVAILABLE', 'This attachment is missing or corrupted.'); }
-        reply.header('Content-Type', 'application/octet-stream').header('Content-Length', String(info!.size)).header('Content-Disposition', `attachment; filename="download${path.extname(file!.name)}"; filename*=UTF-8''${encodeURIComponent(file!.name).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16)}`)}`).header('X-Content-Type-Options', 'nosniff').header('Cache-Control', 'no-store').header('Content-Security-Policy', "sandbox; default-src 'none'");
+        reply.header('Content-Type', 'application/octet-stream').header('Content-Length', String(info!.size)).header('Content-Disposition', `attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(file!.name).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16)}`)}`).header('X-Content-Type-Options', 'nosniff').header('Cache-Control', 'no-store').header('Content-Security-Policy', "sandbox; default-src 'none'");
         return reply.send(createReadStream(this.file(uploadId)));
       } catch (e) { release(); throw e; }
     });

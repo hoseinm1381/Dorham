@@ -6,10 +6,13 @@ export class BoostNoiseFilter {
   private detector?: WaveShaperNode; private envelope?: BiquadFilterNode;
   private curve?: WaveShaperNode; private gate?: GainNode;
   constructor(private context: BaseAudioContext, private input: AudioNode, private output: AudioNode, private threshold = -70) { input.connect(output); }
-  configure(enabled: boolean, threshold = -70) {
-    if (enabled === this.active && threshold === this.threshold) return;
-    this.active = enabled;
-    this.threshold = Math.max(-90, Math.min(-40, threshold));
+  private manual = false;
+  configure(enabled: boolean, threshold = -70, activationDb?: number) {
+    const manual = activationDb !== undefined && Number.isFinite(activationDb);
+    if (manual) { enabled = true; threshold = activationDb!; }
+    if (manual === this.manual && enabled === this.active && threshold === this.threshold) return;
+    this.manual = manual; this.active = enabled;
+    this.threshold = Math.max(-90, Math.min(manual ? -10 : -40, threshold));
     if (enabled && !this.gate) {
       this.input.disconnect(this.output);
       this.gate = this.context.createGain(); this.gate.gain.value = 0;
@@ -25,11 +28,16 @@ export class BoostNoiseFilter {
       // Nonuniform input magnification avoids losing low-level envelope detail
       // in a fixed-size waveshaper table.
       this.envelope!.disconnect();
-      const scale = this.context.createGain(); scale.gain.value = 1 / floor;
+      const scale = this.context.createGain(); scale.gain.value = (manual ? 0.8 : 1) / floor;
       this.scale?.disconnect(); this.scale = scale;
       this.envelope!.connect(scale).connect(this.curve);
       this.curve.curve = Float32Array.from({ length: 2049 }, (_, i) => {
-        const x = Math.max(0, i / 1024 - 1); const amount = Math.max(0, Math.min(1, (x - 0.25) / 0.5)); return 0.01 + 0.99 * amount * amount * (3 - 2 * amount);
+        const x = Math.max(0, i / 1024 - 1); if (manual) {
+          // Rectified sine envelope is ~0.90 times RMS. Fade in just above the cutoff.
+          const t = Math.max(0, Math.min(1, (x - 0.72) / 0.25));
+          return t * t * (3 - 2 * t);
+        }
+        const amount = Math.max(0, Math.min(1, (x - 0.25) / 0.5)); return 0.01 + 0.99 * amount * amount * (3 - 2 * amount);
       });
     }
   }

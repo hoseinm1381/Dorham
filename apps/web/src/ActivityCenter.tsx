@@ -1,3 +1,4 @@
+import { inboxMatch } from './inbox-match';
 import { syncQuietTimes } from './AndroidNotifications';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Bell, Inbox, Search, X, ArrowLeftRight } from 'lucide-react';
@@ -73,12 +74,14 @@ export function ActivityCenter({ page, select, close, snapshot, current, open, p
 
 function CatchUp({ snapshot, places, open, flag }: { snapshot: Snapshot; places: Map<string,Destination>; open: (id: string, message?: string) => void; flag: (id: string, message?: string) => void }) {
   const [filter, choose] = useState('Unread');
-  const [limit, expand] = useState(10);
+  const [limit, expand] = useState(25);
   const [items, set] = useState<Record<string,Message[] | null>>({});
   const [attempt, retry] = useState(0);
   const flags = activity(storageScope()).flagged;
+  // Prioritize DMs first so busy server channels without mentions never starve direct messages.
   const key = JSON.stringify([...places.keys()].filter(id => snapshot.unread[id]?.sequence > snapshot.unread[id]?.readSequence || flags[id])
-    .map(id => [id, snapshot.unread[id]?.sequence || 0, snapshot.unread[id]?.readSequence || 0, flags[id] || '']).sort());
+    .sort((a, b) => Number(Boolean(places.get(b)?.direct)) - Number(Boolean(places.get(a)?.direct)) || a.localeCompare(b))
+    .map(id => [id, snapshot.unread[id]?.sequence || 0, snapshot.unread[id]?.readSequence || 0, flags[id] || '']));
   const pending: [string,number,number,string][] = JSON.parse(key);
   useEffect(() => {
     const cancel = new AbortController();
@@ -111,22 +114,42 @@ function CatchUp({ snapshot, places, open, flag }: { snapshot: Snapshot; places:
   const list = pending.slice(0,limit);
   const rows = list.flatMap(([id,,read,marked]) => {
     const messages = items[id] || [];
-    return messages.filter(m => !m.deleted && (m.id === marked || m.sequence > read && m.author.id !== snapshot.me.id) && !snapshot.blockedUsers?.some(user => user.id === m.author.id))
-      .filter(m => filter === 'Unread' || (filter === 'Direct messages' ? places.get(id)?.direct : filter === 'Mentions' ? m.mentions?.some(u => u.userId === snapshot.me.id) : !!m.replyTo))
+    return messages.filter(m => !m.deleted && m.author.id !== snapshot.me.id && (m.id === marked || m.sequence > read) && !snapshot.blockedUsers?.some(user => user.id === m.author.id))
+      .filter(m => inboxMatch(m, !!places.get(id)?.direct, snapshot.me.id, filter))
       .map(m => ({m,id}));
   }).sort((a,b) => b.m.createdAt - a.m.createdAt);
   const loading = list.some(([id]) => items[id] === undefined);
+  const grouped = new Map<string, { place: Destination | undefined; items: Message[] }>();
+  for (const { m, id } of rows) {
+    let bucket = grouped.get(id);
+    if (!bucket) { bucket = { place: places.get(id), items: [] }; grouped.set(id, bucket); }
+    bucket.items.push(m);
+  }
   return <>
-    <div className="activity-filters">{['Unread','Mentions','Replies','Direct messages'].map(name => <button key={name} aria-pressed={name === filter} onClick={() => choose(name)}>{t(name)}</button>)}</div>
+    <div className="activity-filters">{['Unread','Mentions','Direct messages'].map(name => <button key={name} aria-pressed={name === filter} onClick={() => choose(name)}>{t(name)}</button>)}</div>
     {loading && <p role="status">{t('Loading…')}</p>}
     {list.some(([id]) => items[id] === null) && <button onClick={() => retry(attempt+1)}>{t('Some chats could not load. Retry')}</button>}
-    {rows.map(({m,id}) => <button className="activity-item" key={m.id} onClick={() => open(id,m.id)}>
-      <small>{places.get(id)?.space} · {places.get(id)?.name} · {formatMessageTime(m.createdAt)}</small>
-      <bdi>{m.author.displayName} · {m.content.slice(0,170) || m.attachments?.[0]?.name}</bdi>
-    </button>)}
+    {Array.from(grouped, ([id, group]) => <section className="inbox-group-card" key={id}>
+      <header className="inbox-group-head">
+        <span className={`inbox-kind-pill ${group.place?.direct ? 'is-dm' : 'is-mention'}`}>
+          {group.place?.direct ? 'DM' : '@'}
+        </span>
+        <strong><bdi>{group.place?.direct ? group.place?.name : `${group.place?.space || ''} · #${group.place?.name || ''}`}</bdi></strong>
+        <span className="inbox-group-count">{group.items.length}</span>
+      </header>
+      <div className="inbox-group-rows">
+        {group.items.map(m => <button className="activity-item inbox-message" key={m.id} onClick={() => open(id,m.id)}>
+          <div className="inbox-msg-top">
+            <strong><bdi>{m.author.displayName}</bdi></strong>
+            <small>{formatMessageTime(m.createdAt)}</small>
+          </div>
+          <bdi>{m.content.slice(0,180) || m.attachments?.[0]?.name}</bdi>
+        </button>)}
+      </div>
+    </section>)}
     {!loading && !rows.length && <p>{t('No matching unread messages')}</p>}
-    {list.map(([id,,,marked]) => marked && <button key={id} onClick={() => flag(id)}>{t('Clear unread marker')} · {places.get(id)?.name}</button>)}
-    {pending.length > limit && <button onClick={() => expand(limit+10)}>{t('Load more chats')}</button>}
+    {list.map(([id,,,marked]) => marked && rows.some(row => row.m.id === marked) && <button key={id} onClick={() => flag(id)}>{t('Clear unread marker')} · {places.get(id)?.name}</button>)}
+    {pending.length > limit && <button onClick={() => expand(limit+15)}>{t('Load more chats')}</button>}
     {list.some(([id]) => (items[id]?.length || 0) >= 500) && <p>{t('Showing the latest 500 messages per chat.')}</p>}
   </>;
 }

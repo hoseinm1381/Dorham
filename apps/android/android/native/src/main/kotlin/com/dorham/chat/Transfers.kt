@@ -519,7 +519,6 @@ internal class Transfers(private val host:MainActivity) {
         add(box,button(t("Daily upload usage","مصرف آپلود روزانه")) { showQuota() })
     }
 
-    private val supportedExtensions=setOf("pdf","txt","md","csv","json","zip","7z","png","jpg","jpeg","webp","gif","mp3","ogg","wav","mp4","webm")
     private data class Review(val uri:Uri,val owner:String,val conversation:String)
     private val reviews=ArrayDeque<Review>()
     private var reviewing=false
@@ -602,10 +601,6 @@ internal class Transfers(private val host:MainActivity) {
         }
         if(request.owner!=me.str("id"))return@with
         val name=if(useCompressed)original.substringBeforeLast('.')+".jpg" else original
-        if(name.substringAfterLast('.',"").lowercase() !in supportedExtensions) {
-            notice(t("Unsupported file type","نوع فایل پشتیبانی نمی‌شود"))
-            return@with
-        }
         val item=withContext(Dispatchers.IO) {
             val input=if(useCompressed)requireNotNull(compressed).bytes.inputStream() else requireNotNull(contentResolver.openInputStream(uri))
             input.use { ledger(request.owner).stage(request.conversation,name,it) }

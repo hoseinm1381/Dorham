@@ -446,6 +446,31 @@ impl Desktop {
             return;
         }
         if let Some(dir) = self.files.folder.as_ref().filter(|p| p.is_dir())
+            && matches!(
+                std::path::Path::new(&name)
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "webp"
+                    | "gif"
+                    | "mp4"
+                    | "webm"
+                    | "ogg"
+                    | "mp3"
+                    | "wav"
+                    | "pdf"
+                    | "txt"
+                    | "md"
+                    | "json"
+                    | "csv"
+                    | "zip"
+                    | "7z"
+            )
             && !dir.join(&name).exists()
         {
             self.schedule_download(dir.join(&name), &name, &id, size, &room, cx);

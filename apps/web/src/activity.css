@@ -59,3 +59,15 @@ dialog .call-strip {margin-block:5px 10px;border-radius:12px}
 
 /* In compact web chat the room button already returns to the full participant list. */
 .app.phone-web .main:has(> .call-strip) > .voice-stage:not(.call-view-open,.has-shares,.viewer-open) {display:none!important}
+
+.inbox-group-card { display:grid; gap:6px; padding:10px 12px; border-radius:12px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); margin-bottom:8px }
+.inbox-group-head { display:flex; align-items:center; gap:8px; font-size:.82rem }
+.inbox-group-head strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.inbox-kind-pill { display:inline-grid; place-items:center; min-width:24px; height:20px; padding:0 6px; border-radius:999px; font-size:.68rem; font-weight:700; letter-spacing:.03em }
+.inbox-kind-pill.is-dm { background:rgba(88,101,242,0.22); color:#aeb9ff }
+.inbox-kind-pill.is-mention { background:rgba(245,158,11,0.22); color:#fde68a }
+.inbox-group-count { padding:1px 7px; border-radius:999px; font-size:.7rem; font-weight:700; background:rgba(255,255,255,0.08); opacity:.85 }
+.inbox-group-rows { display:grid; gap:4px }
+.activity-list .inbox-message { gap:4px; padding:8px 10px; border-radius:8px; border-inline-start:3px solid var(--dc-accent,#7287ef); background:rgba(255,255,255,0.02) }
+.inbox-msg-top { display:flex; width:100%; align-items:center; justify-content:space-between; gap:8px }
+.inbox-message > bdi { width:100%; font-weight:400; line-height:1.5; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }

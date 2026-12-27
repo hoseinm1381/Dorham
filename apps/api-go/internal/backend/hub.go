@@ -26,6 +26,7 @@ type peer struct {
 	screenWatchingUntil                               int64
 	pointerLease, pointerEpoch                        string
 	pointerAt                                         int64
+	controlRequestAt                                  int64
 	preview                                           sharePreview
 	previewAt                                         int64
 	windowStart                                       int64
@@ -54,6 +55,7 @@ type Hub struct {
 	disconnects       map[string]int64
 	maintenance       M
 	directCalls       directCalls
+	controls          shareControls
 }
 
 func NewHub(a *App) *Hub {
@@ -154,7 +156,8 @@ func (h *Hub) Register() {
 		go h.probe(p)
 	})
 	h.a.Route("GET", "/api/v1/presence", true, func(r *Request) any { return M{"online": h.Users(), "latencies": h.latencies()} })
-	h.loopWG.Add(1)
+	h.loopWG.Add(2)
+	go h.controlLoop()
 	go h.latencyLoop()
 }
 func (h *Hub) snapshot() []*peer {
@@ -280,6 +283,7 @@ func (h *Hub) disconnected(p *peer, reason string) {
 	}
 	defer h.workWG.Done()
 	h.safe(func() {
+		h.dropControls(p, false)
 		h.directCallDisconnected(p)
 		// A recoverable transport loss leaves the last heartbeat's existing
 		// lease in place. The normal expiry still removes abandoned calls.
@@ -578,6 +582,7 @@ func (h *Hub) handlers(p *peer) {
 		} else {
 			result = s.VoiceAction(p.uid, p.id, "leave")
 		}
+		h.dropControls(p, false)
 		p.mu.Lock()
 		if b["epoch"] == nil || p.voiceEpoch == Str(b, "epoch") {
 			p.voiceChannel = ""
@@ -618,6 +623,7 @@ func (h *Hub) handlers(p *peer) {
 	})
 	h.handle(p, "share:stop", func(b M) any {
 		result := s.Share(p.uid, p.id, RID(b), true, false)
+		h.dropControls(p, true)
 		p.mu.Lock()
 		p.preview = sharePreview{}
 		p.mu.Unlock()
@@ -628,6 +634,8 @@ func (h *Hub) handlers(p *peer) {
 	h.handle(p, "share:audience", func(b M) any { return h.shareAudience(p, b) })
 	h.handle(p, "share:pointer-policy", func(b M) any { return h.pointerPolicy(p, b) })
 	h.handle(p, "share:pointer", func(b M) any { return h.sendPointer(p, b) })
+	h.handle(p, "share:control", func(b M) any { return h.shareControl(p, b) })
+	h.handle(p, "share:input", func(b M) any { return h.shareInput(p, b) })
 	h.handle(p, "share:update", func(b M) any {
 		Strict(b, "requestId", "leaseId", "expectedRevision", "frameRate", "includeAudio", "height")
 		rid := RID(b)

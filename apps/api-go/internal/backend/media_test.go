@@ -42,6 +42,11 @@ func TestMediaSignatures(t *testing.T) {
 		mime   string
 		upload bool
 	}{
+		{"report.docx", []byte("PK"), "", true},
+		{"tool.exe", []byte("MZ"), "", true},
+		{"README", []byte("hello"), "", true},
+		{"binary", []byte("\x7fELF"), "", true},
+		{"index.html", []byte("<script>"), "", true},
 		{"photo.PNG", []byte("\x89PNG\r\n\x1a\n"), "image/png", true}, {"bad.png", []byte("not image"), "", false}, {"clip.mp4", []byte("0000ftypisom"), "video/mp4", true}, {"clip.mp4", []byte("not video"), "", true}, {"code.txt", []byte("MZexecutable"), "", false}, {"code.txt", []byte("\x7fELF"), "", false}, {"image.webp", []byte("RIFF0000WEBP"), "image/webp", true}, {"animated.gif", []byte("GIF89a"), "image/gif", true}, {"clip.webm", append([]byte{0x1a, 0x45, 0xdf, 0xa3}, []byte("webm")...), "video/webm", true},
 	} {
 		if got := mediaMIME(test.name, test.prefix); got != test.mime {

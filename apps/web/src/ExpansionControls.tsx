@@ -5,15 +5,13 @@ import { t as tr, formatFileSize } from './i18n';
 import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { Attachment, Channel, PublicUser, Tag, VoiceRoom } from '@dorham/contracts';
-import { cancelAttachmentUpload, request, uploadAttachment, type UploadDraft } from './api';
+import { readAndroidShare, type AndroidShare, cancelAttachmentUpload, request, uploadAttachment, type UploadDraft } from './api';
 import { readLocal, saveUpload, storageScope, subscribeStorage } from './offline-storage';
 import { FolderOpen, Images, Paperclip, Upload, X } from 'lucide-react';
 import { UploadAllowance } from './UploadAllowance';
 import { useChatFileDrop } from './file-drop';
 import './android-attachments.css';
 
-const fileTypes = '.pdf,.txt,.md,.csv,.json,.zip,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp3,.ogg,.wav,.mp4,.webm';
-const allowedExtensions = new Set(fileTypes.split(','));
 type AndroidPicker = { open: boolean; close: () => void; setPending: (pending: boolean) => void };
 const activeUploads = new Map<string, { scope: string; controller: AbortController; draft: UploadDraft; uploaded: number; cancelRequested: boolean }>();
 const announceUpload = (key: string) => window.dispatchEvent(new CustomEvent('dorham-upload-state', { detail: key }));
@@ -24,7 +22,7 @@ subscribeStorage(() => {
   }
 });
 
-export function FileComposer({ conversationId, files, change, error, androidPicker, fileInput, setPending, sending = false, sharedImage, clearSharedImage }: { conversationId: string; files: Attachment[]; change: (files: Attachment[] | ((previous: Attachment[]) => Attachment[])) => void; error: (e: unknown) => void; androidPicker?: AndroidPicker; fileInput?: RefObject<HTMLInputElement | null>; setPending?: (pending: boolean) => void; sending?: boolean; sharedImage?: File; clearSharedImage?: () => void }) {
+export function FileComposer({ conversationId, files, change, error, androidPicker, fileInput, setPending, sending = false, incomingShare, clearShare, appendText }: { conversationId: string; files: Attachment[]; change: (files: Attachment[] | ((previous: Attachment[]) => Attachment[])) => void; error: (e: unknown) => void; androidPicker?: AndroidPicker; fileInput?: RefObject<HTMLInputElement | null>; setPending?: (pending: boolean) => void; sending?: boolean; incomingShare?: AndroidShare; clearShare?: (id: string) => void; appendText?: (text: string) => boolean }) {
   const [busy, setBusy] = useState(false), [abort, setAbort] = useState<AbortController | null>(null), [picture, setPicture] = useState<{ original: File; compressed: File; url: string } | null>(null);
   const [usageRevision, setUsageRevision] = useState(0);
   const [paused, setPaused] = useState<UploadDraft>();
@@ -169,17 +167,16 @@ export function FileComposer({ conversationId, files, change, error, androidPick
       error(new Error(tr('Finish or cancel the current attachment first.')));
       return;
     }
-    const valid = picked.filter(file => file.size > 0 && file.size <= 100 * 1048576 &&
-      allowedExtensions.has(file.name.slice(file.name.lastIndexOf('.')).toLowerCase()));
+    const valid = picked.filter(file => file.size > 0 && file.size <= 100 * 1048576);
     const remaining = Math.max(0, 4 - files.length);
     if (picked.length === 1 && !valid.length) {
       const file = picked[0];
       const label = file.size > 100 * 1048576 ? 'Files must be at most 100 MiB.'
-        : !file.size ? 'This file is empty.' : 'This file type is not supported.';
+        : 'This file is empty.';
       error(new Error(tr(label)));
       return;
     }
-    if (valid.length !== picked.length) error(new Error(tr('Some files were skipped. Choose a supported format up to 100 MiB.')));
+    if (valid.length !== picked.length) error(new Error(tr('Some files were skipped. Choose non-empty files up to 100 MiB.')));
     if (valid.length > remaining) error(new Error(tr('You can attach up to four files to one message.')));
     if (reviewSingle && picked.length === 1 && valid.length === 1 && remaining) {
       void choose(valid[0]);
@@ -207,17 +204,51 @@ export function FileComposer({ conversationId, files, change, error, androidPick
     try { const compressed = await compressPicture(file); if (!mounted.current) return; if (compressed) { setPicture({ original: file, compressed, url: URL.createObjectURL(compressed) }); setBusy(false); } else transfer(file); }
     catch { if (mounted.current) transfer(file); }
   }
-  function attachSharedImage() {
-    if (!sharedImage || pending || files.length >= 4) return;
-    clearSharedImage?.();
-    void choose(sharedImage);
+  const [importing, setImporting] = useState(false);
+  const importJob = useRef<AbortController | null>(null);
+  const latest = useRef({ appendText, files, sending, pending });
+  latest.current = { appendText, files, sending, pending };
+  useEffect(() => {
+    setImporting(false);
+    return () => { importJob.current?.abort(); importJob.current = null; };
+  }, [incomingShare?.id]);
+  async function attachShare(share: AndroidShare) {
+    if (pending || sending || importJob.current || locked.current) return;
+    if (share.names.length + files.length > 4) return error(new Error(tr('You can attach up to four files to one message.')));
+    const job = new AbortController();
+    importJob.current = job;
+    setImporting(true);
+    try {
+      const picked = await readAndroidShare(share, job.signal);
+      if (!mounted.current || job.signal.aborted || storageScope() !== scope) return;
+      const current = latest.current;
+      if (current.sending || current.pending || locked.current || current.files.length !== files.length || activeUploads.has(transferKey))
+        return error(new Error(tr('Finish or cancel the current attachment first.')));
+      if (share.text && !current.appendText?.(share.text))
+        return error(new Error(tr('The draft and shared text exceed 4000 characters.')));
+      if (picked.length) selectFiles(picked, false);
+      clearShare?.(share.id);
+    } catch {
+      if (!job.signal.aborted) error(new Error(tr('Check file permissions and size (1 byte to 100 MiB).')));
+    } finally {
+      if (importJob.current === job) { importJob.current = null; setImporting(false); }
+    }
   }
   return <div className="file-composer" ref={element}>
     {dropTarget && createPortal(<div className="chat-file-drop" role="status"><div><Upload size={24} aria-hidden="true"/><strong>{tr(pending || sending ? 'Finish or cancel the current attachment first.' : files.length >= 4 ? 'You can attach up to four files to one message.' : 'Drop to attach files')}</strong>{!pending && !sending && files.length < 4 && <small>{tr('Review your files, then send your message.')}</small>}</div></div>, dropTarget)}
-    {sharedImage && <div className="upload-tools"><button type="button" className="secondary" disabled={pending || files.length >= 4} onClick={attachSharedImage}>{tr('Attach shared photo')}</button><button type="button" className="icon-button" aria-label={tr('Dismiss shared photo')} onClick={clearSharedImage}><X size={16}/></button></div>}<div className="upload-tools">{!androidPicker && <label className="upload-attach" title={tr('Attach file')}><Paperclip size={16}/><span className="upload-label">{tr('Attach file')}</span><input ref={fileInput} type="file" multiple disabled={pending || sending || files.length >= 4} accept={fileTypes} onChange={e => pickFiles(e.currentTarget, false, true)}/></label>}{!androidPicker && !pending && files.length < 4 && <span className="upload-drop-hint">{tr('Drop files in this chat')}</span>}<UploadAllowance revision={usageRevision}/></div>
+    {incomingShare && <div className="incoming-share">
+      <div><strong>{tr('Shared from another app')}</strong>
+        <span dir="auto">{[...incomingShare.names, incomingShare.text].filter(Boolean).join(' · ')}</span>
+      </div>
+      <button type="button" disabled={pending || sending || importing} onClick={() => void attachShare(incomingShare)}>
+        {tr(importing ? 'Preparing…' : 'Add to draft')}
+      </button>
+      <button type="button" className="icon-button" aria-label={tr('Dismiss')} onClick={() => { importJob.current?.abort(); clearShare?.(incomingShare.id); }}><X size={17}/></button>
+    </div>}
+    <div className="upload-tools">{!androidPicker && <label className="upload-attach" title={tr('Attach file')}><Paperclip size={16}/><span className="upload-label">{tr('Attach file')}</span><input ref={fileInput} type="file" multiple disabled={pending || sending || files.length >= 4} onChange={e => pickFiles(e.currentTarget, false, true)}/></label>}{!androidPicker && !pending && files.length < 4 && <span className="upload-drop-hint">{tr('Drop files in this chat')}</span>}<UploadAllowance revision={usageRevision}/></div>
     {androidPicker && <>
       <input ref={galleryInput} type="file" hidden multiple accept="image/*,video/*" onChange={e => pickFiles(e.currentTarget, true)}/>
-      <input ref={filesInput} type="file" hidden multiple accept={fileTypes} onChange={e => pickFiles(e.currentTarget, false)}/>
+      <input ref={filesInput} type="file" hidden multiple onChange={e => pickFiles(e.currentTarget, false)}/>
       <dialog ref={dialog} className="android-attachment-sheet" aria-label={tr('Add attachments')}
         onCancel={e => { e.preventDefault(); androidPicker.close(); }}
         onClick={e => { if (e.target === e.currentTarget) androidPicker.close(); }}>

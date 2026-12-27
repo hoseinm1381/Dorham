@@ -10,8 +10,10 @@ export class AudioActivityMeter {
   speaking(allowed = true, now = performance.now()) {
     if (!allowed) { this.activeUntil = 0; return false; }
     this.analyser.getFloatTimeDomainData(this.samples);
-    const rms = Math.sqrt(this.samples.reduce((sum, value) => sum + value * value, 0) / this.samples.length);
-    if (rms >= 0.006) this.activeUntil = now + 300;
+    let energy = 0;
+    for (const sample of this.samples) energy += sample * sample;
+    const rms = Math.sqrt(energy / this.samples.length);
+    if (rms >= 0.0025) this.activeUntil = now + 350;
     return now < this.activeUntil;
   }
 }

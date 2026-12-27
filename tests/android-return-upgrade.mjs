@@ -89,7 +89,7 @@ try {
       }
       window.androidBridge = {};
       const methods = {DorhamSecrets:['previousClient','get','set'],DorhamRoute:['select'],
-        DorhamFiles:['consumeSharedImage','addListener'],DorhamNotifications:['consumeLink','status','addListener'],
+        DorhamFiles:['pendingShare','readShare','dismissShare','addListener'],DorhamNotifications:['consumeLink','status','addListener'],
         DorhamUpdates:['info','check','addListener']};
       window.Capacitor = {
         PluginHeaders:Object.entries(methods).map(([name,ms])=>({name,methods:ms.map(name=>({name,rtype:'promise'}))})),

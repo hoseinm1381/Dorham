@@ -1,12 +1,13 @@
 #![windows_subsystem = "windows"]
 mod api;
+mod assist_win;
 mod auth;
 const TITLE: &str = if cfg!(feature = "loopback-test") {
-    "Dorham 2.6 Fixture"
+    "Dorham 2.8 Fixture"
 } else if cfg!(feature = "installed") {
     "Dorham"
 } else {
-    "Dorham 2.6 Preview"
+    "Dorham 2.8 Preview"
 };
 mod account;
 mod activities;
@@ -628,6 +629,7 @@ impl Render for Desktop {
             return root
                 .relative()
                 .child(self.stage(room, width, window.viewport_size().height, cx))
+                .child(self.assist_prompt(cx))
                 .when(self.panel.active(), |d| d.child(self.render_panel(cx)))
                 .when(self.picker_open(), |d| d.child(self.picker(cx)))
                 .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)));
@@ -789,6 +791,7 @@ impl Render for Desktop {
             .when(!self.access.codes.is_empty(), |d| {
                 d.child(self.codes_view(cx))
             })
+            .child(self.assist_prompt(cx))
     }
 }
 fn time_label(ms: i64) -> String {
@@ -843,11 +846,11 @@ fn main() {
             let hwnd = FindWindowW(
                 std::ptr::null(),
                 if cfg!(feature = "loopback-test") {
-                    w!("Dorham 2.6 Fixture")
+                    w!("Dorham 2.8 Fixture")
                 } else if cfg!(feature = "installed") {
                     w!("Dorham")
                 } else {
-                    w!("Dorham 2.6 Preview")
+                    w!("Dorham 2.8 Preview")
                 },
             );
             if !hwnd.is_null() {

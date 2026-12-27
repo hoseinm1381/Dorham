@@ -21,9 +21,9 @@ export class MicrophoneCheck {
   private noiseRemoval: NoiseRemoval = 'standard'; private denoiser?: StrongDenoiser; private denoiseOutput?: GainNode;
   async setNoiseRemoval(mode: NoiseRemoval) { this.noiseRemoval = mode; await this.denoiser?.configure(mode); this.updateNoise(); }
   getNoiseRemoval() { return this.denoiser?.state; }
-  private updateNoise() { this.denoiser?.setGain(this.value); this.noiseFilter?.configure(this.noiseRemoval !== 'off' && this.denoiser?.state.active !== 'strong' && this.noiseEnabled && this.value > 10, this.noiseThreshold); }
-  private noiseEnabled = true; private noiseThreshold = -70; private noiseFilter?: BoostNoiseFilter; private noiseInput?: GainNode;
-  setNoiseFilter(enabled: boolean, threshold: number) { this.noiseEnabled = enabled; this.noiseThreshold = threshold; this.updateNoise(); }
+  private updateNoise() { this.denoiser?.setGain(this.value); this.noiseFilter?.configure(this.noiseRemoval !== 'off' && this.denoiser?.state.active !== 'strong' && this.noiseEnabled && this.value > 10, this.noiseThreshold, this.activationDb); }
+  private activationDb?: number; private noiseEnabled = true; private noiseThreshold = -70; private noiseFilter?: BoostNoiseFilter; private noiseInput?: GainNode;
+  setNoiseFilter(enabled: boolean, threshold: number, activationDb?: number) { this.activationDb = activationDb; this.noiseEnabled = enabled; this.noiseThreshold = threshold; this.updateNoise(); }
   private releaseIsolation?: () => Promise<void>;
   private release() { const release = this.releaseIsolation; this.releaseIsolation = undefined; void release?.().catch(this.failed); }
   private async isolate(epoch: number) { const release = await this.isolation?.(); if (epoch !== this.epoch) { await release?.(); return false; } this.releaseIsolation = release; return true; }

@@ -12,7 +12,7 @@ export type { AudioProcessing, AudioProcessingState };
 export type RemoteScreen = { userId: string; leaseId: string; stream: MediaStream; native?: { local: boolean }; sourceName?: string; audioScope?: 'none' | 'application' | 'system'; includesDorhamAudio?: boolean; attach?: (element: HTMLVideoElement) => () => void };
 export type MediaEvents = { room: VoiceRoom | null; listenOnly: boolean | MicrophoneBlock; localScreen: RemoteScreen | null; screen: RemoteScreen; screenRemoved: string; speaking: { userId: string; speaking: boolean }; error: string; notice: string; browserShareWithoutAudio: undefined; status: string; stats: Record<string, any>; nativeVideo: { userId: string } };
 export type ScreenPolicy = { maxBitrate: number; maxFrameRate: number };
-export type MediaOptions = { socket: Socket; userId: string; initialMusicVolume?: () => number; dataSaver?: () => boolean; serverOrigin?: string; audioProcessing?: AudioProcessing; noiseRemoval?: NoiseRemoval; microphoneGain?: number; voiceClarity?: boolean; boostNoise?: { enabled: boolean; threshold: number }; screenPolicy?: ScreenPolicy; channelName?: (id: string) => string; emit: <K extends keyof MediaEvents>(kind: K, payload: MediaEvents[K]) => void };
+export type MediaOptions = { socket: Socket; userId: string; initialMusicVolume?: () => number; dataSaver?: () => boolean; serverOrigin?: string; audioProcessing?: AudioProcessing; noiseRemoval?: NoiseRemoval; microphoneGain?: number; voiceClarity?: boolean; boostNoise?: { enabled: boolean; threshold: number; activationDb?: number }; screenPolicy?: ScreenPolicy; channelName?: (id: string) => string; emit: <K extends keyof MediaEvents>(kind: K, payload: MediaEvents[K]) => void };
 export type MediaCapabilities = { audio: boolean; screenCapture: boolean; nativeVideo: boolean; amplification: boolean; microphoneGain?: boolean; sharedAudio?: boolean; outputSelection?: boolean; switchShareSource?: boolean };
 export interface MediaTransport {
   room: VoiceRoom | null;
@@ -23,7 +23,7 @@ export interface MediaTransport {
   setMicrophoneGain?(value: number): Promise<void>;
   setNoiseRemoval?(mode: NoiseRemoval): Promise<void>; getNoiseRemoval?(): NoiseRemovalState;
   setVoiceClarity?(enabled: boolean): Promise<void>;
-  setBoostNoise?(value: { enabled: boolean; threshold: number }): Promise<void>;
+  setBoostNoise?(value: { enabled: boolean; threshold: number; activationDb?: number }): Promise<void>;
   getAudioProcessing?(): AudioProcessingState; setAudioProcessing?(settings: AudioProcessing): Promise<void>;
   startShare(quality?: ScreenQuality, options?: { includeAudio?: boolean; bandwidth?: number }): Promise<void>; setShareQuality(quality: ScreenQuality, bandwidth?:number): Promise<void>; stopShare(): Promise<void>;
   stopShareAudio?(): Promise<void>;

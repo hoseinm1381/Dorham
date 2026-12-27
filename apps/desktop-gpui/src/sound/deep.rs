@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 fn load() -> Option<DfTract> {
     let model = DfTract::new(
         DfParams::default(),
-        &RuntimeParams::default().with_atten_lim(35.),
+        &RuntimeParams::default().with_atten_lim(18.),
     )
     .ok()?;
     (model.sr == 48000 && model.hop_size == 480).then_some(model)

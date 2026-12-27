@@ -653,7 +653,7 @@ impl Desktop {
                     .child(self.mic("stage-mic", cx))
                     .child(self.headphones("stage-deaf", cx))
                     .when(self.rt.sending.is_some() && w > 500., |d| {
-                        d.child(div().w(px(215.)).child(self.sharing_controls(cx)))
+                        d.child(div().w(px(254.)).child(self.sharing_controls(cx)))
                     })
                     .child(
                         control("exit-stream", "minimize", self.tr("Full screen"), false).on_click(
@@ -735,7 +735,7 @@ impl Desktop {
             });
         if self.screens.expanded && condition.connected && !condition.channel.is_empty() && w > 630.
         {
-            tools = tools.child(div().w(px(215.)).child(self.sharing_controls(cx)));
+            tools = tools.child(div().w(px(254.)).child(self.sharing_controls(cx)));
         }
         if !self.rt.focus.is_empty()
             && condition.room["members"]

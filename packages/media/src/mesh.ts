@@ -75,7 +75,7 @@ export class MeshTransport implements MediaTransport {
       ended: () => this.endRecovery(),
     });
     this.audioProcessing = { ...defaultAudioProcessing, ...options.audioProcessing };
-    this.gainValue = clampMicrophoneGain(options.microphoneGain ?? 1); void this.inputGain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold);
+    this.gainValue = clampMicrophoneGain(options.microphoneGain ?? 1); void this.inputGain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold, this.options.boostNoise?.activationDb);
     const s = options.socket; s.on('voice:move', this.onMoved); s.on('voice:room', this.onRoom); s.on('voice:signal', this.onSignal); s.on('voice:removed', this.onRemoved); s.on('connect', this.onConnect); s.on('disconnect', this.onDisconnect);
   }
   protected error(e: any) { if (!this.destroyed) this.options.emit('error', e.message || String(e)); }
@@ -109,7 +109,7 @@ export class MeshTransport implements MediaTransport {
           const member = this.room?.members.find(m => m.user.id === userId);
           this.options.emit('speaking', { userId, speaking: p.audio.meter.speaking(Boolean(member && !member.muted && !member.serverMuted && !member.serverDeafened)) });
         }
-      }, 150);
+      }, 60);
     } catch (e) { if (generation === this.generation) await this.leave(); else { acquired?.getTracks().forEach(t => t.stop()); await context?.close().catch(() => {}); } throw e; } finally { if (generation === this.generation) this.joining = false; }
   }
   private async rejoin(transferEpoch?: string) {
@@ -286,7 +286,7 @@ export class MeshTransport implements MediaTransport {
     const member = this.room?.members.find(m => m.user.id === userId);
     p.audio.gain.gain.value = this.deafened || this.room?.members.find(m => m.user.id === this.options.userId)?.serverDeafened || member?.serverMuted || member?.muted ? 0 : (this.volumes.get(userId) ?? 1);
   }
-  private attachMicMeter() { this.micSource?.disconnect(); if (!this.context || !this.mic) return; this.micSource = this.context.createMediaStreamSource(this.mic); this.micAnalyser = this.context.createAnalyser(); this.micAnalyser.fftSize = 512; this.micSource.connect(this.micAnalyser); this.micMeter = new AudioActivityMeter(this.micAnalyser); }
+  private attachMicMeter() { this.micSource?.disconnect(); if (!this.context || !this.mic) return; this.micSource = this.context.createMediaStreamSource(this.outgoing ?? this.mic); this.micAnalyser = this.context.createAnalyser(); this.micAnalyser.fftSize = 512; this.micSource.connect(this.micAnalyser); this.micMeter = new AudioActivityMeter(this.micAnalyser); }
   private removePeer(userId: string) { const p = this.peers.get(userId); if (p) { this.detachScreenAudio(p); clearTimeout(p.connectionTimer); p.pc.onconnectionstatechange = null; p.pc.onicecandidateerror = null; p.pc.onnegotiationneeded = null; p.pc.onicecandidate = null; p.pc.close(); p.audio?.source.disconnect(); p.audio?.gain.disconnect(); p.audio?.meterSource.disconnect(); p.audio?.analyser.disconnect(); this.options.emit('speaking', { userId, speaking: false }); if (p.audio) { p.audio.element.pause(); p.audio.element.srcObject = null; p.audio.element.remove(); } for (const s of p.streams) if (s.leaseId) this.options.emit('screenRemoved', s.leaseId); this.peers.delete(userId); } }
   private publishedState = ''; private stateTask: Promise<void> | null = null;
   private publishState(): Promise<void> {
@@ -311,7 +311,7 @@ export class MeshTransport implements MediaTransport {
   getLocalAudioStream() { return this.outgoing; }
   getNoiseRemoval() { return this.inputGain.getNoiseRemoval(); }
   async setNoiseRemoval(mode: NoiseRemoval) { this.options.noiseRemoval = mode; await this.inputGain.setNoiseRemoval(mode); await this.inputGain.resume(); }
-  async setBoostNoise(value: { enabled: boolean; threshold: number }) { this.options.boostNoise = value; this.inputGain.setNoiseFilter(value.enabled, value.threshold); await this.inputGain.resume(); }
+  async setBoostNoise(value: { enabled: boolean; threshold: number; activationDb?: number }) { this.options.boostNoise = value; this.inputGain.setNoiseFilter(value.enabled, value.threshold, value.activationDb); await this.inputGain.resume(); }
   async setVoiceClarity(enabled: boolean) { this.options.voiceClarity = enabled; this.inputGain.setClarity(enabled); await this.inputGain.resume(); }
   async setMicrophoneGain(value: number) {
     this.gainValue = clampMicrophoneGain(value); this.inputGain.setGain(this.gainValue); await this.inputGain.resume();

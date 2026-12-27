@@ -1,3 +1,4 @@
+import { AudioActivityMeter } from './audio-activity';
 import { microphoneBlock, listenOnlyNotice } from './microphone-access';
 import { applyShareCaptureLimit, captureScreen, captureDetails, sharedSoundSupported, stopScreenAudio, stopScreenCapture, updateCaptureQuality } from './screen-capture';
 import type { NoiseRemoval } from './strong-denoiser';
@@ -25,6 +26,39 @@ export class LiveKitTransport implements MediaTransport {
   private screenBandwidth?:number;
   private playbackContext = new AudioContext({ sampleRate: 48000 });
   room: VoiceRoom | null = null; private media = new Room({ webAudioMix: { audioContext: this.playbackContext }, adaptiveStream: true, dynacast: true, publishDefaults: { audioPreset: { maxBitrate: 24000 }, dtx: true, forceStereo: false } });
+  private meterTimer?: ReturnType<typeof setInterval>;
+  private meters = new Map<string, { track: MediaStreamTrack; source: MediaStreamAudioSourceNode; meter: AudioActivityMeter }>();
+  private reported = new Set<string>();
+  private sampleSpeakers() {
+    if (!this.room || !this.channelId) return;
+    if (this.playbackContext.state === 'suspended') {
+      void this.playbackContext.resume().catch(() => {});
+    }
+    const tracks = new Map<string, MediaStreamTrack>();
+    const local = this.inputGain.processedTrack;
+    if (local) tracks.set(this.options.userId, local);
+    for (const p of this.media.remoteParticipants.values()) {
+      if (p.identity.includes(':screen:')) continue;
+      const mic = p.getTrackPublication?.(Track.Source.Microphone)?.audioTrack?.mediaStreamTrack;
+      if (mic) tracks.set(p.identity.split(':')[0], mic);
+    }
+    for (const [id, entry] of this.meters) if (tracks.get(id) !== entry.track || entry.track.readyState === 'ended') {
+      entry.source.disconnect(); this.meters.delete(id);
+    }
+    for (const member of this.room.members) {
+      const userId = member.user.id;
+      const track = tracks.get(userId);
+      if (track?.readyState === 'live' && !this.meters.has(userId)) {
+        const source = this.playbackContext.createMediaStreamSource(new MediaStream([track]));
+        const analyser = this.playbackContext.createAnalyser();
+        source.connect(analyser);
+        this.meters.set(userId, { track, source, meter: new AudioActivityMeter(analyser) });
+      }
+      const allowed = !member.muted && !member.serverMuted && !member.serverDeafened && !(userId === this.options.userId && this.muted);
+      const heard = this.meters.get(userId)?.meter.speaking(allowed && !!track?.enabled && !track.muted);
+      this.options.emit('speaking', { userId, speaking: allowed && (!!heard || this.reported.has(userId)) });
+    }
+  }
   private heartbeat?: ReturnType<typeof setInterval>; private channelId: string | null = null; private muted = false; private deafened = false;
   private volumes = new Map<string, number>(); private elements = new Map<string, HTMLMediaElement>(); private lease: Share | null = null;
   private playbackTask: Promise<void> | null = null;
@@ -126,7 +160,7 @@ export class LiveKitTransport implements MediaTransport {
       ended: () => this.endRecovery(),
     });
     this.audioProcessing = { ...defaultAudioProcessing, ...options.audioProcessing };
-    this.gainValue = clampMicrophoneGain(options.microphoneGain ?? 1); void this.inputGain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold);
+    this.gainValue = clampMicrophoneGain(options.microphoneGain ?? 1); void this.inputGain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold, this.options.boostNoise?.activationDb);
     options.socket.on('voice:move', this.onMoved); options.socket.on('voice:room', this.onRoom); options.socket.on('voice:removed', this.onRemoved); options.socket.on('connect', this.onConnect);
     this.media.on(RoomEvent.TrackPublished, () => this.updateSubscriptions());
     this.media.on(RoomEvent.TrackUnpublished, () => this.updateSubscriptions());
@@ -163,7 +197,10 @@ export class LiveKitTransport implements MediaTransport {
         this.options.emit('screenRemoved', share.id);
       }
     });
-    this.media.on(RoomEvent.ActiveSpeakersChanged, speakers => { for (const m of this.room?.members || []) this.options.emit('speaking', { userId: m.user.id, speaking: speakers.some(p => p.identity.split(':')[0] === m.user.id) }); });
+    this.media.on(RoomEvent.ActiveSpeakersChanged, speakers => {
+      this.reported = new Set(speakers.filter(p => !p.identity.includes(':screen:')).map(p => p.identity.split(':')[0]));
+      this.sampleSpeakers();
+    });
     this.media.on(RoomEvent.LocalTrackPublished, publication => { if (publication.source === Track.Source.ScreenShare) this.emitLocalScreen(); });
     this.media.on(RoomEvent.LocalTrackUnpublished, publication => { if (publication.source === Track.Source.ScreenShare && this.lease) void this.stopShare().catch(e => options.emit('error', e.message)); });
     this.media.on(RoomEvent.Reconnecting, () => options.emit('status', 'Reconnecting SFU…'));
@@ -186,6 +223,7 @@ export class LiveKitTransport implements MediaTransport {
     try {
       const result = await ack(this.options.socket, 'voice:join', { channelId, ...(transferEpoch ? { transferEpoch } : {}), eligible: navigator.onLine, recoverable: true }); current(); this.room = result.room; this.epoch = result.epoch;
       // Renew membership during slow ICE/signaling, before connect() completes.
+      this.meterTimer = setInterval(() => this.sampleSpeakers(), 60);
       this.heartbeat = setInterval(() => this.pulse(generation), 5000);
       const credentials = await ack(this.options.socket, 'voice:sfu', { channelId }); current(); await this.media.connect(credentials.url, credentials.token, { autoSubscribe: false }); current(); this.updateSubscriptions();
       await this.media.startAudio(); await this.state(); current();
@@ -207,7 +245,7 @@ export class LiveKitTransport implements MediaTransport {
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Microphone unavailable', 'MicrophoneUnsupportedError');
     const [track] = await this.media.localParticipant.createTracks({ audio: { ...this.captureProcessing }, video: false }) as LocalAudioTrack[];
     if (generation !== this.generation || !this.channelId) { track.stop(); throw new Error('Voice connection was cancelled.'); }
-    const gain = new MicrophoneGain(this.gainValue); void gain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); gain.setClarity(this.options.voiceClarity !== false); gain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold); gain.setEnabled(false); this.inputGain = gain;
+    const gain = new MicrophoneGain(this.gainValue); void gain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); gain.setClarity(this.options.voiceClarity !== false); gain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold, this.options.boostNoise?.activationDb); gain.setEnabled(false); this.inputGain = gain;
     try {
       await track.mute(); await track.setProcessor(gain);
       if (generation !== this.generation || !this.channelId) throw new Error('Voice connection was cancelled.');
@@ -216,12 +254,12 @@ export class LiveKitTransport implements MediaTransport {
   }
   getNoiseRemoval() { return this.inputGain.getNoiseRemoval(); }
   async setNoiseRemoval(mode: NoiseRemoval) { this.options.noiseRemoval = mode; await this.inputGain.setNoiseRemoval(mode); await this.inputGain.resume(); }
-  async setBoostNoise(value: { enabled: boolean; threshold: number }) { this.options.boostNoise = value; this.inputGain.setNoiseFilter(value.enabled, value.threshold); await this.inputGain.resume(); }
+  async setBoostNoise(value: { enabled: boolean; threshold: number; activationDb?: number }) { this.options.boostNoise = value; this.inputGain.setNoiseFilter(value.enabled, value.threshold, value.activationDb); await this.inputGain.resume(); }
   async setVoiceClarity(enabled: boolean) { this.options.voiceClarity = enabled; this.inputGain.setClarity(enabled); await this.inputGain.resume(); }
   async setMicrophoneGain(value: number) {
-    this.gainValue = clampMicrophoneGain(value); this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold);
+    this.gainValue = clampMicrophoneGain(value); this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold, this.options.boostNoise?.activationDb);
     if (this.channelId && this.media.state === 'connected') await this.applyMicrophone();
-    this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold);
+    this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold, this.options.boostNoise?.activationDb);
     await this.inputGain.resume();
   }
   private gainProcessorMissing() {
@@ -242,7 +280,7 @@ export class LiveKitTransport implements MediaTransport {
         }
         const existing = this.media.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack;
         if (existing?.getProcessor && (!existing.getProcessor()?.processedTrack || existing.getProcessor() !== this.inputGain)) {
-          const gain = new MicrophoneGain(this.gainValue); void gain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); gain.setClarity(this.options.voiceClarity !== false); gain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold); gain.setEnabled(false); this.inputGain = gain; await existing.setProcessor(gain);
+          const gain = new MicrophoneGain(this.gainValue); void gain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); gain.setClarity(this.options.voiceClarity !== false); gain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold, this.options.boostNoise?.activationDb); gain.setEnabled(false); this.inputGain = gain; await existing.setProcessor(gain);
         }
         const enabled = this.microphoneEnabled();
         let applied = enabled;
@@ -749,6 +787,9 @@ export class LiveKitTransport implements MediaTransport {
     this.channelId = null;
     this.epoch = '';
     clearInterval(this.heartbeat);
+    clearInterval(this.meterTimer); this.reported.clear();
+    for (const entry of this.meters.values()) entry.source.disconnect();
+    this.meters.clear();
     this.heartbeatBusy = false;
     const notify = notifyServer && was && this.options.socket.connected ? ack(this.options.socket, 'voice:leave', ticket ?? {}).catch(() => {}) : undefined;
     await this.stopShare().catch(() => {});

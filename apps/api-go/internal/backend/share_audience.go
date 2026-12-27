@@ -48,6 +48,7 @@ func (h *Hub) shareAudience(p *peer, body M) M {
 	p.screenWatching, p.screenWatchingUntil = valid, now+audienceExpiry
 	p.screenWatchingEpoch = Str(membership, "epoch")
 	p.mu.Unlock()
+	h.checkControlViewer(p)
 	if len(roomViewers) > 0 {
 		members := db.All("SELECT user_id,socket_id,epoch FROM voice_members WHERE channel_id=? AND heartbeat>=?", channel, now-30000)
 		for _, member := range members {

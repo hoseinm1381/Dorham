@@ -446,6 +446,10 @@ impl Desktop {
             self.chat_response(tag, r, _w, _cx);
             return;
         }
+        if tag.starts_with("assist/") {
+            self.assist_result(tag, r, _cx);
+            return;
+        }
         if tag.starts_with("share:") {
             match r {
                 Ok(data) => self.screen_event(tag, data, _cx),
@@ -508,6 +512,7 @@ impl Desktop {
             }
             Signal::Online(online) => {
                 let reconnect = online && !self.rt.socket;
+                if !online { self.reset_assist(); }
                 self.rt.socket = online;
                 if reconnect {
                     self.rt.since = Some(Instant::now())
@@ -531,6 +536,7 @@ impl Desktop {
                     self.rt.transfer = Value::Null;
                 }
                 if !call.active() && !call.connecting {
+                    self.reset_assist();
                     self.rt.sending = None;
                     self.rt.stage = false;
                     self.rt.focus.clear();

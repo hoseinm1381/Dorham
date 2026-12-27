@@ -99,31 +99,8 @@ pub fn supported(name: &str) -> bool {
         && !name
             .chars()
             .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
-        && matches!(
-            Path::new(name)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .as_str(),
-            "pdf"
-                | "txt"
-                | "md"
-                | "csv"
-                | "json"
-                | "zip"
-                | "7z"
-                | "png"
-                | "jpg"
-                | "jpeg"
-                | "webp"
-                | "gif"
-                | "mp3"
-                | "ogg"
-                | "wav"
-                | "mp4"
-                | "webm"
-        )
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}'])
 }
 pub fn pretty(n: u64) -> String {
     if n < MIB {
@@ -306,7 +283,7 @@ impl Job {
             .context("Choose a filename supported on Windows.")?;
         ensure!(
             supported(name),
-            "Unsupported file. Choose an image, document, archive, audio or video file."
+            "Choose a valid Windows file name up to 180 characters."
         );
         ensure!(
             (1..=MAX).contains(&meta.len()),
@@ -332,9 +309,11 @@ impl Job {
             .unwrap_or_default();
         ensure!(
             supported(chosen)
-                && Path::new(name).extension().is_some_and(|ext| path
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(ext))),
+                && match (Path::new(name).extension(), path.extension()) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    (None, None) => true,
+                    _ => false,
+                },
             "Save with the original file extension."
         );
         ensure!(
@@ -735,6 +714,9 @@ fn windows_attachment_names_do_not_target_devices() {
         "COM³.csv",
         "conin$.json",
         "temp/secret.pdf",
+        "..",
+        "a.",
+        "spoof\u{202e}exe",
     ] {
         assert!(!supported(name), "{name}")
     }
@@ -744,6 +726,11 @@ fn windows_attachment_names_do_not_target_devices() {
         "Photo 1.png",
         "LPT101.md",
         "archive.7z",
+        "archive.rar",
+        "setup.exe",
+        "README",
+        ".env",
+        "doc.docx",
     ] {
         assert!(supported(name), "{name}")
     }

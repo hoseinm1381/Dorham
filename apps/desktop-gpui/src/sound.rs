@@ -11,7 +11,7 @@ use livekit::webrtc::{
 };
 pub mod check;
 mod deep;
-mod processing;
+pub(crate) mod processing;
 use processing::{Controls, Processor};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -158,6 +158,7 @@ struct InputQueue {
     last: [f32; 2],
 }
 struct Mix {
+    heard: HashMap<String, std::time::Instant>,
     activity: crate::activities::Mix,
     speech: VecDeque<crate::speech::Clip>,
     inputs: HashMap<String, InputQueue>,
@@ -169,6 +170,7 @@ struct Mix {
 impl Mix {
     fn new(settings: Settings) -> Self {
         Self {
+            heard: HashMap::new(),
             inputs: HashMap::new(),
             speech: VecDeque::new(),
             activity: Default::default(),
@@ -289,11 +291,27 @@ impl Mixer {
             mix.settings = s.clone();
         }
     }
-    pub fn push(&self, track: &str, key: &str, frame: &AudioFrame<'_>) {
-        if self.deaf.load(Ordering::Acquire) || (!self.private && check::active()) {
-            return;
+    fn observe(mix: &mut Mix, key: &str, data: &[i16]) {
+        if key.starts_with("stream:") || data.is_empty() { return; }
+        let energy: i64 = data.iter().map(|&x| i64::from(x).pow(2)).sum();
+        if energy >= 80 * 80 * data.len() as i64 {
+            let now = std::time::Instant::now();
+            if let Some(t) = mix.heard.get_mut(key) { *t = now; }
+            else { mix.heard.insert(key.to_owned(), now); }
         }
+    }
+    pub fn recent(&self, me: &str, muted: bool) -> Vec<String> {
+        let Ok(mut mix) = self.mix.lock() else { return Vec::new() };
+        mix.heard.retain(|key, time| time.elapsed() < Duration::from_millis(350)
+            && !(key.is_empty() && muted));
+        mix.heard.keys().map(|key| if key.is_empty() { me.to_owned() } else { key.clone() }).collect()
+    }
+    pub fn push(&self, track: &str, key: &str, frame: &AudioFrame<'_>) {
         if let Ok(mut mix) = self.mix.lock() {
+            Self::observe(&mut mix, key, frame.data.as_ref());
+            if self.deaf.load(Ordering::Acquire) || (!self.private && check::active()) {
+                return;
+            }
             #[cfg(any(test, feature = "loopback-test"))]
             if frame.data.iter().any(|v| v.unsigned_abs() > 200) {
                 self.received.fetch_add(1, Ordering::Relaxed);
@@ -622,6 +640,7 @@ impl Mic {
                 let peak = processor
                     .get_or_insert_with(|| Processor::new(params))
                     .process(&mut pcm, params, test_tone.is_none(), Some(&mixer));
+                if let Ok(mut mix) = mixer.mix.lock() { Mixer::observe(&mut mix, "", &pcm); }
                 meter.store(peak, Ordering::Relaxed);
                 let frame = AudioFrame {
                     data: Cow::Borrowed(&pcm),
@@ -657,6 +676,18 @@ impl Mic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quiet_voice_activity_excludes_screen_and_silence() {
+        let mixer = Mixer::new(Settings::default());
+        {
+            let mut mix = mixer.mix.lock().unwrap();
+            Mixer::observe(&mut mix, "stream:other", &[800; 480]);
+            Mixer::observe(&mut mix, "silent", &[0; 480]);
+            Mixer::observe(&mut mix, "quiet", &[100; 480]);
+            Mixer::observe(&mut mix, "", &[200; 480]);
+        }
+        assert_eq!(mixer.recent("self", true), vec!["quiet"]);
+    }
     #[test]
     fn gain_is_live_and_does_not_replace_the_capture_device() {
         let before = Settings::default();

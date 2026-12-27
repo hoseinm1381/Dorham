@@ -193,3 +193,35 @@ test('Strong denoising through isolated SFU preserves speech, mute, capture rest
     await writeFile('artifacts/evidence/v077-strong-sfu.json', JSON.stringify({ transport: 'livekit', boostDb: 30, receivedRms: received, state: await state(), syntheticSpeechReceived: true, muteSilence: true, mutedCaptureRestart: true, rejoin: true, errors, fixture: 'isolated local database and temporary SFU rooms; application media adapters' }, null, 2));
   } finally { await page.evaluate(async () => { for (const value of Object.values((window as any).__sfuFixture) as any[]) if (value?.transport) { await value.transport.destroy(); value.socket.disconnect(); } }); }
 });
+
+test('manual threshold silences low input at normal gain even with noise removal off', async ({page}) => {
+  await dsp(page);
+  const levels = await page.evaluate(async () => {
+    const ctx = new AudioContext({ sampleRate: 48000 });
+    await ctx.resume();
+    const tone = ctx.createOscillator(), input = ctx.createGain(), capture = ctx.createMediaStreamDestination();
+    tone.connect(input).connect(capture); tone.start();
+    const graph = new (window as any).DenoiserTest.MicrophoneGain();
+    await graph.setNoiseRemoval('off');
+    graph.setNoiseFilter(false, -70, -40);
+    await graph.init({ track: capture.stream.getAudioTracks()[0], audioContext: ctx });
+    const analyser = ctx.createAnalyser();
+    ctx.createMediaStreamSource(new MediaStream([graph.processedTrack])).connect(analyser);
+    async function read(value: number) {
+      input.gain.value = value;
+      await new Promise(resolve => setTimeout(resolve, 350));
+      const data = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(data);
+      return Math.max(...data);
+    }
+    const quiet = await read(.003), speech = await read(.08), tail = await read(.003);
+    graph.setNoiseFilter(false, -70);
+    const off = await read(.003);
+    await graph.destroy(); await ctx.close();
+    return {quiet, speech, tail, off};
+  });
+  expect(levels.quiet).toBeLessThan(.00001);
+  expect(levels.speech).toBeGreaterThan(.06);
+  expect(levels.tail).toBeLessThan(.00001);
+  expect(levels.off).toBeGreaterThan(.002);
+});

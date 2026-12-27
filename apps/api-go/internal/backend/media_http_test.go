@@ -124,6 +124,24 @@ func TestMediaHTTPUploadReservationTicketsAndQuota(t *testing.T) {
 	f.m.a.DB.Run("INSERT INTO attachment_usage(id,user_id,bytes,created_at) VALUES(?,?,?,?)", ID(), "owner", 300*mediaMiB, Now())
 	mediaHTTPJSON(t, f.call("owner", "POST", "/api/v1/attachments", M{"conversationId": "dm", "name": "quota.txt", "size": 1, "requestId": ID()}, ""), 429)
 }
+func TestAnyFileDownloadOnly(t *testing.T) {
+	for _, name := range []string{"گزارش.docx", "archive.rar", "README", "app.exe", "page.html", "layout.svg"} {
+		t.Run(name, func(t *testing.T) {
+			f := newMediaHTTP(t)
+			data := []byte("MZ sample bytes")
+			request := M{"conversationId": "dm", "name": name, "size": len(data), "requestId": ID()}
+			id := Str(mediaHTTPJSON(t, f.call("owner", "POST", "/api/v1/attachments", request, ""), 200), "id")
+			path := "/api/v1/attachments/" + id
+			mediaHTTPJSON(t, f.call("owner", "POST", path+"/content", data, "application/octet-stream"), 200)
+			f.m.a.Service.Send("owner", ID(), "dm", "", ServiceUndefined{}, []string{id}, false)
+			rec := f.call("peer", "GET", path+"/download", nil, "")
+			if rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), data) || rec.Header().Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment;") {
+				t.Fatal("expected original bytes as a download", rec.Code, rec.Header())
+			}
+			mediaHTTPJSON(t, f.call("peer", "GET", path+"/media", nil, ""), 415)
+		})
+	}
+}
 func TestMediaHTTPInvalidUploadIsReconciled(t *testing.T) {
 	f := newMediaHTTP(t)
 	request := M{"conversationId": "dm", "name": "malware.png", "size": 8, "requestId": ID()}

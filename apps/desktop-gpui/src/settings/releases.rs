@@ -4,7 +4,13 @@ const WEB: u8 = 1;
 const ANDROID: u8 = 2;
 const WINDOWS: u8 = 4;
 const ALL: u8 = WEB | ANDROID | WINDOWS;
-const CURRENT: &[&str] = &["Speech previews now use a bounded cache and release old audio."];
+const CURRENT: &[&str] = &[
+    "Redesigned Discord-style Audio settings with a live orange/green dB input sensitivity meter and smooth voice gate.",
+    "Redesigned grouped Inbox showing direct messages and channel mentions, plus more reliable speaking indicators and gentler Strong noise removal.",
+];
+const V282: &[&str] = &["Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.", "Attach any file type to a message."];
+const V280: &[&str] = &["Request control while watching a Windows share. The sharer chooses who can help and can stop at any time."];
+const V271: &[&str] = &["Speech previews now use a bounded cache and release old audio."];
 const V270: &[&str] = &[
     "Backend-driven speech voices & previews so new voices appear automatically without client updates.",
     "Redesigned Server & Channel settings workspace and reworked one-screen Soundboard with custom icons, clear + Add sound button, and quick dock access.",
@@ -185,6 +191,9 @@ mod tests {
 
 // Windows releases followed by the shared platform history from apps/web/src/WhatsNew.tsx.
 const HISTORY: &[(u8, &str, &[&str])] = &[
+    (WINDOWS, "2.8.2", V282),
+    (WINDOWS, "2.8.0", V280),
+    (WINDOWS, "2.7.1", V271),
     (WINDOWS, "2.7.0", V270),
     (WINDOWS, "2.6.11", POPUP_2611),
     (WINDOWS, "2.6.10", PREVIEW_2610),

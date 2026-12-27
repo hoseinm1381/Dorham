@@ -12,6 +12,7 @@ import './android-stream.css';
 import './stream-stage.css';
 import { StreamAudience } from './StreamAudience';
 import type { StreamPointer, useStreamAudience } from './StreamAudience';
+import { ControlStrip, RequestControl, useViewerControl, type ViewerControl } from './StreamControl';
 import { pointOnVideo, VideoPointer } from './StreamPointer';
 import { CallParticipants, CallPerson } from './CallParticipants';
 import { useCallTileGrid } from './call-tile-layout';
@@ -25,13 +26,14 @@ function ConnectingStream({ cancel }: { cancel?: () => void }) {
 const noStreamSound = 'No sound is being shared. Ask the sharer to restart with Share sound and enable audio in the screen picker.';
 
 type StreamViewProps = {
+  viewerControl?: ViewerControl;
   toggleControls?: () => void; controlsVisible?: boolean;
   screen?: RemoteScreen; name: string; close: () => void; videoOnly?: boolean; children?: ReactNode;
   mini?: boolean; setMini?: (value: boolean) => void; pointer?: StreamPointer;
   pointerEnabled?: boolean; point?: (x: number, y: number) => void; error?: (cause: unknown) => void;
   primary?: boolean; focus?: () => void; cellStyle?: CSSProperties;
 };
-function StreamView({ toggleControls, controlsVisible, screen, name, close, videoOnly, children, mini, setMini, pointer, pointerEnabled, point, error, primary, focus, cellStyle }: StreamViewProps) {
+function StreamView({ viewerControl, toggleControls, controlsVisible, screen, name, close, videoOnly, children, mini, setMini, pointer, pointerEnabled, point, error, primary, focus, cellStyle }: StreamViewProps) {
   const android = Capacitor.getPlatform() === 'android';
   const browser = !android && !window.desktop;
   const container = useRef<HTMLDivElement>(null), [fullscreen, setFullscreen] = useState(false);
@@ -146,11 +148,20 @@ function StreamView({ toggleControls, controlsVisible, screen, name, close, vide
     if (!element?.requestPictureInPicture || !document.pictureInPictureEnabled) throw new Error('Floating outside Dorham is unavailable on this device.');
     if (document.pictureInPictureElement !== element) await element.requestPictureInPicture();
   }
-  const sendPoint = pointing && pointerEnabled && !mini ? point : undefined;
+  const [nativeReady, setNativeReady] = useState(false);
+  const ready = screen?.native ? nativeReady : received && !stalled;
+  const control = useViewerControl(viewerControl, !mini && ready ? screen?.leaseId : undefined);
+  const sendPoint = control.active ? control.click : pointing && pointerEnabled && !mini ? point : undefined;
+  const controlling = control.active || control.state === 'pending';
+  useEffect(() => { if (controlling) setPointing(false); }, [controlling]);
   const hasPicture = Boolean(android || screen || lastFrame.current?.width);
-  const player = <div ref={container} style={cellStyle} className={`stream-view ${android && fullscreen ? 'android-stream-expanded' : ''} ${mini ? 'stream-mini' : ''} ${mini && otherCorner ? 'stream-mini-other-corner' : ''}`} data-primary={primary}>
+  const player = <div ref={container} style={cellStyle} className={`stream-view ${controlling || control.notice ? "assist-visible" : ""} ${android && fullscreen ? 'android-stream-expanded' : ''} ${mini ? 'stream-mini' : ''} ${mini && otherCorner ? 'stream-mini-other-corner' : ''}`} data-primary={primary}>
+    <ControlStrip control={control}/>
     {hasPicture ? <div className="screen">
-      {screen?.native ? <NativeScreenSurface screen={screen} watch={mini ? undefined : toggleControls} controlsVisible={controlsVisible} resetZoom={resetZoom} marker={pointer} point={sendPoint} enterMini={nativeMini}/> : android && !screen ? <ConnectingStream/> : <video ref={video} hidden={!screen} className={sendPoint ? 'pointer-target' : undefined} onClick={event => pointOnVideo(event, sendPoint)} onDoubleClick={sendPoint ? undefined : toggleFullscreen} autoPlay playsInline muted onLoadedData={() => setReceived(true)} onEmptied={() => setReceived(false)}/>}
+      {screen?.native ? <NativeScreenSurface screen={screen} onReady={setNativeReady} controlling={control.active} watch={mini ? undefined : toggleControls} controlsVisible={controlsVisible} resetZoom={resetZoom} marker={pointer} point={sendPoint} enterMini={nativeMini}/> : android && !screen ? <ConnectingStream/> : <video ref={video} hidden={!screen} className={sendPoint ? 'pointer-target' : undefined} onClick={event => pointOnVideo(event, sendPoint)} onMouseMove={control.active ? event => pointOnVideo(event, control.move) : undefined}
+        onContextMenu={control.active ? event => { event.preventDefault(); pointOnVideo(event, control.right); } : undefined}
+        onWheel={control.active ? event => { event.stopPropagation(); if (event.deltaY) pointOnVideo(event, (x, y) => control.scroll(event.deltaY > 0 ? -1 : 1, x, y)); } : undefined}
+        onDoubleClick={sendPoint ? undefined : toggleFullscreen} autoPlay playsInline muted onLoadedData={() => setReceived(true)} onEmptied={() => setReceived(false)}/>}
       {!screen?.native && <VideoPointer video={video} marker={pointer}/>}
       <canvas className="stream-last-frame" ref={lastFrame} width={0} height={0} hidden={Boolean(screen || !lastFrame.current?.width)} aria-hidden="true"/>
       {!screen?.native && (!android || screen) && (!received || !screen || stalled) && <p className="screen-status" role="status">{t(lastFrame.current?.width ? 'Video interrupted. Keeping the last frame while reconnecting.' : delayed ? 'No video received yet. Check the media connection or reopen this stream.' : 'Connecting to screen…')}</p>}
@@ -162,7 +173,8 @@ function StreamView({ toggleControls, controlsVisible, screen, name, close, vide
         <span className="stream-actions">
           {focus && <button type="button" aria-label={t('Focus stream from {name}', { name })} title={t('Focus')} onClick={focus}><LayoutGrid size={17}/></button>}
           {screen?.native && !mini && toggleControls && <button type="button" aria-label={t('Fit entire screen')} onClick={() => resetZoom.current?.()}>{t('Fit')}</button>}
-          {pointerEnabled && !mini && <button type="button" aria-label={t('Point on shared screen')} title={t('Point on shared screen')} className="pointer-mode" aria-pressed={pointing} onClick={() => setPointing(!pointing)}><MousePointer2 size={17}/></button>}
+          <RequestControl control={control}/>
+          {!controlling && pointerEnabled && !mini && <button type="button" aria-label={t('Point on shared screen')} title={t('Point on shared screen')} className="pointer-mode" aria-pressed={pointing} onClick={() => setPointing(!pointing)}><MousePointer2 size={17}/></button>}
           {setMini && <button type="button" aria-label={t(mini ? 'Restore stream' : 'Open mini player')} title={t(mini ? 'Restore stream' : 'Open mini player')} onClick={() => { void toggleMini().catch(error); }}>{mini ? <Maximize size={17}/> : <PictureInPicture2 size={17}/>}</button>}
           {mini && !desktopMini && <button type="button" aria-label={t('Move mini player to other corner')} title={t('Move mini player to other corner')} onClick={() => setOtherCorner(!otherCorner)}><MoveHorizontal size={17}/></button>}
           {(mini || setMini && !toggleControls) && !desktopMini && (android ? Boolean(screen?.native) : Boolean(window.desktop?.setMiniWindow || document.pictureInPictureEnabled)) && <button type="button" aria-label={t('Float above other apps')} title={t('Float above other apps')} onClick={() => { void floatOutside().catch(error); }}><ExternalLink size={16}/></button>}
@@ -463,7 +475,7 @@ export function GamingVoice(p: Props) {
       {selected.map((id, index) => {
         const screen = p.screens[id], share = p.room.shares.find(s => s.id === id);
         const { level = 100, muted = false } = p.streamAudio[id] ?? {};
-        return <StreamView cellStyle={screenGrid.cellStyle(index)} primary={id === primaryStream} focus={(canSwitchLayout && viewerGrid || hasMultipleViews && id !== primaryStream) ? () => focusStream(id) : undefined} toggleControls={toggleControls} controlsVisible={controlsVisible} key={id} screen={screen} name={share ? person(share.userId) : t('Member')} videoOnly={Boolean(share && !share.includeAudio)} close={() => { void updateSelection(() => stopWatching(id)); }} mini={mini} setMini={selected.length === 1 && !showOwn && screen ? value => setMiniId(value ? id : undefined) : undefined} error={p.error} pointer={marker(id)} pointerEnabled={p.streamTools.policy.includes(id)} point={point(id)}>
+        return <StreamView viewerControl={share && screen?.leaseId === id && (viewerGrid || id === primaryStream) && p.streamTools.socket ? { socket: p.streamTools.socket, userId: p.userId } : undefined} cellStyle={screenGrid.cellStyle(index)} primary={id === primaryStream} focus={(canSwitchLayout && viewerGrid || hasMultipleViews && id !== primaryStream) ? () => focusStream(id) : undefined} toggleControls={toggleControls} controlsVisible={controlsVisible} key={id} screen={screen} name={share ? person(share.userId) : t('Member')} videoOnly={Boolean(share && !share.includeAudio)} close={() => { void updateSelection(() => stopWatching(id)); }} mini={mini} setMini={selected.length === 1 && !showOwn && screen ? value => setMiniId(value ? id : undefined) : undefined} error={p.error} pointer={marker(id)} pointerEnabled={p.streamTools.policy.includes(id)} point={point(id)}>
           {share?.includeAudio ? <div className="stream-volume">
             <label htmlFor={`stream-volume-${id}`}>{t('Stream sound')}</label>
             <input id={`stream-volume-${id}`} aria-label={t('Stream sound volume')} type="range" min={0} max={200} value={level} onChange={e => {

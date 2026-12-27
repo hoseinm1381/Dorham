@@ -53,7 +53,7 @@ export class DeferredTransport implements MediaTransport {
   getNoiseRemoval() { return this.inner?.getNoiseRemoval?.() ?? { requested: this.options.noiseRemoval ?? 'standard', active: 'standard' as const, status: 'inactive' as const }; }
   async setNoiseRemoval(mode: NoiseRemoval) { this.options.noiseRemoval = mode; await this.inner?.setNoiseRemoval?.(mode); }
   async setVoiceClarity(enabled: boolean) { this.options.voiceClarity = enabled; await this.inner?.setVoiceClarity?.(enabled); }
-  async setBoostNoise(value: { enabled: boolean; threshold: number }) { this.options.boostNoise = value; await this.inner?.setBoostNoise?.(value); }
+  async setBoostNoise(value: { enabled: boolean; threshold: number; activationDb?: number }) { this.options.boostNoise = value; await this.inner?.setBoostNoise?.(value); }
   async setMicrophoneGain(value: number) { this.options.microphoneGain = value; await this.inner?.setMicrophoneGain?.(value); }
   async setAudioProcessing(value: AudioProcessing) { if (this.inner) await this.inner.setAudioProcessing?.(value); this.options.audioProcessing = { ...value }; }
   async startShare(quality?: ScreenQuality, options?: { includeAudio?: boolean; bandwidth?: number }) { if (!this.inner?.room) throw new Error('Join a voice channel first.'); await this.inner.startShare(quality, options); }

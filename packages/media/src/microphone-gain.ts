@@ -17,14 +17,14 @@ export class MicrophoneGain {
   private noiseRemoval: NoiseRemoval = 'standard';
   getNoiseRemoval(): NoiseRemovalState { return this.denoiser?.state ?? { requested: this.noiseRemoval, active: this.noiseRemoval === 'off' ? 'off' : 'standard', status: 'inactive' }; }
   async setNoiseRemoval(mode: NoiseRemoval) { this.noiseRemoval = mode; await this.denoiser?.configure(mode); this.apply(); }
-  private noiseEnabled = true; private noiseThreshold = -70;
-  setNoiseFilter(enabled: boolean, threshold = -70) { this.noiseEnabled = enabled; this.noiseThreshold = threshold; this.apply(); }
+  private activationDb?: number; private noiseEnabled = true; private noiseThreshold = -70;
+  setNoiseFilter(enabled: boolean, threshold = -70, activationDb?: number) { this.activationDb = activationDb; this.noiseEnabled = enabled; this.noiseThreshold = threshold; this.apply(); }
   setClarity(enabled: boolean) { this.clarity = enabled; this.clarityGraph?.setEnabled(enabled); }
   private value: number;
   constructor(value = 1) { this.value = clampMicrophoneGain(value); }
   setGain(value: number) { this.value = clampMicrophoneGain(value); this.apply(); }
   setEnabled(value: boolean) { this.enabled = value; this.apply(); }
-  private apply() { if (this.node) this.node.gain.value = this.enabled ? this.value : 0; this.denoiser?.setGain(this.value); this.noiseFilter?.configure(this.noiseRemoval !== 'off' && this.denoiser?.state.active !== 'strong' && this.noiseEnabled && this.value > 10, this.noiseThreshold); }
+  private apply() { if (this.node) this.node.gain.value = this.enabled ? this.value : 0; this.denoiser?.setGain(this.value); this.noiseFilter?.configure(this.noiseRemoval !== 'off' && this.denoiser?.state.active !== 'strong' && this.noiseEnabled && this.value > 10, this.noiseThreshold, this.activationDb); }
   async resume() { if (this.context?.state === 'suspended') await this.context.resume(); }
   async init({ track, audioContext }: { track: MediaStreamTrack; audioContext: AudioContext }) {
     await this.destroy();

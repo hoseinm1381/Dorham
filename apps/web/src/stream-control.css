@@ -1,0 +1,101 @@
+/* Reserve a strip above the image. Android's native surface is always above the WebView. */
+.app .gaming-voice .stream-view.assist-visible {
+  --assist-height: 40px;
+  --assist-top: 0px;
+  box-sizing: border-box;
+  padding-block-start: calc(var(--assist-height) + var(--assist-top));
+  position: relative;
+}
+.app .gaming-voice .stream-view.assist-visible.android-stream-expanded {
+  --assist-top: env(safe-area-inset-top);
+  position: fixed;
+}
+.gaming-voice .stream-view.assist-visible:fullscreen { --assist-top: 0px; }
+.gaming-voice .assist-strip {
+  position: absolute;
+  z-index: 4;
+  inset: var(--assist-top) 0 auto;
+  box-sizing: border-box;
+  height: var(--assist-height);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px;
+  color: #e5e7ff;
+  background: #222539;
+  border-block-end: 1px solid #494d69;
+  font-size: 13px;
+  font-weight: 550;
+}
+.gaming-voice .android-stream-expanded .assist-strip { inset-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+.gaming-voice .assist-strip[data-active=true] { color: #a7f3d9; background: #12282a; border-color: #235754; }
+.gaming-voice .assist-strip > span { display: flex; flex: 1; align-items: center; min-width: 0; gap: 6px; padding-inline-start: 4px; }
+.gaming-voice .assist-strip svg { flex: none; }
+.gaming-voice .assist-strip > span span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gaming-voice .assist-strip button, .gaming-voice .screen-controls button.assist-request {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 32px;
+  color: #f1f3fc;
+  padding: 5px 8px;
+  background: #ffffff10;
+  white-space: nowrap;
+}
+:root .app .gaming-voice .screen-controls button.assist-request {
+  width: auto;
+  height: auto;
+  border-radius: 9px;
+  flex: none;
+}
+.gaming-voice .screen-controls button.assist-request:not(:disabled) { background: #6554ce; color: white; }
+.gaming-voice .assist-strip button:is(:hover,[aria-pressed=true]), .gaming-voice .screen-controls button.assist-request:hover { background: #524ab6; color: white; }
+.gaming-voice .assist-strip button.assist-stop { background: #a52e44; color: white; }
+.gaming-voice .assist-strip button.assist-stop:hover { background: #c93753; }
+.gaming-voice .assist-strip input { flex: 1; min-width: 0; height: 100%; padding-inline: 8px; border: 1px solid #53c8ae; border-radius: 7px; background: #0e191d; color: white; font-size: 14px; }
+.gaming-voice .assist-strip button:focus-visible { outline: 2px solid white; outline-offset: -2px; }
+@media (pointer: coarse), (max-width: 700px) {
+  .app .gaming-voice .stream-view.assist-visible { --assist-height: 48px; }
+  .gaming-voice .assist-strip button { min-width: 42px; min-height: 42px; }
+  .gaming-voice .assist-strip { padding-inline: 3px; gap: 2px; }
+  .gaming-voice .assist-strip input { font-size: 16px; }
+}
+.gaming-voice .stream-view:is(.assist-visible, :has(.assist-request)) { container-type: inline-size; }
+@container (width < 440px) {
+  .app .gaming-voice .stream-actions:has(.assist-request) { gap: 2px; max-width: 100%; flex-wrap: wrap; }
+  .gaming-voice .assist-strip[data-active=true] > span svg { display: none; }
+  .gaming-voice .assist-strip[data-active=true] > span span {
+    font-size: 12px;
+    line-height: 1.3;
+    white-space: normal;
+    text-wrap: balance;
+  }
+}
+@container (width < 560px) {
+  .gaming-voice .screen-controls button.assist-request svg { display: none; }
+  .gaming-voice .screen-controls button.assist-request span {
+    max-width: 62px;
+    line-height: 1.2;
+    white-space: normal;
+    text-wrap: balance;
+  }
+}
+@media (orientation: landscape) and (min-width: 500px) and (max-width: 1000px) {
+  .android-mobile .gaming-voice .stream-view:has(> .stream-volume) button.assist-request span { display: none; }
+  .android-mobile .gaming-voice .stream-view:has(> .stream-volume) button.assist-request svg { display: block; }
+}
+.gaming-voice.viewer-open:not(.mobile-watch) .stream-view.assist-visible:has(.assist-strip[data-active=true]) .screen-controls {
+  position: static;
+  background: #10131d;
+  opacity: 1;
+  padding-block: 4px;
+}
+@container (width < 305px) {
+  .gaming-voice .assist-strip > span svg { display: none; }
+  .gaming-voice .assist-strip button { min-width: 30px; padding-inline: 5px; }
+}

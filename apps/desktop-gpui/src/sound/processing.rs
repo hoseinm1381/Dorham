@@ -63,6 +63,12 @@ fn clarity() -> [Filter; 2] {
     );
     [high, presence]
 }
+pub(crate) fn sensitivity_db(n: u16) -> f32 {
+    -50.0 + (n.min(100) as f32) * 0.44
+}
+pub(crate) fn sensitivity_threshold(n: u16) -> u32 {
+    (32767.0 * 10f32.powf(sensitivity_db(n) / 20.0)).round() as u32
+}
 pub(super) struct Processor {
     params: Controls,
     apm: AudioProcessingModule,
@@ -70,6 +76,7 @@ pub(super) struct Processor {
     eq: [Filter; 2],
     deep: Option<super::deep::Worker>,
     tail: u8,
+    gate_gain: f32,
 }
 
 impl Processor {
@@ -83,6 +90,7 @@ impl Processor {
             eq: clarity(),
             deep: params.strong.then(super::deep::Worker::start).flatten(),
             tail: 0,
+            gate_gain: 0.0,
         }
     }
     pub fn process(
@@ -105,6 +113,7 @@ impl Processor {
             }
             if old.sensitivity != next.sensitivity {
                 self.tail = 0;
+                self.gate_gain = 0.0;
             }
             self.params = next;
         }
@@ -136,7 +145,8 @@ impl Processor {
             if !filtered && let Some(model) = &mut self.denoiser {
                 // Help the model detect faint voices before boosting. Keep its input
                 // inside the PCM range and compensate before applying final gain.
-                let gain = (next.gain as f32 / 100.).max(1.);
+                let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap_or(1).max(1);
+                let gain = (next.gain as f32 / 100.).max(1.).min(32767. / peak as f32);
                 let input = pcm.map(|x| (x as f32 * gain).clamp(-32768., 32767.));
                 let mut out = [0f32; 480];
                 model.process_frame(&mut out, &input);
@@ -147,14 +157,32 @@ impl Processor {
         }
         let peak = scale_input(pcm, next.gain);
         if let Some(n) = next.sensitivity {
-            if peak >= n as u32 * 327 {
+            if peak >= sensitivity_threshold(n) {
                 self.tail = 24;
             }
-            if self.tail == 0 {
-                pcm.fill(0);
-            } else {
+            if self.tail > 0 {
                 self.tail -= 1;
+                if self.gate_gain < 1.0 {
+                    let start = self.gate_gain;
+                    let step = (1.0 - start) / pcm.len() as f32;
+                    for (i, s) in pcm.iter_mut().enumerate() {
+                        *s = (*s as f32 * (start + step * (i + 1) as f32)).round() as i16;
+                    }
+                    self.gate_gain = 1.0;
+                }
+            } else if self.gate_gain > 0.0 {
+                // Smooth 10ms fade-out ramp to avoid clicks/pops at word endings.
+                let start = self.gate_gain;
+                let step = start / pcm.len() as f32;
+                for (i, s) in pcm.iter_mut().enumerate() {
+                    *s = (*s as f32 * (start - step * (i + 1) as f32).max(0.0)).round() as i16;
+                }
+                self.gate_gain = 0.0;
+            } else {
+                pcm.fill(0);
             }
+        } else {
+            self.gate_gain = 1.0;
         }
         peak
     }

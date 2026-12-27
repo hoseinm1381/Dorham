@@ -8,6 +8,10 @@ import { VoiceRecovery } from './voice-recovery';
 import { reportMediaPressure } from './network-pressure';
 export const NativeMedia = registerPlugin<any>('DorhamMedia');
 export class NativeTransport implements MediaTransport {
+  async setBoostNoise(value: NonNullable<MediaOptions['boostNoise']>) {
+    this.options.boostNoise = value;
+    if (this.channelId) await NativeMedia.setActivation({ db: value.activationDb ?? -76 });
+  }
   getCapabilities() { return { audio: true, screenCapture: true, nativeVideo: true, amplification: true, sharedAudio: this.audioSupported && this.auxiliaryAudioSupported && this.room?.transport === 'livekit' }; }
   async reconnect() { const channel = this.channelId; if (channel && !this.recovery.request()) { await this.leave(); await this.join(channel); } }
   room: VoiceRoom | null = null; private channelId: string | null = null; private epoch = ''; private muted = false; private deafened = false;
@@ -49,7 +53,7 @@ export class NativeTransport implements MediaTransport {
     if (!current()) return;
     this.auxiliaryAudioSupported = credentials?.nativeScreenAudio === true;
     const joined = await NativeMedia.join({
-      selfId: this.options.userId, initialMusicVolume: this.options.initialMusicVolume?.() ?? .30, epoch: this.epoch, iceServers: this.iceServers, room, credentials,
+      activationDb: this.options.boostNoise?.activationDb ?? -76, selfId: this.options.userId, initialMusicVolume: this.options.initialMusicVolume?.() ?? .30, epoch: this.epoch, iceServers: this.iceServers, room, credentials,
       ...(this.nativeVoiceToken && this.options.serverOrigin ? { backgroundVoice: { origin: this.options.serverOrigin, token: this.nativeVoiceToken } } : {}),
       muted: this.muted || this.listenOnly, deafened: this.deafened, recovering,
       dataSaver: this.options.dataSaver?.() === true,

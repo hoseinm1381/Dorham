@@ -107,6 +107,40 @@ class DorhamMediaPlugin : Plugin() {
     private val sfuVideos = mutableMapOf<String, LiveVideoTrack>()
     private val watched = mutableSetOf<String>()
     private val streamVolumes = mutableMapOf<String, Double>()
+    @Volatile private var cutoff = 0.0
+    @Volatile private var heardUntil = 0L
+    private var gateUntil = 0L
+    private val remoteHeard = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private fun threshold(db: Int) {
+        cutoff = if (db in -75..-10) 32768 * Math.pow(10.0, db / 20.0) else 0.0
+    }
+    @PluginMethod
+    fun setActivation(call: PluginCall) { threshold(call.getInt("db") ?: -76); call.resolve() }
+
+    private fun rms(buffer: java.nio.ByteBuffer, bytes: Int): Double {
+        val n = minOf(bytes, buffer.limit()) / 2
+        if (n <= 0) return 0.0
+        var energy = 0.0
+        for (i in 0 until n) {
+            val x = ((buffer.get(i * 2).toInt() and 255) or (buffer.get(i * 2 + 1).toInt() shl 8)).toDouble()
+            energy += x * x
+        }
+        return kotlin.math.sqrt(energy / n)
+    }
+    private fun configureCapture(builder: JavaAudioDeviceModule.Builder) {
+        builder.setAudioBufferCallback { buffer, encoding, _, _, count, timestamp ->
+            if (encoding == android.media.AudioFormat.ENCODING_PCM_16BIT) {
+                val level = rms(buffer, count)
+                val now = SystemClock.elapsedRealtime()
+                val limit = cutoff
+                if (limit > 0 && level >= limit) gateUntil = now + 160
+                if (limit > 0 && now >= gateUntil) AndroidMediaPolicy.eraseInput(buffer, minOf(count, buffer.capacity()))
+                else if (level >= 80) heardUntil = now + 350
+                buffer.position(0)
+            }
+            timestamp
+        }
+    }
     private val speakingStates = mutableMapOf<String, Boolean>()
     private var generation = 0L
     private var language = "en-US"
@@ -151,6 +185,7 @@ class DorhamMediaPlugin : Plugin() {
         val runningService = if (recovering) VoiceService.instance else null
         release(stopService = runningService == null); generation++; active = this; language = call.getString("language") ?: "en-US"; callName = call.getString("channelName") ?: "Dorham"; selfId = call.getString("selfId") ?: error("Missing identity").let { "" }; room = call.getObject("room") ?: JSONObject()
         volumes["dorham-music"] = call.getDouble("initialMusicVolume")?.coerceIn(0.0, 1.0) ?: 0.30; microphoneAvailable = canUseMicrophone(); muted = call.getBoolean("muted") ?: false; deafened = call.getBoolean("deafened") ?: false
+        threshold(call.getInt("activationDb") ?: -76)
         dataSaver = call.getBoolean("dataSaver") == true
         if (runningService == null) {
             context.startForegroundService(Intent(context, VoiceService::class.java).putExtra("microphone", microphoneAvailable).putExtra("language", language).putExtra("channelName", callName))
@@ -178,7 +213,7 @@ class DorhamMediaPlugin : Plugin() {
             call.resolve(JSObject().put("listenOnly", !microphoneAvailable))
         }
         if (credentials != null) {
-            val joinGeneration = generation; val live = LiveKit.create(context, RoomOptions(dynacast = true)); sfu = live
+            val joinGeneration = generation; val live = LiveKit.create(context, RoomOptions(dynacast = true), overrides = io.livekit.android.LiveKitOverrides(audioOptions = io.livekit.android.AudioOptions(javaAudioDeviceModuleCustomizer = ::configureCapture))); sfu = live
             scope.launch {
                 try {
                     launch { live.events.collect { event ->
@@ -196,7 +231,15 @@ class DorhamMediaPlugin : Plugin() {
                                             emit("video", JSONObject().put("userId", owner))
                                         }
                                     }
-                                    is RemoteAudioTrack -> track.setVolume(sfuVolume(id, event.publication.source))
+                                    is RemoteAudioTrack -> {
+                                        track.setVolume(sfuVolume(id, event.publication.source))
+                                        if (event.publication.source == LiveTrack.Source.MICROPHONE) {
+                                            track.addSink { data, bits, _, channels, frames, _ ->
+                                                if (bits == 16 && rms(data, frames * channels * 2) >= 80)
+                                                    remoteHeard[id] = SystemClock.elapsedRealtime() + 350
+                                            }
+                                        }
+                                    }
                                 }
                                 (event.publication as? RemoteTrackPublication)?.let(::applySfuScreenPriority)
                             }
@@ -206,7 +249,7 @@ class DorhamMediaPlugin : Plugin() {
                             is RoomEvent.TrackUnsubscribed -> {
                                 if (event.track is LiveVideoTrack && sfuVideos.entries.removeAll { it.value === event.track }) videoViews.refresh()
                             }
-                            is RoomEvent.ActiveSpeakersChanged -> members().forEach { member -> val id = member.getJSONObject("user").getString("id"); speaking(id, event.speakers.any { it.identity?.value?.substringBefore(":") == id && !it.identity!!.value.contains(":screen:") }) }
+                            is RoomEvent.ActiveSpeakersChanged -> Unit
                             is RoomEvent.Reconnecting -> emit("status", JSONObject().put("message", "Reconnecting voice…"))
                             is RoomEvent.Reconnected -> { emit("status", JSONObject().put("message", "Voice connected")); updateSubscriptions(); emitRoutes() }
                             is RoomEvent.Disconnected -> {
@@ -228,6 +271,19 @@ class DorhamMediaPlugin : Plugin() {
                             else -> {}
                         }
                     } }
+                    launch {
+                        while (sfu === live && generation == joinGeneration) {
+                            val now = SystemClock.elapsedRealtime()
+                            val active = live.activeSpeakers.mapNotNull { it.identity?.value?.takeUnless { name -> name.contains(":screen:") }?.substringBefore(":") }.toSet()
+                            members().forEach { member ->
+                                val id = member.getJSONObject("user").getString("id")
+                                val allowed = !member.optBoolean("muted") && !member.optBoolean("serverMuted") && !member.optBoolean("serverDeafened") && (id != selfId || !muted)
+                                val until = if (id == selfId) heardUntil else remoteHeard[id] ?: 0L
+                                speaking(id, allowed && (now < until || id in active))
+                            }
+                            delay(80)
+                        }
+                    }
                     live.connect(requireNotNull(credentials.getString("url")), requireNotNull(credentials.getString("token")), io.livekit.android.ConnectOptions(autoSubscribe = false)); require(sfu === live && generation == joinGeneration) { "Voice session changed" }; sfuReady = true; applySfuMicrophone(live); require(sfu === live && generation == joinGeneration) { "Voice session changed" }; updateSubscriptions(); emitRoutes(); connected()
                     launch {
                         while (sfu === live && generation == joinGeneration) {
@@ -244,7 +300,7 @@ class DorhamMediaPlugin : Plugin() {
         } else {
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
             val shared = EglBase.create(); egl = shared
-            val adm = JavaAudioDeviceModule.builder(context).setUseHardwareAcousticEchoCanceler(true).setUseHardwareNoiseSuppressor(true).createAudioDeviceModule()
+            val adm = JavaAudioDeviceModule.builder(context).also(::configureCapture).setUseHardwareAcousticEchoCanceler(true).setUseHardwareNoiseSuppressor(true).createAudioDeviceModule()
             factory = PeerConnectionFactory.builder().setAudioDeviceModule(adm).setVideoEncoderFactory(DefaultVideoEncoderFactory(shared.eglBaseContext, true, true)).setVideoDecoderFactory(DefaultVideoDecoderFactory(shared.eglBaseContext)).createPeerConnectionFactory(); adm.release()
             val constraints = MediaConstraints().apply { optional.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true")); optional.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true")); optional.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true")) }
             if (microphoneAvailable) { audioSource = factory!!.createAudioSource(constraints); microphone = factory!!.createAudioTrack(UUID.randomUUID().toString(), audioSource) }
@@ -715,11 +771,13 @@ class DorhamMediaPlugin : Plugin() {
     private val meter = object : Runnable {
         override fun run() {
             if (factory == null) return
-            val now = android.os.SystemClock.elapsedRealtime(); val adapt = now >= nextAdaptation
+            val now = android.os.SystemClock.elapsedRealtime()
+            speaking(selfId, now < heardUntil && !muted && !selfMuted() && !selfDeafened())
+            val adapt = now >= nextAdaptation
             if (adapt) nextAdaptation = now + 5000
             peers.values.forEach { p -> p.pc.getStats { stats ->
                 val reports = stats.statsMap.values
-                val speaking = reports.any { it.type == "inbound-rtp" && it.members["kind"] == "audio" && ((it.members["audioLevel"] as? Number)?.toDouble() ?: 0.0) > 0.018 }
+                val speaking = reports.any { it.type == "inbound-rtp" && it.members["kind"] == "audio" && ((it.members["audioLevel"] as? Number)?.toDouble() ?: 0.0) > 0.0025 }
                 val congested = reports.any { it.type == "remote-inbound-rtp" && (((it.members["roundTripTime"] as? Number)?.toDouble() ?: 0.0) > 0.4 || ((it.members["fractionLost"] as? Number)?.toDouble() ?: 0.0) > 0.08) }
                 main.post {
                     if (peers[p.id] !== p) return@post
@@ -752,7 +810,7 @@ class DorhamMediaPlugin : Plugin() {
         voiceSamples = emptyMap()
         speechLoss = 0.0
         subscriberQuality = JSONObject()
-        speechPlayer.stop(); soundboardPlayer.stop(); generation++; videoViews.clear(); watched.clear(); streamJoins.clear(); streamVolumes.clear(); speakingStates.clear(); closeViewer(); main.removeCallbacks(meter); stopCapture(); peers.values.forEach { it.pc.close(); it.pc.dispose() }; peers.clear(); microphone?.dispose(); microphone = null; audioSource?.dispose(); audioSource = null; factory?.dispose(); factory = null; egl?.release(); egl = null; sfuReady = false; sfu?.disconnect(); sfu?.release(); sfu = null; sfuVideos.clear()
+        speechPlayer.stop(); soundboardPlayer.stop(); generation++; videoViews.clear(); watched.clear(); streamJoins.clear(); streamVolumes.clear(); remoteHeard.clear(); heardUntil = 0; gateUntil = 0; speakingStates.clear(); closeViewer(); main.removeCallbacks(meter); stopCapture(); peers.values.forEach { it.pc.close(); it.pc.dispose() }; peers.clear(); microphone?.dispose(); microphone = null; audioSource?.dispose(); audioSource = null; factory?.dispose(); factory = null; egl?.release(); egl = null; sfuReady = false; sfu?.disconnect(); sfu?.release(); sfu = null; sfuVideos.clear()
         networkCallback?.let { try { context.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (_: Exception) {} }; networkCallback = null
         val audio = context.getSystemService(AudioManager::class.java); audio.unregisterAudioDeviceCallback(routesCallback); audioFocus?.let { audio.abandonAudioFocusRequest(it) }; audioFocus = null; if (Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice() else { audio.stopBluetoothSco(); audio.isBluetoothScoOn = false; audio.isSpeakerphoneOn = previousSpeaker }; if (active === this) audio.mode = previousAudioMode
         if (active === this && stopService) active = null

@@ -11,7 +11,7 @@ const preferenceKey = 'dorham.audioProcessing.v1';
 export function readAudioProcessingPreferences(): AudioProcessing {
   try {
     const saved = JSON.parse(localStorage.getItem(preferenceKey) || '{}');
-    return { echoCancellation: typeof saved?.echoCancellation === 'boolean' ? saved.echoCancellation : true, noiseSuppression: readNoiseRemoval() !== 'off', autoGainControl: typeof saved?.autoGainControl === 'boolean' ? saved.autoGainControl : true };
+    return { echoCancellation: typeof saved?.echoCancellation === 'boolean' ? saved.echoCancellation : true, noiseSuppression: readNoiseRemoval() === 'standard', autoGainControl: typeof saved?.autoGainControl === 'boolean' ? saved.autoGainControl : true };
   } catch { return { ...defaultAudioProcessing }; }
 }
 

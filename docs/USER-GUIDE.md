@@ -35,7 +35,8 @@ Native clients defer installation while a call, edit, active transfer or outgoin
 
 - Choose a server from the server list, then open a text channel. Open **Direct Messages** to start a private conversation.
 - Paste a Dorham invitation into a chat on your instance to show a join card. Open the card to see the destination and accept the invitation there.
-- Use the attachment button to select files. You can also drop files into a web or Windows chat, review them, and cancel an active upload. The host controls attachment limits and expiry.
+- Use the attachment button to select files. You can also drop files into a web or Windows chat, review them, and cancel an active upload. Any file type can be attached, including files without an extension. Choose up to four non-empty files per message, up to 100 MiB each. The host controls quotas and expiry. Only open downloads from sources you trust.
+- On Android, choose **Share → Dorham** in another app. Open the destination conversation, check the shared text or filenames, and tap **Add to draft**. Review the message before pressing **Send**. Tap **×** to dismiss the share.
 - Use the globe button to search for a public channel by its ID. A public ID makes the channel discoverable under the server's access rules.
 
 ## Join a call or watch a screen
@@ -56,6 +57,18 @@ If Dorham cannot start your microphone, look for the reason and **?** beside the
 Open the participant menu with right-click or the available three-dot button. Voice volume controls how loudly you hear that person. Stream volume independently controls their shared audio while you watch a share with sound.
 
 **Deafen** turns off incoming sound and mutes your microphone. If you manually open your microphone while deafened, confirm the warning before speaking.
+
+### Let someone help during a Windows screen share
+
+Use Windows 2.8.0 or later to share. The viewer can use Windows or web 2.8.0 or Android 2.10.0 or later. Your server must also support control requests.
+
+1. Share a single application window when possible. Select the shield **Allow control requests**. Viewers still need your approval.
+2. Ask your helper to open your stream and choose **Request control**.
+3. Check the name, username and shared source. Choose mouse only (the default) or add keyboard access, then choose **Allow once**. Only one person can control the share at a time.
+4. Bring the shared window to the foreground. If you shared an entire display, switching apps can give the helper access to the next app you focus on that display.
+5. Click the red stop bar or press **Ctrl + Alt + Q** to take back control. Ending the share also ends access. A new session needs fresh approval.
+
+Only grant access to someone you trust. Stop control before opening sensitive information. Input passes through the Dorham server, so avoid typing passwords or private codes. Some games and protected windows will ignore remote input.
 
 ## Create and manage a server
 

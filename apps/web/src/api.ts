@@ -347,13 +347,36 @@ export async function downloadAttachment(id: string, name: string, conversation?
 }
 
 export async function openSavedAttachment(handle: string) { await files.openSaved({ handle }); }
-export async function consumeSharedAndroidImage(): Promise<File | undefined> {
-  const { data, type, name } = await files.consumeSharedImage();
-  if (!data) return;
-  const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
-  return new File([bytes], name, { type });
+export type AndroidShare = { id: string; names: string[]; text: string };
+export async function pendingAndroidShare(): Promise<AndroidShare | undefined> {
+  const value = await files.pendingShare();
+  return value?.id ? value : undefined;
 }
-
+export function dismissAndroidShare(id: string) {
+  void files.dismissShare({ id }).catch(() => {});
+}
+export async function readAndroidShare(share: AndroidShare, signal: AbortSignal): Promise<File[]> {
+  const result: File[] = [];
+  for (const [index, name] of share.names.entries()) {
+    const chunks: Blob[] = [];
+    let offset = 0;
+    for (;;) {
+      signal.throwIfAborted();
+      const { data, done } = await files.readShare({ id: share.id, index, offset });
+      signal.throwIfAborted();
+      if (done && offset) break;
+      if (!data) throw new Error('Empty shared file');
+      const raw = atob(data);
+      offset += raw.length;
+      if (offset > 100 * 1048576) throw new Error('File too large');
+      const bytes = new Uint8Array(raw.length);
+      for (let n = 0; n < raw.length; n++) bytes[n] = raw.charCodeAt(n);
+      chunks.push(new Blob([bytes]));
+    }
+    result.push(new File(chunks, name, { type: 'application/octet-stream' }));
+  }
+  return result;
+}
 export async function speechAudio(id: string, expiresAt: number, cancelled: AbortSignal) {
   const signal = AbortSignal.any([cancelled, AbortSignal.timeout(Math.max(0, expiresAt - Date.now()))]);
   let releaseBandwidth: (() => void) | undefined;

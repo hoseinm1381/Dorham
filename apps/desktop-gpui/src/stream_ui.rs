@@ -1,6 +1,7 @@
 //! Native screen surfaces, stream controls, audience and the Windows source chooser.
 use super::*;
 mod mini;
+mod assist;
 mod quality;
 use crate::{
     broadcast::{self, Command as Share, Frame},
@@ -23,6 +24,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Screens {
+    assist: assist::Assist,
     pick: Option<Picker>,
     pub preview: bool,
     pub busy: bool,
@@ -265,8 +267,11 @@ fn normalized(area: Bounds<Pixels>, p: Point<Pixels>) -> Option<(u32, u32)> {
         (offset.y / area.size.height * 10000.).round() as u32,
     ))
 }
+mod interaction;
+
 #[derive(Clone)]
 struct Surface {
+    interaction: interaction::VideoInput,
     owner: WeakEntity<Desktop>,
     connecting: &'static str,
     delayed: &'static str,
@@ -283,7 +288,7 @@ struct Surface {
     area: Rc<Cell<Bounds<Pixels>>>,
 }
 impl Render for Surface {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut layer = div()
             .id("live-video")
             .relative()
@@ -303,6 +308,10 @@ impl Render for Surface {
         let area = self.area.clone();
         let fill = self.fill;
         let (w, h) = (frame.w, frame.h);
+        let remote = self.has_control(cx);
+        if !remote || self.stalled || !window.is_window_active() {
+            self.interaction.disarm();
+        }
         layer = layer
             .child(img(frame.image.clone()).size_full().object_fit(if fill {
                 ObjectFit::Cover
@@ -317,8 +326,37 @@ impl Render for Surface {
                 .absolute()
                 .size_full(),
             )
-            .when(self.point && self.allow, |d| d.cursor_crosshair())
-            .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
+            .when_some(self.keyboard_indicator(window, cx), |d, badge| d.child(badge))
+            .when(self.point && self.allow && !remote, |d| d.cursor_crosshair())
+            .when(remote, |d| {
+                d.track_focus(&self.interaction.focus)
+                    .cursor_crosshair()
+                    .on_mouse_down_out(cx.listener(|v, _: &MouseDownEvent, _, cx| {
+                        v.interaction.disarm();
+                        cx.notify();
+                    }))
+                    .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, w, cx| {
+                        v.send_position("move", e.position, None, w, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        v.send_position("right", e.position, None, w, cx);
+                    }))
+                    .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| {
+                        if !e.modifiers.modified() && normalized(v.area.get(), e.position).is_some() {
+                            cx.stop_propagation();
+                            v.send_position("scroll", e.position, Some(e.delta), w, cx);
+                        }
+                    }))
+            })
+            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                if remote {
+                    cx.stop_propagation();
+                    if !matches!(e, ClickEvent::Keyboard(_)) && !e.is_right_click() {
+                        v.send_position("click", e.position(), None, w, cx);
+                    }
+                    return;
+                }
                 if !v.allow || !v.point {
                     return;
                 }
@@ -428,6 +466,7 @@ impl Desktop {
         .detach()
     }
     fn screen_tick(&mut self, w: &mut Window, cx: &mut Context<Self>) -> u64 {
+        self.assist_tick(cx);
         if self.screens.hide_idle_controls(Instant::now()) {
             cx.notify();
         }
@@ -623,7 +662,8 @@ impl Desktop {
                 && !self.screens.surface.contains_key(who)
             {
                 let allow = self.screens.enabled.contains(lease);
-                let view = cx.new(|_| Surface {
+                let view = cx.new(|cx| Surface {
+                    interaction: interaction::VideoInput::new(w, cx),
                     owner: owner.clone(),
                     connecting: self.tr("Connecting to stream…"),
                     delayed: self.tr("No video yet. Check your connection or reopen the stream."),
@@ -649,6 +689,10 @@ impl Desktop {
         }
     }
     pub fn screen_event(&mut self, tag: &str, data: Value, cx: &mut Context<Self>) {
+        if tag == "share:control" || tag == "share:input" {
+            self.assist_event(tag, data, cx);
+            return;
+        }
         let id = data["leaseId"].as_str().unwrap_or_default().to_owned();
         if let Some(key) = tag.strip_prefix("share:preview/") {
             if self.screens.requests.contains(key) {
@@ -881,10 +925,10 @@ impl Desktop {
             .pb_2()
             .child(
                 self.share_button("share-button", cx)
-                    .min_w_0()
+                    .min_w(px(26.))
                     .flex_1()
                     .gap_1()
-                    .child(
+                    .when(self.rt.sending.is_none(), |d| d.child(
                         label(self.tr(if self.screens.busy {
                             "Preparing…"
                         } else if self.rt.sending.is_some() {
@@ -895,7 +939,7 @@ impl Desktop {
                         .truncate()
                         .text_size(px(12.))
                         .text_color(rgb(0xdadef1)),
-                    ),
+                    )),
             )
             .when(self.catalog["soundboard"] != false, |d| {
                 d.child(
@@ -916,6 +960,7 @@ impl Desktop {
                 )
             });
         if let Some(state) = &self.rt.sending {
+            d = d.child(self.assist_host_button(state.lease["id"].as_str().unwrap_or_default(),cx));
             let enabled = self
                 .screens
                 .enabled
@@ -991,6 +1036,7 @@ impl Desktop {
                 .child(
                     control("stop-share", "monitor-stop", self.tr("Stop sharing"), true).on_click(
                         cx.listener(|v, _, _, cx| {
+                            v.assist_end_host();
                             v.screens.busy = true;
                             v.action(Action::Share(Share::Stop));
                             cx.notify()
@@ -1039,8 +1085,9 @@ impl Desktop {
             still: p.still,
             bitrate,
         };
+        self.assist_end_host();
         let running = self.rt.sending.as_ref();
-        if running.is_some_and(|s| s.options.still && !p.still) {
+        if running.is_some_and(|s| s.options.still && !options.still) {
             self.action(Action::Share(Share::Still(false)))
         }
         if running.is_none() {
@@ -1627,6 +1674,9 @@ impl Desktop {
                     }),
             );
         }
+        if !own && !compact && surface.is_some() {
+            tile = tile.child(self.assist_viewer_button(lease, cx));
+        }
         let cinema = self.screens.cinema.as_ref() == Some(&id);
         let clean = cinema && self.screens.controls_since.is_none() && self.screens.menu.is_none();
         if cinema {
@@ -1697,7 +1747,7 @@ impl Desktop {
             let who = id.clone();
             let opt = id.clone();
             let off = id.clone();
-            let allowed = self.screens.enabled.contains(lease);
+            let allowed = self.screens.enabled.contains(lease) && !self.screens.assist.controlling(lease);
             let point = surface.read(cx).point;
             let volume_open = self.screens.menu.as_ref() == Some(&id);
             let muted = self.rt.settings.levels.get(&format!("stream:{id}")) == Some(&0);

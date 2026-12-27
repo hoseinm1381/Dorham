@@ -1144,6 +1144,10 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        if self.assist_focused_key(ev, w, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.video_key(&key.key, cx)
             || self.activity_shortcut(ev, cx)
             || self.message_menu_key(ev, w, cx)

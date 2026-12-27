@@ -1,3 +1,5 @@
+import { MicrophoneGain } from '../../../packages/media/src/microphone-gain';
+import { readBoostNoise, boostNoiseChanged } from './microphone-preferences';
 import { useRef, useState } from 'react';
 import type { LocalAudioTrack, Room } from 'livekit-client';
 import type { Socket } from 'socket.io-client';
@@ -21,7 +23,9 @@ export function useDirectCall(error: (value: unknown) => void) {
   const onError = useRef(error);
   onError.current = error;
 
+  const disposeAudio = useRef<() => void>(() => {});
   function clear() {
+    disposeAudio.current(); disposeAudio.current = () => {};
     reportMediaPressure('call', false);
     current.current = null; quiet.current = false;
     setCall(null);
@@ -48,13 +52,23 @@ export function useDirectCall(error: (value: unknown) => void) {
     const credentials = await ack<{ url: string; token: string }>(socket, 'dm:call', { action: 'credentials', id: next.id });
     if (current.current?.id !== next.id) return;
     const choices = readAudioChoices(userId);
-    const connection = new Room({ audioOutput: { deviceId: choices.output || 'default' }, publishDefaults: { audioPreset: { maxBitrate: 24000 }, dtx: true, forceStereo: false } });
+    const context = new AudioContext({ sampleRate: 48000 });
+    const gate = new MicrophoneGain();
+    const updateGate = () => gate.setNoiseFilter(false, -70, readBoostNoise().activationDb);
+    updateGate();
+    window.addEventListener(boostNoiseChanged, updateGate);
+    disposeAudio.current = () => {
+      window.removeEventListener(boostNoiseChanged, updateGate);
+      void gate.destroy(); void context.close().catch(() => {});
+    };
+    const connection = new Room({ webAudioMix: { audioContext: context }, audioOutput: { deviceId: choices.output || 'default' }, publishDefaults: { audioPreset: { maxBitrate: 24000 }, dtx: true, forceStereo: false } });
     room.current = connection;
     connection.on(RoomEvent.ConnectionQualityChanged, quality => { if (room.current === connection) reportMediaPressure('call', quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost); });
-    connection.on(RoomEvent.TrackSubscribed, track => {
+    connection.on(RoomEvent.TrackSubscribed, (track, _publication, peer) => {
       if (room.current !== connection || track.kind !== Track.Kind.Audio) return;
       const audio = track.attach();
-      audio.muted = quiet.current; audioElements.current.add(audio);
+      if (quiet.current) peer.setVolume(0);
+      audioElements.current.add(audio);
       document.body.append(audio);
     });
     connection.on(RoomEvent.TrackUnsubscribed, track => {
@@ -72,6 +86,9 @@ export function useDirectCall(error: (value: unknown) => void) {
     let track: LocalAudioTrack | undefined;
     try {
       track = await createLocalAudioTrack({ deviceId: choices.input || 'default', echoCancellation: true, noiseSuppression: true });
+      if (room.current !== connection) { track.stop(); return; }
+      await track.setAudioContext(context);
+      await track.setProcessor(gate);
       if (room.current !== connection) { track.stop(); return; }
       microphone.current = track;
       if (muted.current) await track.mute();
@@ -117,7 +134,7 @@ export function useDirectCall(error: (value: unknown) => void) {
 
   return {
     call, ready, micBlock, audioBlocked, attach,
-    setDeafened: async (value: boolean) => { quiet.current = value; for (const audio of audioElements.current) audio.muted = value; },
+    setDeafened: async (value: boolean) => { quiet.current = value; room.current?.remoteParticipants.forEach(peer => peer.setVolume(value ? 0 : 1)); },
     isActive: () => current.current?.phase === 'active',
     setMuted: async (value: boolean) => {
       muted.current = value;
