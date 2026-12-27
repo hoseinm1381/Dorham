@@ -20,7 +20,7 @@ import { missingBrowserShareAudio, type ModalType, type Snapshot } from './app-t
 import { saveVoiceLevel } from './audio-choices';
 import { AuthPage } from './AuthPage';
 import { CallContext, CallStrip, ScreenMetrics } from './CallTools';
-import { GamesProvider, VoiceGames } from './ChessLauncher';
+import { GamesProvider } from './ChessLauncher';
 import { ConnectionPing } from './ConnectionPing';
 import { reconcileMessagesWithUsers } from './conversation-events';
 import { DirectCallBanner, useDirectCall } from './DirectCall';
@@ -28,16 +28,14 @@ import { DirectMessagesHome, orderedDirectChats } from './DirectMessagesHome';
 import { DiscordHome } from './DiscordHome';
 import { FeatureAnnouncements, FeatureContext, useFeatureState } from './Features';
 import { t as tr, translatedError, useLanguage } from './i18n';
-import { SpeakingButton } from './LiveStatus';
 import { useMemberModeration } from './MemberContextMenu';
 import { MembersSidebar } from './MembersSidebar';
 import { MessageComposer } from './MessageComposer';
 import { sendConversationMessage } from './message-sender';
 import { MessageTimeline } from './MessageTimeline';
 import { MicrophoneHelp, MicrophoneHelpButton } from './MicrophoneHelp';
-import { useMobileLayout, voiceMemberStatus, VoiceMemberStatusIcon } from './MobileExperience';
+import { useMobileLayout } from './MobileExperience';
 import { MusicBotRow } from './MusicQuickControls';
-import { MUSIC_ID } from './music-state';
 import { unlockSounds } from './notifications';
 import { storageScope } from './offline-storage';
 import { QueuedMessages, useOutbox } from './outbox';
@@ -56,6 +54,7 @@ import { useDeepLinks } from './useDeepLinks';
 import { useRealtimeSession, type MessageNotice } from './useRealtimeSession';
 import { Avatar } from './UserAvatar';
 import { useVoiceInput } from './VoiceInput';
+import { VoiceChannelDetails } from './VoiceChannelDetails';
 import { useVoiceSession } from './useVoiceSession';
 import { VoiceTransfer } from './VoiceTransfer';
 import { useVoiceTts } from './VoiceTts';
@@ -577,49 +576,27 @@ export function App() {
   const voiceActive = connected && snapshot.channels.some(channel => channel.kind === 'voice' && channel.serverId === serverId && voiceCount(channel.id) > 0);
 
   const renderVoiceChannelDetails = (channel: Channel) => (
-    <>
-      {voiceMembers(channel.id).length > 0 && (
-        <div className="voice-mini-members" aria-label={tr('Participants in {name}', { name: channel.name })}>
-          {voiceMembers(channel.id).map(m =>
-            m.user.id === MUSIC_ID ? (
-              <MusicBotRow
-                key={MUSIC_ID}
-                serverDeafened={m.serverDeafened}
-                remove={room?.channelId === channel.id ? voice.removeMusic : undefined}
-                removing={voice.removingMusic}
-                title={room?.channelId === channel.id ? voice.musicBot?.trackTitle : undefined}
-                active={room?.channelId === channel.id && voice.musicBot?.playbackStatus === 'playing'}
-                muted={!voice.musicListening.level}
-                toggle={room?.channelId === channel.id ? voice.musicListening.toggle : undefined}
-                open={() => {
-                  if (room?.channelId === channel.id) voice.openMusic();
-                  else if (android) setVoicePreview(channel);
-                  else void run(() => voice.joinVoice(channel));
-                }}
-              />
-            ) : (
-              <div className="channel-voice-person" key={m.user.id}>
-                <SpeakingButton {...moderation.bind(m.user, channel.id)} className="voice-member-profile" userId={m.user.id} onClick={() => setProfile(m.user)}>
-                  <Avatar user={m.user} small />
-                  <span>{m.user.displayName}</span>
-                  <VoiceMemberStatusIcon status={voiceMemberStatus(m)} size={13} />
-                </SpeakingButton>
-                {connected && m.user.id !== userId && (
-                  room?.channelId === channel.id
-                    ? room.shares.some(share => share.userId === m.user.id)
-                    : snapshot.voicePresence?.find(entry => entry.channelId === channel.id)?.sharingUserIds?.includes(m.user.id)
-                ) && (
-                  <button type="button" className="channel-live-action" disabled={voice.voiceBusy} aria-label={tr('Watch stream from {name}', { name: m.user.displayName })} title={tr('Watch stream from {name}', { name: m.user.displayName })} onClick={() => voice.watchFromChannel(channel, m.user)}>
-                    {tr('LIVE')}
-                  </button>
-                )}
-              </div>
-            ),
-          )}
-        </div>
-      )}
-      <VoiceGames channelId={channel.id} />
-    </>
+    <VoiceChannelDetails
+      channel={channel}
+      members={voiceMembers(channel.id)}
+      room={room}
+      voicePresence={snapshot.voicePresence}
+      connected={connected}
+      userId={userId!}
+      voiceBusy={voice.voiceBusy}
+      android={android}
+      musicBot={voice.musicBot}
+      musicMuted={!voice.musicListening.level}
+      removingMusic={voice.removingMusic}
+      toggleMusicMute={voice.musicListening.toggle}
+      removeMusic={voice.removeMusic}
+      openMusic={voice.openMusic}
+      bindMember={(user, channelId) => moderation.bind(user, channelId) as Record<string, unknown>}
+      onSelectProfile={setProfile}
+      onPreviewVoice={setVoicePreview}
+      onJoinVoice={ch => { void run(() => voice.joinVoice(ch)); }}
+      onWatchStream={voice.watchFromChannel}
+    />
   );
 
   const accountProfile = (

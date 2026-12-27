@@ -19,7 +19,7 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react';
-import type { Channel, ChannelCategory, PublicUser, Server, Share, VoiceRoom } from '@dorham/contracts';
+import type { Channel, ChannelCategory, Server, Share, VoiceRoom } from '@dorham/contracts';
 import type { VoiceInputMode } from '../../../packages/contracts/src/voice-hotkeys';
 import type { MicrophoneBlock } from '../../../packages/media/src/microphone-access';
 import { assetUrl, serverUrl } from './api';
@@ -550,5 +550,3 @@ export function AppNavigation({
     </>
   );
 }
-
-export type AppNavigationMember = PublicUser;

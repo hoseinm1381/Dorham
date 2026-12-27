@@ -13,7 +13,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { Channel, PublicUser } from '@dorham/contracts';
+import type { Channel } from '@dorham/contracts';
 import type { Page } from './ActivityCenter';
 import { AndroidChatNotifications } from './AndroidNotifications';
 import { request, serverUrl } from './api';
@@ -216,5 +216,3 @@ export function AppTopbar({
     </header>
   );
 }
-
-export type AppTopbarUser = PublicUser;

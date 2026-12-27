@@ -31,6 +31,84 @@ function MusicIcon({ label, children, onClick, disabled, pressed }: { label: str
   return <button type="button" className="music-icon" aria-label={t(label)} title={t(label)} onClick={onClick} disabled={disabled} aria-pressed={pressed}>{children}</button>;
 }
 
+/**
+ * Isolated so the 500ms playback progress clock only re-renders the scrubber
+ * and timestamps instead of the entire MusicPanel tree.
+ */
+function MusicTimeline({
+  duration,
+  basePosition,
+  receivedAt,
+  playing,
+  disabled,
+  onSeek,
+}: {
+  duration: number;
+  basePosition: number;
+  receivedAt: number;
+  playing: boolean;
+  disabled: boolean;
+  onSeek: (position: number) => void;
+}) {
+  const [clock, setClock] = useState(Date.now);
+  const [seeking, setSeeking] = useState<number>();
+
+  useEffect(() => {
+    if (!playing) return;
+    setClock(Date.now());
+    const timer = setInterval(() => {
+      if (!document.hidden) setClock(Date.now());
+    }, 500);
+    return () => clearInterval(timer);
+  }, [playing, receivedAt]);
+
+  const position = playing ? basePosition + Math.max(0, clock - receivedAt) : basePosition;
+  const clamped = Math.min(position, duration);
+  const display = seeking ?? clamped;
+
+  return (
+    <div className="music-timeline">
+      <input
+        aria-label={t('Playback position')}
+        disabled={disabled}
+        type="range"
+        min={0}
+        max={Math.max(0, duration - 100)}
+        step={100}
+        value={display}
+        onChange={event => setSeeking(Number(event.target.value))}
+        onPointerUp={event => {
+          onSeek(Number(event.currentTarget.value));
+          setSeeking(undefined);
+        }}
+        onKeyUp={event => {
+          if (
+            seeking !== undefined &&
+            [
+              'ArrowLeft',
+              'ArrowRight',
+              'ArrowUp',
+              'ArrowDown',
+              'Home',
+              'End',
+              'PageUp',
+              'PageDown',
+            ].includes(event.key)
+          ) {
+            onSeek(seeking);
+            setSeeking(undefined);
+          }
+        }}
+        onBlur={() => setSeeking(undefined)}
+      />
+      <div dir="ltr">
+        <span>{time(display)}</span>
+        <span>{time(duration)}</span>
+      </div>
+    </div>
+  );
+}
+
 export function MusicPanel({ channel, name, account, socket, listening, close }: { channel: string; name: string; account: string; socket: Socket | null; listening: MusicListening; close: () => void }) {
   const node = useRef<HTMLDialogElement>(null);
   const [data, setData] = useState<MusicData>();
@@ -42,8 +120,6 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [received, setReceived] = useState(Date.now());
-  const [clock, setClock] = useState(Date.now());
-  const [seeking, setSeeking] = useState<number>();
   const lastRequest = useRef(0);
   const abort = useRef<AbortController | null>(null);
   const route = '/voice/' + encodeURIComponent(channel) + '/music';
@@ -60,8 +136,8 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
     try {
       const value = await request<MusicData>(route, undefined, 'GET', true, { signal });
       if (signal?.aborted || serial !== lastRequest.current) return;
-      const now = Date.now();
-      setData(value); setReceived(now); setClock(now);
+      setData(value);
+      setReceived(Date.now());
     } catch (cause) {
       if (!signal?.aborted && serial === lastRequest.current) setError(msg(cause));
     }
@@ -79,12 +155,6 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
   // The panel is keyed by channel. Its socket and fetches are replaced together.
   }, [channel, socket]);
 
-  useEffect(() => {
-    if (data?.state.status !== 'playing') return;
-    const timer = setInterval(() => setClock(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [data?.state.status]);
-
   async function act(action: () => Promise<unknown>) {
     setBusy(true); setError(''); setNotice('');
     try {
@@ -99,8 +169,10 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
   const state = data?.state;
   const current = state?.current;
   const queued = state?.queue || [];
-  const position = state?.status === 'playing' ? (state.position || 0) + Math.max(0, clock - received) : state?.position || 0;
   const playable = state?.status === 'playing' || state?.status === 'buffering';
+  const policyKey = state
+    ? `${state.policy.disabled}:${state.policy.mode}:${state.policy.djRole || ''}:${state.policy.maxVolume}:${state.policy.fair}:${state.policy.allowUploads}:${state.policy.allowExplicit}:${state.policy.history}`
+    : '';
   const stage = state?.policy.disabled ? t('Music is disabled in this channel.') : state?.disconnected ? t('Music disconnected') : t(labels[state?.status || 'idle']);
   const extraTabs: Tab[] = ['Playlists', 'Community', 'Music settings'];
   const canAddLink = data?.canRequest && !state?.policy.disabled;
@@ -147,10 +219,18 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
                 {current && <p><bdi>{current.track.artist}</bdi>{current.track.explicit && <span className="music-explicit" title={t('Explicit')}>E</span>}</p>}
               </div>
             </div>
-            {current && !current.track.live && current.track.duration > 0 && <div className="music-timeline">
-              <input aria-label={t('Playback position')} disabled={!data.canDJ || busy || state.policy.disabled} type="range" min={0} max={Math.max(0, current.track.duration - 100)} step={100} value={seeking ?? Math.min(position, current.track.duration)} onChange={event => setSeeking(Number(event.target.value))} onPointerUp={event => { void command('seek', { position: Number(event.currentTarget.value) }); setSeeking(undefined); }} onKeyUp={event => { if (seeking !== undefined && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) { void command('seek', { position: seeking }); setSeeking(undefined); } }} onBlur={() => setSeeking(undefined)}/>
-              <div dir="ltr"><span>{time(seeking ?? Math.min(position, current.track.duration))}</span><span>{time(current.track.duration)}</span></div>
-            </div>}
+            {current && !current.track.live && current.track.duration > 0 && (
+              <MusicTimeline
+                duration={current.track.duration}
+                basePosition={state.position || 0}
+                receivedAt={received}
+                playing={state.status === 'playing'}
+                disabled={!data.canDJ || busy || state.policy.disabled}
+                onSeek={pos => {
+                  void command('seek', { position: pos });
+                }}
+              />
+            )}
             {current?.track.live && <p className="music-live"><span/> {t(current.track.source === 'link' ? 'Linked audio' : 'Live radio')}</p>}
             {data.canDJ && (current || queued.length > 0) && <div className="music-transport">
               <MusicIcon label="Previous track" disabled={busy || !state.history?.length} onClick={() => void command('previous')}><SkipBack size={20}/></MusicIcon>
@@ -179,7 +259,7 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
             {tab === 'Queue' && <MusicQueue data={data} busy={busy} command={command} account={account}/>}
             {tab === 'Playlists' && <MusicPlaylists data={data} busy={busy} command={command}/>}
             {tab === 'Community' && <MusicCommunity route={route} data={data} queue={command}/>}
-            {tab === 'Music settings' && <MusicSettings key={JSON.stringify(state.policy)} data={data} busy={busy} command={command} listening={listening}/>}
+            {tab === 'Music settings' && <MusicSettings key={policyKey} data={data} busy={busy} command={command} listening={listening}/>}
           </section>
         </div>
       </> : <p role={error ? 'alert' : 'status'} className="music-feedback">{error || t('Loading music…')}</p>}
