@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { MediaTransport } from '@dorham/media';
-import { clampMicrophoneGain } from '../../../packages/media/src/microphone-gain';
+import { clampMicrophoneGain } from '../../../packages/media/src/microphone-gain-clamp';
 import { t, formatNumber } from './i18n';
 import { readMicrophoneGain, saveMicrophoneGain, microphoneGainChanged, readMicrophoneBoost, saveMicrophoneBoost } from './microphone-preferences';
 export { readMicrophoneGain } from './microphone-preferences';

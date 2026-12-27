@@ -1,4 +1,4 @@
-import { clampMicrophoneGain } from '../../../packages/media/src/microphone-gain';
+import { clampMicrophoneGain } from '../../../packages/media/src/microphone-gain-clamp';
 export const microphoneGainChanged = 'dorham-microphone-gain';
 const key = 'dorham.microphoneGain.v1';
 const boostKey = 'dorham.microphoneBoost.v1';
