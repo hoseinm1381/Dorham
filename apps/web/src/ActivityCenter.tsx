@@ -79,13 +79,25 @@ function CatchUp({ snapshot, places, open, flag }: { snapshot: Snapshot; places:
   const [attempt, retry] = useState(0);
   const flags = activity(storageScope()).flagged;
   // Prioritize DMs first so busy server channels without mentions never starve direct messages.
-  const key = JSON.stringify([...places.keys()].filter(id => snapshot.unread[id]?.sequence > snapshot.unread[id]?.readSequence || flags[id])
-    .sort((a, b) => Number(Boolean(places.get(b)?.direct)) - Number(Boolean(places.get(a)?.direct)) || a.localeCompare(b))
-    .map(id => [id, snapshot.unread[id]?.sequence || 0, snapshot.unread[id]?.readSequence || 0, flags[id] || '']));
-  const pending: [string,number,number,string][] = JSON.parse(key);
+  const pending: [string, number, number, string][] = [...places.keys()]
+    .filter(id => snapshot.unread[id]?.sequence > snapshot.unread[id]?.readSequence || flags[id])
+    .sort(
+      (a, b) =>
+        Number(Boolean(places.get(b)?.direct)) - Number(Boolean(places.get(a)?.direct)) ||
+        a.localeCompare(b),
+    )
+    .map(id => [
+      id,
+      snapshot.unread[id]?.sequence || 0,
+      snapshot.unread[id]?.readSequence || 0,
+      flags[id] || '',
+    ]);
+  const key = pending.map(row => row.join('\u0000')).join('\u0001');
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
   useEffect(() => {
     const cancel = new AbortController();
-    const queue: typeof pending = JSON.parse(key).slice(0,limit);
+    const queue = pendingRef.current.slice(0, limit);
     set({});
     async function worker() {
       while (queue.length && !cancel.signal.aborted) {

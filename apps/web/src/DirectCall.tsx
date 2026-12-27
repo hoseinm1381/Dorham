@@ -37,7 +37,10 @@ export function useDirectCall(error: (value: unknown) => void) {
     const previous = room.current;
     room.current = null;
     void previous?.disconnect().catch(() => {});
-    for (const audio of audioElements.current) audio.remove();
+    for (const audio of audioElements.current) {
+      audio.srcObject = null;
+      audio.remove();
+    }
     audioElements.current.clear();
   }
 
