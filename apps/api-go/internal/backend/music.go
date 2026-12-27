@@ -215,6 +215,10 @@ func (m *Music) close() {
 		return
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	m.closed = true
 	close(m.stop)
 	for _, p := range m.processes {

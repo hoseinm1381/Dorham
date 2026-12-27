@@ -50,6 +50,7 @@ type Media struct {
 	speech                             *mediaSpeech
 	screenRelay                        *screenRelayManager
 	sfuMu                              sync.Mutex
+	sfuWG                              sync.WaitGroup
 	sfuActive                          bool
 	sfuClosed                          bool
 	sfuRequested                       uint64
@@ -79,14 +80,8 @@ func (m *Media) RegisterRoutes() {
 func (m *Media) Close() {
 	m.sfuMu.Lock()
 	m.sfuClosed = true
-	var pending chan struct{}
-	if len(m.sfuWaiters) > 0 {
-		pending = m.sfuWaiters[len(m.sfuWaiters)-1].done
-	}
 	m.sfuMu.Unlock()
-	if pending != nil {
-		<-pending
-	}
+	m.sfuWG.Wait()
 	m.screenRelay.close()
 	m.images.close()
 	m.speech.close()

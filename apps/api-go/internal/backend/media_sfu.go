@@ -61,6 +61,7 @@ func (m *Media) Synchronize() {
 		m.sfuDirty = true
 	} else {
 		m.sfuActive = true
+		m.sfuWG.Add(1)
 		go m.sfuDrain()
 	}
 	m.sfuMu.Unlock()
@@ -70,6 +71,7 @@ func (m *Media) Synchronize() {
 	}
 }
 func (m *Media) sfuDrain() {
+	defer m.sfuWG.Done()
 	for {
 		m.sfuMu.Lock()
 		revision := m.sfuRequested
@@ -78,7 +80,8 @@ func (m *Media) sfuDrain() {
 		var failure any
 		func() { defer func() { failure = recover() }(); m.synchronizePass() }()
 		m.sfuMu.Lock()
-		pending := m.sfuWaiters[:0]
+		old := m.sfuWaiters
+		pending := old[:0]
 		for _, waiter := range m.sfuWaiters {
 			if failure != nil || waiter.revision <= revision {
 				waiter.failure = failure
@@ -87,8 +90,10 @@ func (m *Media) sfuDrain() {
 				pending = append(pending, waiter)
 			}
 		}
+		clear(old[len(pending):])
 		m.sfuWaiters = pending
 		if len(pending) == 0 {
+			m.sfuWaiters = nil
 			m.sfuActive = false
 			m.sfuDirty = false
 			m.sfuMu.Unlock()

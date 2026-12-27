@@ -273,31 +273,36 @@ func (h *Hub) disconnected(p *peer, reason string) {
 	detached := detachedVoice{uid: p.uid, session: p.session, channel: p.voiceChannel, epoch: p.voiceEpoch, until: Now() + 30000, native: p.voiceNativeKeepalive}
 	preserveVoice := p.voiceRecoverable && detached.epoch != "" && transientVoiceDisconnect(reason)
 	p.mu.Unlock()
-	if !preserveVoice && detached.native && detached.epoch != "" && reason == "server namespace disconnect" {
-		// An expired access token can close the WebView socket while the Android
-		// foreground service is still in the authenticated call.
-		preserveVoice = h.a.DB.One("SELECT id FROM sessions WHERE id=? AND native=1 AND access_expires<?", detached.session, Now()) != nil &&
-			nativeVoiceSessionActive(h.a.DB, detached.uid, detached.session, Now())
-	}
 	h.mu.Lock()
 	if h.peers[p.id] != p {
 		h.mu.Unlock()
 		return
 	}
 	delete(h.peers, p.id)
-	closing := h.closed
-	if !closing {
-		if preserveVoice {
-			h.detachedVoice[detached.epoch] = detached
-		}
-		h.workWG.Add(1)
-	}
-	h.mu.Unlock()
-	if closing {
+	if h.closed {
+		h.mu.Unlock()
 		return
 	}
+	if preserveVoice {
+		h.detachedVoice[detached.epoch] = detached
+	}
+	h.workWG.Add(1)
+	h.mu.Unlock()
 	defer h.workWG.Done()
 	h.safe(func() {
+		if !preserveVoice && detached.native && detached.epoch != "" && reason == "server namespace disconnect" {
+			// An expired access token can close the WebView socket while the Android
+			// foreground service is still in the authenticated call.
+			if h.a.DB.One("SELECT id FROM sessions WHERE id=? AND native=1 AND access_expires<?", detached.session, Now()) != nil &&
+				nativeVoiceSessionActive(h.a.DB, detached.uid, detached.session, Now()) {
+				preserveVoice = true
+				h.mu.Lock()
+				if !h.closed {
+					h.detachedVoice[detached.epoch] = detached
+				}
+				h.mu.Unlock()
+			}
+		}
 		h.dropControls(p, false)
 		h.directCallDisconnected(p)
 		// A recoverable transport loss leaves the last heartbeat's existing
