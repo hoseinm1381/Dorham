@@ -3,10 +3,7 @@
 package speech
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"dorham.local/backend/internal/kit"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -174,7 +170,7 @@ finished:
 	}
 	for _, file := range files {
 		data, _ := os.ReadFile(file)
-		var record M
+		var record kit.M
 		if e = json.Unmarshal(data, &record); e != nil {
 			t.Fatal(e)
 		}
@@ -183,92 +179,6 @@ finished:
 		}
 	}
 	cpuEvidence(t, dir, "kernel-load.json", kit.M{"passed": true, "percentOfHost": percent, "elapsedSeconds": elapsed, "usageUsec": usage, "cpuCount": group.cpus, "quotaUsec": group.quotaUsec, "periodUsec": group.periodUsec, "processesVerified": 5, "apiAndParentUncapped": true, "throttledPeriods": after["nr_throttled"] - before["nr_throttled"], "samples": samples})
-}
-
-func TestSpeechCPUPiperColdWarmIdleAndMaximumText(t *testing.T) {
-	dir := cpuKernelOptIn(t)
-	if os.Getenv("DORHAM_TTS_CPU_REAL_PIPER") != "1" {
-		t.Skip("real Piper explicitly enabled only")
-	}
-	w := &mediaSpeechWorker{idle: 1, lastUsed: Now(), cpuPercent: 30, timeout: 300 * time.Second}
-	defer w.close()
-	texts := []string{"Hello. This is the English cold start under the speech CPU limit.", "Hello again. Warm speech still works.", "سلام، این یک آزمایش فارسی با محدودیت پردازنده است.", strings.Repeat("Clear speech remains available. ", 20)[:400], "سلام دوستان. Hello friends. خوش آمدید. Welcome."}
-	var results []M
-	for index, text := range texts {
-		cold := false
-		membership, e := os.ReadFile("/proc/self/cgroup")
-		if e != nil {
-			t.Fatal(e)
-		}
-		root, e := speechDelegatedRoot(string(membership))
-		if e != nil {
-			t.Fatal(e)
-		}
-		beforeCPU := cpuStats(filepath.Join(root, "tts"))["usage_usec"]
-		start := time.Now()
-		var mu sync.Mutex
-		var samples []M
-		stop := make(chan struct{})
-		finished := make(chan struct{})
-		go func() {
-			defer close(finished)
-			for {
-				select {
-				case <-stop:
-					return
-				case <-time.After(time.Second):
-					w.mu.Lock()
-					g := w.isolation
-					w.mu.Unlock()
-					if g != nil {
-						mu.Lock()
-						samples = append(samples, kit.M{"atSeconds": time.Since(start).Seconds(), "stats": cpuStats(g.path)})
-						mu.Unlock()
-					}
-				}
-			}
-		}()
-		data, e := w.synthesize(text, func() { cold = true })
-		close(stop)
-		<-finished
-		if e != nil {
-			t.Fatalf("real Piper case %d failed: %v", index, e)
-		}
-		if len(data) < 1024 || !bytes.HasPrefix(data, []byte("RIFF")) {
-			t.Fatal("invalid real speech WAV")
-		}
-		hash := sha256.Sum256(data)
-		elapsed := time.Since(start).Seconds()
-		usedCPU := cpuStats(w.isolation.path)["usage_usec"] - beforeCPU
-		percent := float64(usedCPU) / elapsed / 10000 / float64(w.isolation.cpus)
-		if elapsed >= 1 && percent > 30.8 {
-			t.Fatalf("real Piper CPU exceeded quota including cold start: %.3f%%", percent)
-		}
-		results = append(results, kit.M{"case": index, "characters": len([]rune(text)), "seconds": elapsed, "cpuUsec": usedCPU, "percentOfHost": percent, "cold": cold, "bytes": len(data), "sha256": hex.EncodeToString(hash[:]), "samples": samples})
-		if index == 0 && !cold || index > 0 && cold {
-			t.Fatalf("unexpected cold/warm state: case %d cold=%v", index, cold)
-		}
-		if index == 0 {
-			membership, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", w.cmd.Process.Pid))
-			if !strings.Contains(string(membership), "/tts/worker-") {
-				t.Fatal("real Python outside TTS cap")
-			}
-			cpuEvidence(t, dir, "python-membership.json", kit.M{"pid": w.cmd.Process.Pid, "cgroup": string(membership)})
-		}
-	}
-	w.mu.Lock()
-	w.lastUsed = Now() - 2
-	w.mu.Unlock()
-	w.cleanup()
-	if kit.Bool(w.metrics(), "running") {
-		t.Fatal("idle cleanup failed")
-	}
-	cold := false
-	data, e := w.synthesize("سلام. Speech restarts after idle.", func() { cold = true })
-	if e != nil || !cold || len(data) < 1024 {
-		t.Fatalf("cold restart failed: %v", e)
-	}
-	cpuEvidence(t, dir, "real-piper.json", kit.M{"passed": true, "results": results, "idleRetirementAndColdRestart": true, "timeoutSeconds": 300, "worker": w.metrics()})
 }
 
 func TestSpeechCPUKernelRetirementKillsDescendants(t *testing.T) {

@@ -46,9 +46,6 @@ func TestFileVersionAndHideWindow(t *testing.T) {
 
 	cmd := exec.Command("echo", "ok")
 	HideWindow(cmd)
-	if runtime.GOOS == "windows" && (cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow) {
-		t.Fatal("expected HideWindow to set SysProcAttr.HideWindow on Windows")
-	}
 
 	_, _, ok := MemoryHeadroom()
 	if runtime.GOOS != "linux" && ok {

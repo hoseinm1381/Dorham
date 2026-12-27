@@ -34,7 +34,9 @@ type APIError struct {
 func (e APIError) Error() string { return e.Code + ": " + e.Message }
 
 // Fail panics with an APIError so active DB transactions roll back and HTTP/Socket boundaries convert it cleanly.
-func Fail(status int, code, message string) { panic(APIError{status, code, message}) }
+func Fail(status int, code, message string) {
+	panic(APIError{Status: status, Code: code, Message: message})
+}
 
 // Check calls Fail when ok is false.
 func Check(ok bool, status int, code, message string) {
@@ -232,11 +234,11 @@ func RecoverError(v any) APIError {
 	case error:
 		s := e.Error()
 		if strings.Contains(s, "SQLITE_FULL") {
-			return APIError{507, "STORAGE_FULL", "Storage is full. Contact the instance administrator."}
+			return APIError{Status: 507, Code: "STORAGE_FULL", Message: "Storage is full. Contact the instance administrator."}
 		}
 		if strings.Contains(s, "constraint") || strings.Contains(s, "CONSTRAINT") || strings.Contains(s, "SQLSTATE 23505") {
-			return APIError{409, "CONFLICT", "The record already exists or changed. Refresh and retry."}
+			return APIError{Status: 409, Code: "CONFLICT", Message: "The record already exists or changed. Refresh and retry."}
 		}
 	}
-	return APIError{500, "INTERNAL", "The request could not be completed."}
+	return APIError{Status: 500, Code: "INTERNAL", Message: "The request could not be completed."}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"dorham.local/backend/internal/sysutil"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -174,7 +173,7 @@ func (a *App) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if !a.allowed(origin) {
-			a.writeError(w, APIError{403, "ORIGIN", "Origin is not allowed."})
+			a.writeError(w, APIError{Status: 403, Code: "ORIGIN", Message: "Origin is not allowed."})
 			return
 		}
 		if origin != "" {
@@ -343,7 +342,7 @@ func (a *App) static(w http.ResponseWriter, r *http.Request) {
 	root := absolute("apps/web/dist")
 	path := r.URL.Path
 	if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/internal/") {
-		a.writeError(w, APIError{404, "NOT_FOUND", "Not found."})
+		a.writeError(w, APIError{Status: 404, Code: "NOT_FOUND", Message: "Not found."})
 		return
 	}
 	if strings.HasPrefix(path, "/avatars/") {
@@ -355,12 +354,12 @@ func (a *App) static(w http.ResponseWriter, r *http.Request) {
 	target := filepath.Join(root, strings.TrimLeft(clean, "/\\"))
 	rel, e := filepath.Rel(root, target)
 	if e != nil || strings.HasPrefix(rel, "..") {
-		a.writeError(w, APIError{404, "NOT_FOUND", "Not found."})
+		a.writeError(w, APIError{Status: 404, Code: "NOT_FOUND", Message: "Not found."})
 		return
 	}
 	if st, e := os.Stat(target); e != nil || st.IsDir() {
 		if strings.HasPrefix(r.URL.Path, "/avatars/") {
-			a.writeError(w, APIError{404, "NOT_FOUND", "Not found."})
+			a.writeError(w, APIError{Status: 404, Code: "NOT_FOUND", Message: "Not found."})
 			return
 		}
 		target = filepath.Join(root, "index.html")
@@ -450,5 +449,3 @@ func (a *App) metrics() M {
 	mediaStorage["io"] = media["attachmentIO"]
 	return M{"uptimeSeconds": time.Since(a.started).Seconds(), "runtime": "go", "version": Version, "databaseIO": a.DB.Metrics(), "memory": M{"rss": sysutil.ProcessRSS(), "heapUsed": m.HeapAlloc, "heapTotal": m.HeapSys, "external": m.Sys - m.HeapSys, "arrayBuffers": 0}, "go": M{"goroutines": runtime.NumGoroutine(), "gcCycles": m.NumGC}, "tts": media["tts"], "images": media["images"], "sfuControl": media["sfuControl"], "cpu": func() M { u := sysutil.ProcessCPU(); return M{"user": u.User, "system": u.System} }(), "eventLoop": M{"meanMs": 0, "p95Ms": 0, "maxMs": 0, "applicable": false}, "realtime": a.Hub.Metrics(), "backupRestoreVerifiedAt": backupRestoreVerifiedAt(), "dataBytes": disk, "storage": a.storageStatus(), "attachments": mediaStorage, "connectedUsers": len(a.Hub.Users()), "accounts": a.DB.One("SELECT COUNT(*) AS count FROM users")["count"], "messages": a.DB.One("SELECT COUNT(*) AS count FROM messages")["count"], "shares": a.DB.One("SELECT COUNT(*) AS count FROM share_leases")["count"], "hdShares": a.DB.One("SELECT COUNT(*) AS count FROM share_leases WHERE quality_height=1080")["count"]}
 }
-
-var _ = fmt.Sprint

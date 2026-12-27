@@ -19,19 +19,7 @@ func (m *Music) access(tx *DB, r *Request, channel string, policy musicPolicy) m
 	Check(N(member["timeout_until"]) <= Now(), 403, "FORBIDDEN", "Music controls are unavailable during a timeout.")
 	permissions := Obj(ch["permissions"])
 	guest := B(r.User["guest"])
-	moderator := !guest && B(permissions["moderate"])
 	manage := !guest && B(permissions["manageChannels"])
-	dj := moderator || manage
-	if policy.DJRole != "" && !guest {
-		for _, role := range tx.All("SELECT role_id AS id FROM member_roles WHERE user_id=? AND server_id=?", r.UID(), Str(ch, "server_id")) {
-			if Str(role, "id") == policy.DJRole {
-				dj = true
-				break
-			}
-		}
-	}
-	_ = dj
-	_ = moderator
 	return musicAccess{dj: true, moderator: true, manage: manage, request: true, name: Str(r.User, "display_name")}
 }
 

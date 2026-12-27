@@ -149,8 +149,7 @@ func pokerFinish(s M, now int64, showdown bool) {
 	stack, folded, committed := Arr(s["stack"]), Arr(s["folded"]), Arr(s["committed"])
 	contenders := []any{}
 	levels := []int{}
-	for i, v := range stack {
-		_ = v
+	for i := range stack {
 		if !B(folded[i]) {
 			contenders = append(contenders, i)
 		}

@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"fmt"
 	sio "github.com/zishang520/socket.io/servers/socket/v3"
 	"time"
 )
@@ -364,5 +363,3 @@ func (h *Hub) latencyLoop() {
 		}
 	}
 }
-
-var _ = fmt.Sprint

@@ -21,6 +21,15 @@ type speechCPUGroup struct {
 	quotaUsec, periodUsec int64
 }
 
+// Path returns the cgroup directory path for this worker group.
+func (g *speechCPUGroup) Path() string { return g.path }
+
+// CPUs returns the detected online CPU count used to compute the quota.
+func (g *speechCPUGroup) CPUs() int { return g.cpus }
+
+// DelegatedRoot resolves the delegated cgroup v2 parent path from /proc/self/cgroup.
+func DelegatedRoot(membership string) (string, error) { return speechDelegatedRoot(membership) }
+
 func speechDelegatedRoot(membership string) (string, error) {
 	for _, line := range strings.Split(membership, "\n") {
 		if !strings.HasPrefix(line, "0::/") {
