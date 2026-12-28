@@ -91,6 +91,7 @@ const dorham200 = { version: '2.0.0', notes: [
 ] };
 const changes: Record<Platform, { version: string; notes: string[] }[]> = {
   Web: [
+    { version: '3.0.0', notes: ['Improved call reliability, message handling and recovery after connection changes.'] },
     { version: '2.8.3', notes: v283Notes },
     { version: '2.8.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },
     { version: '2.8.1', notes: ['Attach any file type to a message.'] },
@@ -130,6 +131,7 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to music together in voice and set your own listening volume.'] },
   ],
   Android: [
+    { version: '3.0.0', notes: ['Improved call reliability, message handling and recovery after connection changes.'] },
     { version: '2.10.3', notes: v283Notes },
     { version: '2.10.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },
     { version: '2.10.1', notes: ['Share text, links and files to Dorham from other apps.'] },
@@ -173,6 +175,7 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to Dorham Music with friends in a voice channel.'] },
   ],
   Windows: [
+    { version: '3.0.0', notes: ['Improved call reliability, message handling and recovery after connection changes.'] },
     { version: '2.8.3', notes: v283Notes },
     { version: '2.8.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },
     { version: '2.8.1', notes: ['Attach any file type to a message.'] },

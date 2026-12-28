@@ -59,13 +59,15 @@ internal class NativeVideoViews(
         }
     }
 
+    private val layoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+            entries.values.forEach(::place)
+        }
+    }
+
     init {
         // Rotation can deliver new WebView bounds after the JavaScript resize.
-        web.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
-                entries.values.forEach(::place)
-            }
-        }
+        web.addOnLayoutChangeListener(layoutListener)
     }
 
     fun update(value: JSONObject) {
@@ -171,5 +173,9 @@ internal class NativeVideoViews(
     fun refresh() { entries.values.toList().forEach { bind(it) } }
     fun remove(id: String) { entries.remove(id)?.let { it.detach?.invoke(); (it.holder.parent as? ViewGroup)?.removeView(it.holder); it.view.release() } }
     fun clear() { entries.keys.toList().forEach { remove(it) } }
+    fun destroy() {
+        web.removeOnLayoutChangeListener(layoutListener)
+        clear()
+    }
     fun visibility(value: Boolean) { visible = value; if (!value && !miniActive && miniId == null) clear() }
 }

@@ -39,11 +39,24 @@ async function pump() {
     setTimeout(() => { void pump(); }, 0);
   }
 }
+const MAX_RETAINED_PRIOR_JOBS = 12;
+
 export function enqueueAndroidDownload(id: string, name: string, conversation: string, gallery: boolean) {
   if (!scope) return;
   if (jobs.some(job => job.id === id && (job.state === 'downloading' || job.state === 'waiting'))) return;
-  if (jobs.filter(job => job.state !== 'saved' && job.id !== id).length >= 8) throw new Error('Pause or finish a download before adding another.');
-  set([...jobs.filter(job => job.id !== id).slice(-12), { id, name, conversation, gallery, state: 'waiting', progress: 0 }]);
+  const remaining = jobs.filter(job => job.id !== id);
+  const nonSavedCount = remaining.filter(job => job.state !== 'saved').length;
+  if (nonSavedCount >= 8) throw new Error('Pause or finish a download before adding another.');
+  const maxSaved = Math.max(0, MAX_RETAINED_PRIOR_JOBS - nonSavedCount);
+  let savedToDrop = Math.max(0, remaining.length - nonSavedCount - maxSaved);
+  const kept = remaining.filter(job => {
+    if (job.state === 'saved' && savedToDrop > 0) {
+      savedToDrop--;
+      return false;
+    }
+    return true;
+  });
+  set([...kept, { id, name, conversation, gallery, state: 'waiting', progress: 0 }]);
   void pump();
 }
 export function pauseAndroidDownload(id: string) {
@@ -56,4 +69,5 @@ function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
-export function useAndroidDownloads() { return useSyncExternalStore(subscribe, () => jobs); }
+export function getAndroidDownloadsSnapshot() { return jobs; }
+export function useAndroidDownloads() { return useSyncExternalStore(subscribe, getAndroidDownloadsSnapshot); }
