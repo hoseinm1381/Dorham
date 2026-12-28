@@ -300,15 +300,174 @@ impl Pending {
     }
 }
 
-pub fn merge(rows: &mut Vec<Message>, room: &str, incoming: Vec<Message>) {
-    for row in incoming.into_iter().filter(|m| m.conversation_id == room) {
-        if let Some(old) = rows.iter_mut().find(|m| m.id == row.id) {
-            *old = row
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
         } else {
-            rows.push(row)
+            self.0
+        };
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub fn merge(rows: &mut Vec<Message>, room: &str, incoming: Vec<Message>) {
+    let mut filtered = incoming
+        .into_iter()
+        .filter(|m| m.conversation_id == room)
+        .peekable();
+    let Some(first) = filtered.next() else {
+        return;
+    };
+
+    // Fast path for a single incoming message (live message or single edit):
+    // avoids allocating a map while keeping a single linear pass.
+    if filtered.peek().is_none() {
+        let mut slot = Some(first);
+        let mut rows_sorted = true;
+        let mut prev_seq = 0u64;
+        let mut has_prev = false;
+        for existing in rows.iter_mut() {
+            if let Some(ref candidate) = slot
+                && existing.id == candidate.id
+            {
+                *existing = slot.take().expect("checked Some");
+            }
+            if has_prev && existing.sequence < prev_seq {
+                rows_sorted = false;
+            }
+            prev_seq = existing.sequence;
+            has_prev = true;
+        }
+        if let Some(fresh) = slot {
+            if !rows_sorted {
+                rows.push(fresh);
+                rows.sort_by_key(|m| m.sequence);
+            } else if rows
+                .last()
+                .is_none_or(|last| fresh.sequence >= last.sequence)
+            {
+                rows.push(fresh);
+            } else {
+                let pos = rows.partition_point(|m| m.sequence <= fresh.sequence);
+                rows.insert(pos, fresh);
+            }
+        } else if !rows_sorted {
+            rows.sort_by_key(|m| m.sequence);
+        }
+        return;
+    }
+
+    // Collect filtered incoming messages once without cloning any IDs.
+    let mut batch: Vec<Message> = Vec::with_capacity(filtered.size_hint().0 + 1);
+    batch.push(first);
+    batch.extend(filtered);
+
+    // Map each incoming ID to its latest index in `batch` (last occurrence wins).
+    let mut latest: std::collections::HashMap<
+        &str,
+        usize,
+        std::hash::BuildHasherDefault<IdHasher>,
+    > = std::collections::HashMap::with_capacity_and_hasher(batch.len(), Default::default());
+    let mut keep = vec![true; batch.len()];
+    for (idx, row) in batch.iter().enumerate() {
+        if let Some(prev) = latest.insert(row.id.as_str(), idx) {
+            keep[prev] = false;
         }
     }
-    rows.sort_by_key(|m| m.sequence);
+
+    // Single read-only scan over `rows` to find matching IDs and check sortedness.
+    let mut updates: Vec<(usize, usize)> = Vec::new();
+    let mut rows_sorted = true;
+    let mut prev_seq = 0u64;
+    let mut has_prev = false;
+    for (row_idx, existing) in rows.iter().enumerate() {
+        let mut seq = existing.sequence;
+        if let Some(&batch_idx) = latest.get(existing.id.as_str()) {
+            updates.push((row_idx, batch_idx));
+            keep[batch_idx] = false;
+            seq = batch[batch_idx].sequence;
+        }
+        if has_prev && seq < prev_seq {
+            rows_sorted = false;
+        }
+        prev_seq = seq;
+        has_prev = true;
+    }
+    drop(latest);
+
+    // Move updated rows into place and collect remaining fresh rows without clones.
+    let mut slots: Vec<Option<Message>> = batch.into_iter().map(Some).collect();
+    for (row_idx, batch_idx) in updates {
+        if let Some(replacement) = slots[batch_idx].take() {
+            rows[row_idx] = replacement;
+        }
+    }
+    let mut fresh: Vec<Message> = slots
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(msg, is_fresh)| is_fresh.then_some(msg).flatten())
+        .collect();
+
+    if fresh.is_empty() {
+        if !rows_sorted {
+            rows.sort_by_key(|m| m.sequence);
+        }
+        return;
+    }
+
+    if !rows_sorted {
+        rows.extend(fresh);
+        rows.sort_by_key(|m| m.sequence);
+        return;
+    }
+
+    fresh.sort_by_key(|m| m.sequence);
+
+    if rows.is_empty() {
+        *rows = fresh;
+        return;
+    }
+
+    let first_existing = rows[0].sequence;
+    let last_existing = rows[rows.len() - 1].sequence;
+    let first_fresh = fresh[0].sequence;
+    let last_fresh = fresh[fresh.len() - 1].sequence;
+
+    if first_fresh >= last_existing {
+        rows.extend(fresh);
+    } else if last_fresh < first_existing {
+        fresh.reserve(rows.len());
+        fresh.append(rows);
+        *rows = fresh;
+    } else {
+        let existing = std::mem::take(rows);
+        let mut merged = Vec::with_capacity(existing.len() + fresh.len());
+        let mut a = existing.into_iter().peekable();
+        let mut b = fresh.into_iter().peekable();
+        while let (Some(left), Some(right)) = (a.peek(), b.peek()) {
+            if left.sequence <= right.sequence {
+                merged.push(a.next().expect("peeked existing row"));
+            } else {
+                merged.push(b.next().expect("peeked fresh row"));
+            }
+        }
+        merged.extend(a);
+        merged.extend(b);
+        *rows = merged;
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -425,5 +584,111 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "early");
         assert_eq!(rows[1].content, "edited");
+    }
+
+    #[test]
+    fn merge_matches_reference_across_prepend_append_interleave_and_edits() {
+        fn naive_merge(rows: &mut Vec<Message>, room: &str, incoming: Vec<Message>) {
+            for row in incoming.into_iter().filter(|m| m.conversation_id == room) {
+                if let Some(old) = rows.iter_mut().find(|m| m.id == row.id) {
+                    *old = row;
+                } else {
+                    rows.push(row);
+                }
+            }
+            rows.sort_by_key(|m| m.sequence);
+        }
+        let make = |id: &str, room: &str, seq: u64, content: &str| Message {
+            id: id.into(),
+            conversation_id: room.into(),
+            sequence: seq,
+            content: content.into(),
+            author: User::default(),
+            created_at: seq as i64,
+            deleted: false,
+            reply_to: None,
+            edited_at: None,
+            mentions: vec![],
+            attachments: vec![],
+            reactions: vec![],
+        };
+        let scenarios: Vec<(Vec<Message>, Vec<Message>)> = vec![
+            // Empty existing + unsorted incoming with duplicates
+            (
+                vec![],
+                vec![
+                    make("b", "c", 20, "v1"),
+                    make("a", "c", 10, "a1"),
+                    make("b", "c", 20, "v2"),
+                    make("x", "other", 5, "ignored"),
+                ],
+            ),
+            // Pagination prepend (all strictly earlier)
+            (
+                (100..150)
+                    .map(|i| make(&format!("m{i}"), "c", i, "old"))
+                    .collect(),
+                (50..100)
+                    .rev()
+                    .map(|i| make(&format!("m{i}"), "c", i, "older"))
+                    .collect(),
+            ),
+            // Live append (single message)
+            (
+                (1..20)
+                    .map(|i| make(&format!("m{i}"), "c", i, "old"))
+                    .collect(),
+                vec![make("m20", "c", 20, "new")],
+            ),
+            // Single out-of-order insert + single in-place edit
+            (
+                vec![make("m1", "c", 10, "a"), make("m3", "c", 30, "c")],
+                vec![make("m2", "c", 20, "b")],
+            ),
+            (
+                vec![make("m1", "c", 10, "a"), make("m2", "c", 20, "b")],
+                vec![make("m1", "c", 10, "a-edited")],
+            ),
+            // Interleaved batch with equal sequences (verifies stability) and edits
+            (
+                vec![
+                    make("e1", "c", 10, "existing-10"),
+                    make("e2", "c", 20, "existing-20"),
+                    make("e3", "c", 30, "existing-30"),
+                ],
+                vec![
+                    make("f1", "c", 10, "fresh-10"),
+                    make("e2", "c", 20, "edited-20"),
+                    make("f2", "c", 25, "fresh-25"),
+                    make("f0", "c", 5, "fresh-5"),
+                    make("f3", "c", 30, "fresh-30"),
+                ],
+            ),
+            // Edge case: edit moves sequence out of order
+            (
+                vec![
+                    make("a", "c", 10, "a"),
+                    make("b", "c", 20, "b"),
+                    make("c", "c", 30, "c"),
+                ],
+                vec![make("a", "c", 25, "a-moved"), make("d", "c", 15, "d")],
+            ),
+        ];
+
+        for (i, (initial, incoming)) in scenarios.into_iter().enumerate() {
+            let mut got = initial.clone();
+            let mut expected = initial;
+            merge(&mut got, "c", incoming.clone());
+            naive_merge(&mut expected, "c", incoming);
+            let got_view: Vec<_> = got
+                .iter()
+                .map(|m| (m.id.as_str(), m.sequence, m.content.as_str()))
+                .collect();
+            let expected_view: Vec<_> = expected
+                .iter()
+                .map(|m| (m.id.as_str(), m.sequence, m.content.as_str()))
+                .collect();
+            assert_eq!(got_view, expected_view, "scenario {i} mismatch");
+        }
     }
 }
