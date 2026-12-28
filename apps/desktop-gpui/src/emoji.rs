@@ -133,63 +133,65 @@ fn offered(item: &Value, server: &str, react: bool) -> bool {
             .as_str()
             .is_none_or(|s| s.is_empty() || s == server)
 }
-impl Desktop {
-    pub fn custom_emoji(&self, code: &str, sz: f32) -> Option<AnyElement> {
-        let row = custom(&self.catalog, code)?;
-        let picture = self.art.get(row["url"].as_str());
-        let Some(im) = picture else {
-            return Some(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(0xb8b5fe))
-                    .child(format!(":{}:", panels::text(row, "label")))
-                    .into_any_element(),
-            );
-        };
-        let edge = if row["kind"] == "sticker" && sz > 45. {
-            144.
-        } else {
-            sz
-        };
-        Some(
-            img(im)
-                .size(px(edge))
-                .object_fit(ObjectFit::Contain)
-                .flex_none()
+pub fn custom_emoji(catalog: &Value, art: &art::Art, code: &str, sz: f32) -> Option<AnyElement> {
+    let row = custom(catalog, code)?;
+    let picture = art.get(row["url"].as_str());
+    let Some(im) = picture else {
+        return Some(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(0xb8b5fe))
+                .child(format!(":{}:", panels::text(row, "label")))
                 .into_any_element(),
-        )
+        );
+    };
+    let edge = if row["kind"] == "sticker" && sz > 45. {
+        144.
+    } else {
+        sz
+    };
+    Some(
+        img(im)
+            .size(px(edge))
+            .object_fit(ObjectFit::Contain)
+            .flex_none()
+            .into_any_element(),
+    )
+}
+pub fn runs(catalog: &Value, s: &str) -> Vec<(std::ops::Range<usize>, Option<&'static Emoji>)> {
+    let mut result = spans(s)
+        .into_iter()
+        .map(|(r, e)| (r, Some(e)))
+        .collect::<Vec<_>>();
+    if !s.contains(":dx-") {
+        return result;
     }
-    pub fn emoji_runs(&self, s: &str) -> Vec<(std::ops::Range<usize>, Option<&'static Emoji>)> {
-        let mut result = spans(s)
-            .into_iter()
-            .map(|(r, e)| (r, Some(e)))
-            .collect::<Vec<_>>();
-        if !s.contains(":dx-") {
-            return result;
+    for (i, _) in s.match_indices(":dx-") {
+        if let Some(key) = s.get(i..i + 41)
+            && custom(catalog, key).is_some()
+        {
+            result.push((i..i + 41, None))
         }
-        for (i, _) in s.match_indices(":dx-") {
-            if let Some(key) = s.get(i..i + 41)
-                && custom(&self.catalog, key).is_some()
-            {
-                result.push((i..i + 41, None))
-            }
+    }
+    result.sort_by_key(|i| i.0.start);
+    let mut end = 0;
+    result.retain(|(range, _)| {
+        if range.start < end {
+            return false;
         }
-        result.sort_by_key(|i| i.0.start);
-        let mut end = 0;
-        result.retain(|(range, _)| {
-            if range.start < end {
-                return false;
-            }
-            end = range.end;
-            true
-        });
-        result
-    }
-    pub fn picker_items(&self, react: bool) -> impl Iterator<Item = &Value> {
-        panels::items(&self.catalog["catalog"])
-            .iter()
-            .filter(move |r| offered(r, &self.server, react))
-    }
+        end = range.end;
+        true
+    });
+    result
+}
+pub fn picker_items<'a>(
+    catalog: &'a Value,
+    server: &'a str,
+    react: bool,
+) -> impl Iterator<Item = &'a Value> {
+    panels::items(&catalog["catalog"])
+        .iter()
+        .filter(move |r| offered(r, server, react))
 }
 #[cfg(test)]
 mod custom_tests {

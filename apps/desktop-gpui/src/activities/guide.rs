@@ -224,83 +224,79 @@ pub(super) fn urgent(v: &Value, remaining: i64) -> bool {
     let seconds = (remaining + 999) / 1000;
     seconds > 0 && seconds <= 10.min(clock_info(v).1 / 3)
 }
-impl Desktop {
-    pub(super) fn guide_panel(&self, key: &str) -> Div {
-        let Some(info) = details(key) else {
-            return div();
-        };
-        let mut d = pane().gap_2().child(
-            row().child(indicator(self.tr(info.tag), VIOLET)).child(
-                div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.tr(info.goal)),
-            ),
-        );
-        for (i, &step) in info.steps.iter().enumerate() {
-            let translated = if key == "ludo"
-                && self.snapshot.me.language.as_deref() == Some("fa-IR")
-            {
-                match i {
-                    0 => {
-                        "برای بیرون آوردن مهره شش بیاورید. مهرهٔ مشخص‌شده یا دکمهٔ آن در بالای صفحه را انتخاب کنید."
-                    }
-                    1 => {
-                        "با شش دوباره تاس می‌اندازید. سه شش پیاپی نوبتتان را می‌سوزاند. ستاره‌ها امن هستند."
-                    }
-                    _ => self.tr(step),
+pub(super) fn panel(key: &str, fa: bool, tr: impl Fn(&'static str) -> &'static str) -> Div {
+    let Some(info) = details(key) else {
+        return div();
+    };
+    let mut d = pane().gap_2().child(
+        row().child(indicator(tr(info.tag), VIOLET)).child(
+            div()
+                .flex_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tr(info.goal)),
+        ),
+    );
+    for (i, &step) in info.steps.iter().enumerate() {
+        let translated = if key == "ludo" && fa {
+            match i {
+                0 => {
+                    "برای بیرون آوردن مهره شش بیاورید. مهرهٔ مشخص‌شده یا دکمهٔ آن در بالای صفحه را انتخاب کنید."
                 }
-            } else {
-                self.tr(step)
-            };
-            d = d.child(
-                row()
-                    .items_start()
-                    .child(
-                        label(format!("{}.", i + 1))
-                            .text_color(rgb(VIOLET))
-                            .w(px(16.)),
-                    )
-                    .child(muted(translated).flex_1()),
-            );
-        }
-        d
-    }
-    pub(super) fn game_countdown(&self, remain: i64) -> Div {
-        let v = &self.panel.data;
-        let (key, duration) = clock_info(v);
-        let fraction = (remain as f32 / (duration as f32 * 1000.)).clamp(0., 1.);
-        let color = if urgent(v, remain) {
-            ROSE
-        } else if my_action(v) {
-            MINT
+                1 => {
+                    "با شش دوباره تاس می‌اندازید. سه شش پیاپی نوبتتان را می‌سوزاند. ستاره‌ها امن هستند."
+                }
+                _ => tr(step),
+            }
         } else {
-            VIOLET
+            tr(step)
         };
-        row()
-            .flex_none()
-            .min_w_0()
-            .child(label(self.tr(key)).truncate())
-            .child(
-                div()
-                    .flex_1()
-                    .rounded_full()
-                    .bg(rgb(0x383c49))
-                    .h(px(4.))
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .w(relative(fraction))
-                            .bg(rgb(color)),
-                    ),
-            )
-            .child(
-                label(pretty_time(remain + 999))
-                    .text_color(rgb(color))
-                    .font_weight(FontWeight::BOLD),
-            )
+        d = d.child(
+            row()
+                .items_start()
+                .child(
+                    label(format!("{}.", i + 1))
+                        .text_color(rgb(VIOLET))
+                        .w(px(16.)),
+                )
+                .child(muted(translated).flex_1()),
+        );
     }
+    d
+}
+
+pub(super) fn countdown(v: &Value, remain: i64, tr: impl Fn(&'static str) -> &'static str) -> Div {
+    let (key, duration) = clock_info(v);
+    let fraction = (remain as f32 / (duration as f32 * 1000.)).clamp(0., 1.);
+    let color = if urgent(v, remain) {
+        ROSE
+    } else if my_action(v) {
+        MINT
+    } else {
+        VIOLET
+    };
+    row()
+        .flex_none()
+        .min_w_0()
+        .child(label(tr(key)).truncate())
+        .child(
+            div()
+                .flex_1()
+                .rounded_full()
+                .bg(rgb(0x383c49))
+                .h(px(4.))
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .w(relative(fraction))
+                        .bg(rgb(color)),
+                ),
+        )
+        .child(
+            label(pretty_time(remain + 999))
+                .text_color(rgb(color))
+                .font_weight(FontWeight::BOLD),
+        )
 }
 #[cfg(test)]
 mod tests {

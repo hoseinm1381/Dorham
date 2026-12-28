@@ -194,4 +194,58 @@ mod tests {
         assert!(feed.jump_to("m3", true, false));
         assert!(!feed.jump_to("missing", true, false));
     }
+
+    #[test]
+    fn feed_handles_large_histories_pagination_edits_and_room_switches() {
+        let mut feed = Feed::new();
+        // Load an initial page of 100 recent messages (seq 9901..=10000).
+        let latest: Vec<Message> = (9901..=10000)
+            .map(|i| msg(&format!("m{i}"), i, "line1\nline2"))
+            .collect();
+        feed.restore(latest, true, true, false);
+        assert_eq!(feed.rows.len(), 100);
+        assert_eq!(feed.list.item_count(), 101); // 1 "Earlier messages" header + 100 rows
+        assert!(feed.at_bottom());
+
+        // Paginate older batches until 10,000 messages are loaded.
+        for batch in (0..99).rev() {
+            let start = batch * 100 + 1;
+            let page: Vec<Message> = (start..start + 100)
+                .map(|i| msg(&format!("m{i}"), i, "older message"))
+                .collect();
+            let prev_rows = feed.rows.len();
+            let prev_header = feed.header_count(true, false);
+            feed.more = batch > 0;
+            crate::model::merge(&mut feed.rows, "c", page);
+            feed.sync_after_merge(prev_rows, prev_header, true, true, false);
+        }
+        assert_eq!(feed.rows.len(), 10_000);
+        assert_eq!(feed.rows[0].sequence, 1);
+        assert_eq!(feed.rows[9999].sequence, 10_000);
+        assert_eq!(feed.list.item_count(), 10_001); // 1 room intro header + 10,000 rows
+
+        // Edit and mark deleted in-place without drifting item count.
+        let mut edited = msg("m5000", 5000, "edited\nmultiline\nmessage");
+        edited.edited_at = Some(12345);
+        feed.merge_rows("c", vec![edited], false, true, false);
+        assert_eq!(feed.rows[4999].content, "edited\nmultiline\nmessage");
+        assert_eq!(feed.list.item_count(), 10_001);
+
+        let mut deleted = msg("m5001", 5001, "");
+        deleted.deleted = true;
+        feed.merge_rows("c", vec![deleted], false, true, false);
+        assert!(feed.rows[5000].deleted);
+        assert_eq!(feed.list.item_count(), 10_001);
+
+        // Jump to middle and head messages.
+        assert!(feed.jump_to("m5000", true, false));
+        assert!(feed.jump_to("m1", true, false));
+        assert!(!feed.jump_to("nonexistent", true, false));
+
+        // Switch rooms cleanly resets list state.
+        feed.clear(true, true, false);
+        assert!(feed.rows.is_empty());
+        assert!(feed.loading);
+        assert_eq!(feed.list.item_count(), 1); // loading header
+    }
 }

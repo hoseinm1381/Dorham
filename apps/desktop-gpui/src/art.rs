@@ -150,10 +150,8 @@ impl Art {
         );
         None
     }
-}
-impl Desktop {
-    pub fn portrait(&self, user: &User, size: f32, online: bool) -> Div {
-        let radius = px(if self.legacy {
+    pub fn portrait(&self, user: &User, size: f32, online: bool, legacy: bool) -> Div {
+        let radius = px(if legacy {
             (size * 0.32).min(16.)
         } else {
             size / 2.
@@ -171,7 +169,7 @@ impl Desktop {
             .rounded(radius)
             .font_weight(FontWeight::BOLD)
             .text_size(px((size * 0.35).clamp(10., 22.)));
-        if let Some(pic) = self.art.get(user.avatar.as_deref()) {
+        if let Some(pic) = self.get(user.avatar.as_deref()) {
             d = d.child(
                 img(pic)
                     .size_full()
@@ -187,7 +185,7 @@ impl Desktop {
                     .to_uppercase(),
             );
         }
-        if let Some(frame) = self.art.get(user.profile_frame.as_deref()) {
+        if let Some(frame) = self.get(user.profile_frame.as_deref()) {
             d = d.child(
                 img(frame)
                     .absolute()
@@ -196,7 +194,7 @@ impl Desktop {
                     .size(px(size * 1.2)),
             );
         }
-        if let Some(badge) = self.art.get(user.profile_badge.as_deref()) {
+        if let Some(badge) = self.get(user.profile_badge.as_deref()) {
             d = d.child(
                 img(badge)
                     .absolute()
@@ -220,7 +218,7 @@ impl Desktop {
                         "idle" => 0xffbc48,
                         "busy" => 0xf65358,
                         _ => {
-                            if self.legacy {
+                            if legacy {
                                 0x7ce3bf
                             } else {
                                 0x22a95b

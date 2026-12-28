@@ -211,6 +211,9 @@ impl Desktop {
     pub(crate) fn has_current_room(&self) -> bool {
         self.rooms.iter().any(|r| r.id == self.current)
     }
+    pub fn portrait(&self, user: &User, size: f32, online: bool) -> Div {
+        self.art.portrait(user, size, online, self.legacy)
+    }
     fn render_feed_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let room = self.rooms.iter().find(|r| r.id == self.current);
         let header = self

@@ -590,11 +590,16 @@ impl Desktop {
                     .child(self.tr(g.help)),
             ),
         );
-        d = d
-            .child(p.toggle("help", self.tr("How to play"), cx))
-            .when(p.choices["help"] == true, |d| {
-                d.child(self.guide_panel(g.key))
-            });
+        d = d.child(p.toggle("help", self.tr("How to play"), cx)).when(
+            p.choices["help"] == true,
+            |d| {
+                d.child(guide::panel(
+                    g.key,
+                    self.snapshot.me.language.as_deref() == Some("fa-IR"),
+                    |s| self.tr(s),
+                ))
+            },
+        );
         if g.key == "chess" {
             d=d.child(label(self.tr("Opponent"))).child(p.select("opponent",&[("people",self.tr("Open seat")),("Easy",self.tr("Easy AI")),("Medium",self.tr("Medium AI")),("Hard",self.tr("Hard AI"))],cx))
                 .child(label(self.tr("Game mode"))).child(p.select("mode",&[("standard",self.tr("Standard")),("elixer","Elixer")],cx))
@@ -1108,10 +1113,14 @@ impl Desktop {
             ))
         }
         if !done && (paused || number(v, "deadline") > 0) {
-            d = d.child(self.game_countdown(remain))
+            d = d.child(guide::countdown(&self.panel.data, remain, |s| self.tr(s)))
         }
         if p.choices["help"] == true {
-            d = d.child(self.guide_panel(kind))
+            d = d.child(guide::panel(
+                kind,
+                self.snapshot.me.language.as_deref() == Some("fa-IR"),
+                |s| self.tr(s),
+            ))
         } else if waiting {
             d = d.child(muted(self.tr(meta.help)))
         }

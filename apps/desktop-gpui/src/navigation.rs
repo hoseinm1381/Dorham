@@ -888,7 +888,10 @@ impl Desktop {
                         ),
                     );
                 }
-                if self.picker_items(page == React).next().is_some() {
+                if emoji::picker_items(&self.catalog, &self.server, page == React)
+                    .next()
+                    .is_some()
+                {
                     categories = categories.child(
                         chip(
                             "cat-custom",
@@ -960,7 +963,9 @@ impl Desktop {
                     )
                 }
                 if s.category.is_empty() || s.category == "custom" {
-                    for (idx, item) in self.picker_items(page == React).enumerate() {
+                    for (idx, item) in
+                        emoji::picker_items(&self.catalog, &self.server, page == React).enumerate()
+                    {
                         let terms = norm(&format!(
                             "{} {}",
                             panels::text(item, "label"),
@@ -970,7 +975,9 @@ impl Desktop {
                             continue;
                         }
                         let code = format!(":dx-{}:", panels::text(item, "id"));
-                        let Some(picture) = self.custom_emoji(&code, 32.) else {
+                        let Some(picture) =
+                            emoji::custom_emoji(&self.catalog, &self.art, &code, 32.)
+                        else {
                             continue;
                         };
                         let usable = item["usable"] == true;
@@ -1121,7 +1128,7 @@ impl Desktop {
     pub fn reaction_image(&self, code: &str, sz: f32) -> AnyElement {
         if let Some(em) = emoji::find(code) {
             em.render(sz)
-        } else if let Some(pic) = self.custom_emoji(code, sz) {
+        } else if let Some(pic) = emoji::custom_emoji(&self.catalog, &self.art, code, sz) {
             pic
         } else {
             div()
