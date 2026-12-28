@@ -88,7 +88,7 @@ export function config(overrides: Partial<TestBackendConfig> = {}): TestBackendC
     screenMaxFrameRate: 30,
     standardShareSlots: 2,
     trustedProxies: [],
-    guestsEnabled: false,
+    guestsEnabled: true,
     maxGuests: 16,
     attachmentDir: path.join(dataDir, 'attachments'),
     attachmentBudgetMiB: 256,

@@ -18,11 +18,11 @@ it('announces cold startup only to current undeafened voice epochs, before speec
     await expect.poll(() => loading[1].length).toBe(1); expect(loading.map(x => x.length)).toEqual([1,1,0,0]); expect(speech[1]).toHaveLength(0);
     expect(loading[1][0]).toMatchObject({ id: sent.payload.id, channelId: voice.id, userId: a.id });
     await h.api(a, '/messages', body); expect(generate).toBe(1);
-    release(); await expect.poll(() => speech[1].length).toBe(1); expect(speech.map(x => x.length)).toEqual([1,1,0,0]);
+    release(); await expect.poll(() => speech[1].length, { timeout: 5000 }).toBe(1); expect(speech.map(x => x.length)).toEqual([1,1,0,0]);
     cold = false;
     // Use another authorized sender rather than waiting out a per-user cooldown.
     await h.api(b, '/messages', { conversationId: chat.conversationId, content: 'warm speech', tts: true }); await expect.poll(() => generate).toBe(2); release();
-    await expect.poll(() => speech[0].length).toBe(2); expect(loading.map(x => x.length)).toEqual([1,1,0,0]);
+    await expect.poll(() => speech[0].length, { timeout: 5000 }).toBe(2); expect(loading.map(x => x.length)).toEqual([1,1,0,0]);
   } finally { await h.close(); }
 });
 

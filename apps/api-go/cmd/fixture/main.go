@@ -9,14 +9,18 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -67,7 +71,36 @@ func main() {
 	defer a.Close()
 	controls := backend.NewFixtureControls(a)
 	defer controls.Close()
-	if os.Getenv("DORHAM_TTS_FIXTURE") == "1" {
+	var ttsLoadingMu sync.Mutex
+	ttsLoading := map[string]func(){}
+	var ttsSeq atomic.Int64
+	if cbURL := os.Getenv("DORHAM_TTS_CALLBACK_URL"); strings.HasPrefix(cbURL, "http://127.0.0.1:") {
+		a.Media.SetSpeechSynthesizer(func(text string, cold func()) ([]byte, error) {
+			id := strconv.FormatInt(ttsSeq.Add(1), 10)
+			ttsLoadingMu.Lock()
+			ttsLoading[id] = cold
+			ttsLoadingMu.Unlock()
+			defer func() {
+				ttsLoadingMu.Lock()
+				delete(ttsLoading, id)
+				ttsLoadingMu.Unlock()
+			}()
+			payload, _ := json.Marshal(map[string]string{"id": id, "text": text})
+			resp, err := http.Post(cbURL, "application/json", bytes.NewReader(payload))
+			if err != nil {
+				return nil, err
+			}
+			defer resp.Body.Close()
+			data, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, err
+			}
+			if resp.StatusCode != 200 {
+				return nil, fmt.Errorf("fixture tts callback failed: %d", resp.StatusCode)
+			}
+			return data, nil
+		})
+	} else if os.Getenv("DORHAM_TTS_FIXTURE") == "1" {
 		a.Media.SetSpeechProgressSynthesizer(func(text string, cold func(), progress func(int)) ([]byte, error) {
 			if os.Getenv("DORHAM_TTS_LOADING_FIXTURE") == "1" {
 				cold()
@@ -87,6 +120,15 @@ func main() {
 			backend.Fail(403, "FIXTURE", "Loopback required")
 		}
 		switch backend.Str(r.Body, "op") {
+		case "tts.loading":
+			id := backend.Str(r.Body, "id")
+			ttsLoadingMu.Lock()
+			fn := ttsLoading[id]
+			ttsLoadingMu.Unlock()
+			if fn != nil {
+				fn()
+			}
+			return backend.M{"success": true}
 		case "control":
 			return controls.Handle(r.Body)
 		case "db.all":

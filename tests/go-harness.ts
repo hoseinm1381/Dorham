@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -19,7 +20,7 @@ export interface GoAppOptions {
   [key: string]: unknown;
 }
 
-export async function createGoApp(c: TestBackendConfig, _options?: GoAppOptions) {
+export async function createGoApp(c: TestBackendConfig, options?: GoAppOptions) {
   const defaultBin = path.resolve('apps/api-go/dist', `dorham-fixture${process.platform === 'win32' ? '.exe' : ''}`);
   const fixtureBin = path.resolve(process.env.DORHAM_GO_FIXTURE_BINARY || defaultBin);
   if (!existsSync(fixtureBin)) {
@@ -31,10 +32,46 @@ export async function createGoApp(c: TestBackendConfig, _options?: GoAppOptions)
   const env: NodeJS.ProcessEnv={...process.env,NODE_ENV:'test',DORHAM_FIXTURE_NONCE:nonce};
   for(const [key,value] of Object.entries(c)){ if(keys[key])env[keys[key]]=Array.isArray(value)?value.join(','):String(value); }
   env.SERVER_PORT='3001'; env.DORHAM_FIXTURE_PORT='0';
+  let ttsCallbackServer: Server | null = null;
+  let fixtureRawRpc: ((op: string, body?: Record<string, unknown>) => Promise<unknown>) | null = null;
+  if (options?.ttsSynthesize) {
+    const synthesize = options.ttsSynthesize;
+    const cbPath = '/' + randomUUID();
+    ttsCallbackServer = createServer((req, res) => {
+      if (req.method !== 'POST' || req.url !== cbPath) { res.statusCode = 404; res.end(); return; }
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      req.on('end', () => {
+        void (async () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id: string; text: string };
+            const audio = await synthesize(parsed.text, async () => {
+              await fixtureRawRpc?.('tts.loading', { id: parsed.id });
+            });
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/octet-stream');
+            res.end(audio);
+          } catch (cause) {
+            res.statusCode = 500;
+            res.end(cause instanceof Error ? cause.message : 'tts callback failed');
+          }
+        })();
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      ttsCallbackServer!.once('error', reject);
+      ttsCallbackServer!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = ttsCallbackServer.address();
+    if (addr && typeof addr !== 'string') {
+      env.DORHAM_TTS_CALLBACK_URL = `http://127.0.0.1:${addr.port}${cbPath}`;
+    }
+  }
   const child=spawn(fixtureBin,[],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
   let output='',errors=''; child.stderr.on('data',data=>{errors+=String(data)});
   const url=await new Promise<string>((resolve,reject)=>{const timeout=setTimeout(()=>reject(Error('Go fixture startup timeout '+errors)),15000);child.once('exit',code=>{clearTimeout(timeout);reject(Error(`Go fixture exited ${code}: ${errors}`))});child.stdout.on('data',data=>{output+=String(data);const line=output.split('\n').find(line=>line.startsWith('{'));if(line){try{const result=JSON.parse(line);if(result.fixtureURL){clearTimeout(timeout);resolve(result.fixtureURL)}}catch{/* incomplete stdout */}}});});
   const rawRpc=async(op:string,body:Record<string,unknown>={})=>{const response=await fetch(url+'/__fixture/'+nonce,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,...body})});const result=await response.json();if(!response.ok)throw Error(JSON.stringify(result));return result;};
+  fixtureRawRpc = rawRpc;
   const epoch=Date.now(), monotonic=performance.now();
   let pending:Promise<unknown>=Promise.resolve(), syncQueue:Promise<void>=Promise.resolve();
   const online=new Set<string>(), serverSockets=new Map<string,unknown>();
@@ -63,7 +100,7 @@ export async function createGoApp(c: TestBackendConfig, _options?: GoAppOptions)
   const rpc=async(op:string,body:Record<string,unknown>={})=>{await synchronize();return rawRpc(op,body)};
   const preCloseHooks: Array<() => Promise<void> | void> = [];
   let closed=false;
-  const close=async()=>{if(closed)return;closed=true;for(const hook of preCloseHooks)await Promise.resolve(hook()).catch(()=>{});synchronizers.delete(url);await pending.catch(()=>{});await rawRpc('control',{action:'db.rollback'}).catch(()=>{});await rawRpc('shutdown').catch(()=>{});await new Promise<void>(resolve=>{if(child.exitCode!==null)return resolve();const timeout=setTimeout(()=>child.kill(),3000);child.once('exit',()=>{clearTimeout(timeout);resolve()})});};
+  const close=async()=>{if(closed)return;closed=true;for(const hook of preCloseHooks)await Promise.resolve(hook()).catch(()=>{});synchronizers.delete(url);await pending.catch(()=>{});await rawRpc('control',{action:'db.rollback'}).catch(()=>{});await rawRpc('shutdown').catch(()=>{});if(ttsCallbackServer){await new Promise<void>(resolve=>ttsCallbackServer!.close(()=>resolve()));ttsCallbackServer=null;}await new Promise<void>(resolve=>{if(child.exitCode!==null)return resolve();const timeout=setTimeout(()=>child.kill(),3000);child.once('exit',()=>{clearTimeout(timeout);resolve()})});};
   const inject=async(options: {method?:string;url:string;headers?:Record<string,unknown>;payload?:unknown})=>{await synchronize();const headers=Object.fromEntries(Object.entries(options.headers||{}).map(([key,value])=>[key,String(value)]));let body: BodyInit|undefined;if(options.payload!==undefined){if(Buffer.isBuffer(options.payload)||typeof options.payload==='string')body=options.payload as BodyInit;else{headers['Content-Type']='application/json';body=JSON.stringify(options.payload)}}const response=await fetch(url+options.url,{method:options.method||'GET',headers,body});const rawPayload=Buffer.from(await response.arrayBuffer());const content=rawPayload.toString();const cookies=response.headers.getSetCookie().map(raw=>{const [entry,...attributes]=raw.split(';').map(value=>value.trim()), separator=entry.indexOf('=');const parsed:Record<string,unknown>={name:entry.slice(0,separator),value:entry.slice(separator+1)};for(const attribute of attributes){const [name,value]=attribute.split('=');parsed[name.toLowerCase()==='httponly'?'httpOnly':name.toLowerCase()==='max-age'?'maxAge':name.toLowerCase()]=value??true}return parsed});return {statusCode:response.status,headers:Object.fromEntries(response.headers),cookies,body:content,payload:content,rawPayload,json:()=>JSON.parse(content)};};
   const dbBase={one:async(query:string,args:unknown[]=[]) => (await rpc('db.one',{query,args})).value ?? undefined,all:(query:string,args:unknown[]=[])=>rpc('db.all',{query,args}),run:(query:string,args:unknown[]=[])=>rpc('db.run',{query,args}),backup:(destination:string)=>rpc('db.backup',{destination}),dialect:'sqlite',close};
   const db: typeof dbBase & { transaction: <T>(fn: (connection: typeof dbBase) => Promise<T>) => Promise<T> } = {
