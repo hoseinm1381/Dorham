@@ -1,13 +1,16 @@
 //! Native screen surfaces, stream controls, audience and the Windows source chooser.
 use super::*;
 mod assist;
+mod interaction;
 mod levels;
 mod mini;
+mod picker;
 mod quality;
+mod surface;
 use crate::{
-    broadcast::{self, Command as Share, Frame},
+    broadcast::{self, Command as Share},
     call_ui::control,
-    capture::{self, AudioScope, Kind, Selection, Settings, Source, preview::Batch},
+    capture::{self, AudioScope, Kind, Selection, Settings, Source},
     visual::{icon, label},
     voice::Action,
 };
@@ -17,6 +20,7 @@ use levels::{
     GAIN, OUTPUT, level_limit, level_step, read_level, slider_fraction, volume_from_x, write_level,
 };
 use mini::Mini;
+use picker::Picker;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -25,6 +29,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use surface::{Surface, fitted, normalized};
 
 #[derive(Default)]
 pub struct Screens {
@@ -100,282 +105,6 @@ fn initial_sound(kind: Kind, available: bool) -> AudioScope {
     }
 }
 
-struct Picker {
-    advanced: bool,
-    window_sound: AudioScope,
-    items: Vec<Source>,
-    tab: Kind,
-    page: usize,
-    chosen: Option<Source>,
-    quality: Settings,
-    bandwidth: u64,
-    sound: AudioScope,
-    batch: Option<Batch>,
-    images: HashMap<String, Arc<RenderImage>>,
-    error: String,
-    still: bool,
-}
-impl Picker {
-    fn page_items(&self) -> Vec<&Source> {
-        self.items
-            .iter()
-            .filter(|s| s.kind == self.tab)
-            .skip(self.page * capture::preview::MAX_SOURCES)
-            .take(capture::preview::MAX_SOURCES)
-            .collect()
-    }
-    fn reset(&mut self, cx: &mut App, w: &mut Window) {
-        self.batch.take();
-        for (_, frame) in self.images.drain() {
-            cx.drop_image(frame, Some(w))
-        }
-        self.error.clear();
-        let sources = self.page_items();
-        if sources.is_empty() {
-            return;
-        }
-        let result = capture::helper("CaptureVideo.exe")
-            .and_then(|exe| Ok(Batch::start(&exe, &sources, 0)?));
-        match result {
-            Ok(b) => self.batch = Some(b),
-            Err(e) => self.error = e.to_string(),
-        }
-    }
-    fn tick(&mut self, w: &mut Window, cx: &mut App) -> bool {
-        let Some(batch) = &self.batch else {
-            return false;
-        };
-        if !batch.matches(&self.page_items(), 0) {
-            return false;
-        }
-        let mut changed = false;
-        for (id, url) in batch.frames() {
-            let Some(url) = url else { continue };
-            let Some((_, body)) = url.split_once(',') else {
-                continue;
-            };
-            let Ok(bytes) = STANDARD.decode(body) else {
-                continue;
-            };
-            if bytes.len() < 54 || &bytes[..2] != b"BM" {
-                continue;
-            }
-            let width = u32::from_le_bytes(bytes[18..22].try_into().unwrap());
-            let height = i32::from_le_bytes(bytes[22..26].try_into().unwrap()).unsigned_abs();
-            if width > 192 || height > 108 {
-                continue;
-            }
-            if let Some(mut buf) = image::RgbaImage::from_raw(width, height, bytes[54..].to_vec()) {
-                for p in buf.pixels_mut() {
-                    p[3] = 255
-                }
-                let image = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
-                if let Some(old) = self.images.insert(id, image) {
-                    cx.drop_image(old, Some(w))
-                }
-                changed = true
-            }
-        }
-        changed
-    }
-}
-/// Image bounds in device-independent units. Letterbox bars do not take clicks.
-fn fitted(b: Bounds<Pixels>, w: u32, h: u32, fill: bool) -> Bounds<Pixels> {
-    let sx = f32::from(b.size.width) / w.max(1) as f32;
-    let sy = f32::from(b.size.height) / h.max(1) as f32;
-    let k = if fill { sx.max(sy) } else { sx.min(sy) };
-    let size = size(px(w as f32 * k), px(h as f32 * k));
-    Bounds {
-        origin: b.origin
-            + point(
-                (b.size.width - size.width) * 0.5,
-                (b.size.height - size.height) * 0.5,
-            ),
-        size,
-    }
-}
-fn normalized(area: Bounds<Pixels>, p: Point<Pixels>) -> Option<(u32, u32)> {
-    if !area.contains(&p) || area.size.width <= px(0.) || area.size.height <= px(0.) {
-        return None;
-    }
-    let offset = p - area.origin;
-    Some((
-        (offset.x / area.size.width * 10000.).round() as u32,
-        (offset.y / area.size.height * 10000.).round() as u32,
-    ))
-}
-mod interaction;
-
-#[derive(Clone)]
-struct Surface {
-    interaction: interaction::VideoInput,
-    owner: WeakEntity<Desktop>,
-    connecting: &'static str,
-    delayed: &'static str,
-    interrupted: &'static str,
-    last_frame: Instant,
-    stalled: bool,
-    pointer: &'static str,
-    frame: Option<Frame>,
-    lease: String,
-    marker: Option<(Value, Instant)>,
-    point: bool,
-    fill: bool,
-    allow: bool,
-    area: Rc<Cell<Bounds<Pixels>>>,
-}
-impl Render for Surface {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut layer = div()
-            .id("live-video")
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .bg(rgb(0x08090b))
-            .flex()
-            .items_center()
-            .justify_center();
-        let Some(frame) = &self.frame else {
-            return layer.child(label(if self.stalled {
-                self.delayed
-            } else {
-                self.connecting
-            }));
-        };
-        let area = self.area.clone();
-        let fill = self.fill;
-        let (w, h) = (frame.w, frame.h);
-        let remote = self.has_control(cx);
-        if !remote || self.stalled || !window.is_window_active() {
-            self.interaction.disarm();
-        }
-        layer = layer
-            .child(img(frame.image.clone()).size_full().object_fit(if fill {
-                ObjectFit::Cover
-            } else {
-                ObjectFit::Contain
-            }))
-            .child(
-                canvas(
-                    move |b, _, _| area.set(fitted(b, w, h, fill)),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .when_some(self.keyboard_indicator(window, cx), |d, badge| {
-                d.child(badge)
-            })
-            .when(self.point && self.allow && !remote, |d| {
-                d.cursor_crosshair()
-            })
-            .when(remote, |d| {
-                d.track_focus(&self.interaction.focus)
-                    .cursor_crosshair()
-                    .on_mouse_down_out(cx.listener(|v, _: &MouseDownEvent, _, cx| {
-                        v.interaction.disarm();
-                        cx.notify();
-                    }))
-                    .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, w, cx| {
-                        v.send_position("move", e.position, None, w, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|v, e: &MouseDownEvent, w, cx| {
-                            cx.stop_propagation();
-                            v.send_position("right", e.position, None, w, cx);
-                        }),
-                    )
-                    .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| {
-                        if !e.modifiers.modified() && normalized(v.area.get(), e.position).is_some()
-                        {
-                            cx.stop_propagation();
-                            v.send_position("scroll", e.position, Some(e.delta), w, cx);
-                        }
-                    }))
-            })
-            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
-                if remote {
-                    cx.stop_propagation();
-                    if !matches!(e, ClickEvent::Keyboard(_)) && !e.is_right_click() {
-                        v.send_position("click", e.position(), None, w, cx);
-                    }
-                    return;
-                }
-                if !v.allow || !v.point {
-                    return;
-                }
-                cx.stop_propagation();
-                if let Some((x, y)) = normalized(v.area.get(), e.position()) {
-                    let _ = v.owner.update(cx, |d, _| {
-                        d.rpc(
-                            "share:point",
-                            "share:pointer",
-                            json!({"leaseId":v.lease,"x":x,"y":y}),
-                        )
-                    });
-                }
-            }));
-        if self.stalled {
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .bottom(px(42.))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgba(0x10121be0))
-                    .text_color(rgb(0xffcc88))
-                    .text_size(px(12.))
-                    .child(self.interrupted),
-            );
-        }
-        if let Some((event, at)) = &self.marker
-            && at.elapsed() < Duration::from_millis(2100)
-        {
-            let bounds = self.area.get();
-            let x = (event["x"].as_u64().unwrap_or_default() as f32) / 10000.;
-            let y = (event["y"].as_u64().unwrap_or_default() as f32) / 10000.;
-            // Use the fitted rectangle so a viewer with a different aspect
-            // ratio sees the marker over exactly the same part of the frame.
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .left(relative(0.5))
-                    .top(relative(0.5))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(bounds.size.width * (x - 0.5) - px(8.))
-                            .top(bounds.size.height * (y - 0.5) - px(8.))
-                            .child(
-                                div()
-                                    .size(px(16.))
-                                    .rounded_full()
-                                    .border_2()
-                                    .border_color(rgb(0xffffff))
-                                    .bg(rgb(0xfd5b64)),
-                            )
-                            .child(
-                                div()
-                                    .mt_1()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .whitespace_nowrap()
-                                    .text_size(px(11.))
-                                    .bg(rgb(0xab3246))
-                                    .text_color(rgb(0xffffff))
-                                    .child(
-                                        event["name"].as_str().unwrap_or(self.pointer).to_string(),
-                                    ),
-                            ),
-                    ),
-            )
-        }
-        layer
-    }
-}
 fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -777,10 +506,8 @@ impl Desktop {
     }
 
     pub fn close_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.screens.pick.take() {
-            for (_, image) in p.images {
-                cx.drop_image(image, Some(w))
-            }
+        if let Some(mut p) = self.screens.pick.take() {
+            p.drop_images(w, cx);
         }
     }
     pub fn open_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1062,7 +789,9 @@ impl Desktop {
         self.screens.pick.is_some()
     }
     pub fn picker(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let p = self.screens.pick.as_ref().unwrap();
+        let Some(p) = self.screens.pick.as_ref() else {
+            return div().id("share-picker");
+        };
         let running = self.rt.sending.is_some();
         let short = self.viewport.height < px(580.);
         let mut tabs = div().flex().items_center().gap_2();

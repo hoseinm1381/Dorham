@@ -497,6 +497,7 @@ impl Desktop {
                     h.stop()
                 };
                 self.rt = Default::default();
+                self.close_picker(w, cx);
                 self.screen_sync(w, cx);
                 self.screens = Default::default();
                 self.local.reset();
