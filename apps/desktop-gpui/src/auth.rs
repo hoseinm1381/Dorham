@@ -129,7 +129,39 @@ pub fn entry(label: &str, input: &Entity<InputState>) -> Div {
                 .child(Input::new(input).appearance(false)),
         )
 }
+fn should_notify_tick(
+    typing_changed: bool,
+    connecting: bool,
+    window_hidden: bool,
+    whole_second: bool,
+    connection_panel: bool,
+    in_call: bool,
+    visible_voice_timer: bool,
+) -> bool {
+    if typing_changed || connecting {
+        return true;
+    }
+    if window_hidden || !whole_second {
+        return false;
+    }
+    connection_panel || in_call || visible_voice_timer
+}
+
 impl Desktop {
+    fn has_visible_voice_timer(&self) -> bool {
+        if self.server.is_empty() || self.rt.directory.is_empty() {
+            return false;
+        }
+        self.rt.directory.iter().any(|r| {
+            r["startedAt"].as_i64().is_some_and(|n| n > 0)
+                && r["channelId"].as_str().is_some_and(|cid| {
+                    self.snapshot
+                        .channels
+                        .iter()
+                        .any(|c| c.id == cid && c.server_id == self.server)
+                })
+        })
+    }
     pub(crate) fn clear_access_inputs(&self, w: &mut Window, cx: &mut Context<Self>) {
         for input in [
             &self.access.invite,
@@ -143,10 +175,13 @@ impl Desktop {
     }
     pub fn timer(w: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(w, async move |this, cx| {
+            let mut tick: u64 = 0;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
+                tick = tick.wrapping_add(1);
+                let whole_second = tick.is_multiple_of(2);
                 if this
                     .update_in(cx, |v, w, cx| {
                         v.drive_outbox(cx);
@@ -161,12 +196,15 @@ impl Desktop {
                         let typing = v.rt.typing.len();
                         v.rt.typing
                             .retain(|_, t| t.elapsed() < Duration::from_secs(5));
-                        if typing != v.rt.typing.len()
-                            || v.panel.kind == "connection"
-                            || v.access.started.is_some()
-                            || !v.rt.directory.is_empty()
-                            || v.rt.call.active()
-                        {
+                        if should_notify_tick(
+                            typing != v.rt.typing.len(),
+                            v.access.started.is_some(),
+                            v.windows.window_hidden(),
+                            whole_second,
+                            v.panel.kind == "connection",
+                            v.rt.call.active(),
+                            v.has_visible_voice_timer(),
+                        ) {
                             cx.notify()
                         }
                     })
@@ -646,7 +684,7 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Reminder, invite_code};
+    use super::{Reminder, invite_code, should_notify_tick};
     #[test]
     fn recovery_asks_once_after_guest_or_offline_gate_and_ignores_stale_status() {
         let mut r = Reminder::Unchecked;
@@ -668,5 +706,36 @@ mod tests {
     fn accepts_full_invites() {
         assert_eq!(invite_code("https://example.test/?invite=abcd"), "abcd");
         assert_eq!(invite_code("abc"), "abc")
+    }
+    #[test]
+    fn timer_skips_hidden_and_half_second_clock_redraws() {
+        // Immediate notifications for typing expiry or active connection progress.
+        assert!(should_notify_tick(
+            true, false, true, false, false, false, false
+        ));
+        assert!(should_notify_tick(
+            false, true, true, false, false, false, false
+        ));
+        // Hidden/minimized window suppresses periodic clock redraws.
+        assert!(!should_notify_tick(
+            false, false, true, true, true, true, true
+        ));
+        // Half-second ticks skip 1-second clocks.
+        assert!(!should_notify_tick(
+            false, false, false, false, true, true, true
+        ));
+        // Whole-second visible ticks notify only when a clock is visible.
+        assert!(!should_notify_tick(
+            false, false, false, true, false, false, false
+        ));
+        assert!(should_notify_tick(
+            false, false, false, true, true, false, false
+        ));
+        assert!(should_notify_tick(
+            false, false, false, true, false, true, false
+        ));
+        assert!(should_notify_tick(
+            false, false, false, true, false, false, true
+        ));
     }
 }

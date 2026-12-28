@@ -414,7 +414,9 @@ impl Desktop {
             }
             Event::Members(id, members) if self.server == id => self.members = members,
             Event::Artwork(origin, path, image) if self.origin == origin => {
-                self.art.accept(&path, image)
+                if !self.art.accept(&path, image) {
+                    return;
+                }
             }
             Event::Profile(vault, origin, username, restoring) => {
                 if restoring && self.origin.is_empty() {

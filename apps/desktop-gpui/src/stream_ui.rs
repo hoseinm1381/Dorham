@@ -488,7 +488,11 @@ impl Desktop {
             self.exercise_capture(w, cx)
         }
         if !self.rt.call.active() {
-            return 250;
+            return if self.screens.pick.is_some() || self.screens.cinema.is_some() {
+                250
+            } else {
+                500
+            };
         }
         let watching =
             !self.rt.call.watching.is_empty() || self.screens.preview && self.rt.sending.is_some();

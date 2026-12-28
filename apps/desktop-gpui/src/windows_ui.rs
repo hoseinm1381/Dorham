@@ -186,6 +186,21 @@ pub struct Integration {
     warning: String,
 }
 impl Integration {
+    pub fn window_hidden(&self) -> bool {
+        if self.guard.tray.load(Ordering::Acquire) {
+            return true;
+        }
+        let hwnd = self.guard.main.load(Ordering::Acquire) as windows_sys::Win32::Foundation::HWND;
+        if hwnd.is_null() {
+            return false;
+        }
+        // SAFETY: `hwnd` was stored from the process's own main GPUI window;
+        // Win32 `IsIconic` and `IsWindowVisible` return 0 safely if the handle is no longer valid.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) != 0
+                || windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) == 0
+        }
+    }
     pub fn start(w: &mut Window, cx: &mut Context<Desktop>) -> Self {
         // The candidate packager requires this exact versioned marker as
         // well as the PE version resource and the embedded public feed key.

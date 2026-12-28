@@ -111,12 +111,15 @@ impl Art {
             ..Default::default()
         }
     }
-    pub fn accept(&self, path: &str, image: Option<Picture>) {
+    pub fn accept(&self, path: &str, image: Option<Picture>) -> bool {
+        let loaded = image.is_some();
         if let Some(slot) = self.entries.borrow_mut().get_mut(path) {
-            if image.is_some() || slot.image.is_none() {
-                slot.image = image
+            if loaded || slot.image.is_none() {
+                slot.image = image;
+                return loaded;
             }
         }
+        false
     }
     pub fn get(&self, source: Option<&str>) -> Option<Picture> {
         let path = source.filter(|s| valid(s))?;
