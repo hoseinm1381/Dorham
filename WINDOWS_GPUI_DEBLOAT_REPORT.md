@@ -323,5 +323,41 @@ Workload: Prepending 100 distinct messages into existing histories of size `N` (
 - LiveKit SFU (`livekit-server.exe`) and GUI window (`verify.mjs --window` / `--media`) runs and live GPU frame-time / GUI app RAM profiling were not executed.
 - **Updated Honest Self-Assessment:** **~8.4 / 10** — all core unbounded queues (`wire`, `voice`, `worker`, `windows_ui`) are now bounded with verified backpressure/cancellation, `cutoff` leak and detached `connecting` task on stop and `Art` logout threads are fixed with deterministic tests, and **213/213** release unit + live Go-server integration tests pass cleanly.
 
+---
+
+## 19. Mandatory Concurrency Correctness Pass (`20579856..cdd3ce61`)
+
+### Additional Commits
+| Commit | Description |
+| :--- | :--- |
+| `cdd3ce61` | `fix(desktop-gpui): guarantee critical voice command delivery and bounded FIFO Outbox without task spawning` |
+
+### Root Causes & Production Fixes (`apps/desktop-gpui/src/voice.rs`)
+1. **Priority `CommandQueue` (fixes critical command loss under saturation):**
+   - Replaced the single bounded `mpsc::channel(256)` in `Live` with a lock-minimal, non-blocking `CommandQueue` (`Mutex<CommandState>` + `tokio::sync::Notify`) containing dedicated O(1) priority slots for `Stop`, `SafetyMute`, `Leave`, `Controls`, and `MicMode` alongside a `256`-capped `VecDeque` for ordinary commands.
+   - `cutoff.hold()` / `cutoff.release()` are tracked 1:1 with each critical slot (no double-holds on coalescing, no leaks on queue close, immediate mute interlock on `SafetyMute`/`Leave`/`Stop`).
+2. **Single-Drainer Bounded FIFO `Outbox` (fixes 4,000-task explosion and `[1025, 1024]` reordering):**
+   - Replaced per-overflow `tokio::spawn` in `Out::send` with a single persistent drainer task spawned once per `Out` (`Out::spawn`) and aborted/closed on `Actor::run` exit.
+   - Added synchronous flush-before-enqueue: whenever `pending` is non-empty, `Out::send` first drains `pending` into `pipe` via `try_send` and enqueues new FIFO signals strictly behind `pending` (capped at `OUT_PENDING_CAP = 256`), guaranteeing monotonic FIFO order.
+   - Coalescable signals (`Signal::Meter`, `Signal::Call`, `Signal::Online`, test `Signal::Audio`) use O(1) latest-value slots so they never bloat the FIFO queue.
+
+### Before-and-After Measurements (10× Repeated Stress Scenarios)
+| Scenario (`artifacts/gpui-review-20579856/probe.rs` → `voice::tests`) | Before (`20579856`, 10/10 fails) | After (`cdd3ce61`, 10/10 passes) |
+| :--- | :---: | :---: |
+| Saturated 256+ cmd queue + `SafetyMute` & `Leave` | `0/20` delivered, `cutoff=false` | **`20/20` delivered**, `cutoff=true` while pending, `false` after drain |
+| Fill `1024`, overflow `1024`, drain 1, send `1025` | **`[1025, 1024]`** (out of order) | **`[1024, 1025]`** (strict FIFO, 10/10) |
+| Burst `5,024` events into stalled `1,024` queue | `1024` queued + **`4,000` live Tokio tasks** | `1024` queued + `<= 256` pending + **`0` spawned overflow tasks** (`1` persistent drainer, `0` after close) |
+
+### Verified Checks & Tests
+- `cargo fmt --manifest-path apps/desktop-gpui/Cargo.toml --check`: **PASS (`0` diffs)**
+- `cargo test --manifest-path apps/desktop-gpui/Cargo.toml --locked --offline voice::tests`: **PASS (`5/5`, `0.06s`, `0` first-party warnings)**
+- **Full Release `verify.mjs` (`--include-ignored` against local `artifacts/v250/dorham.exe`):**
+  - **PASS — `214 passed; 0 failed; 0 ignored; 3 filtered out`** (`33.71 s`, exit `0`).
+
+### Remaining Limitations
+- `cargo clippy` is not installed in the offline `.tools/rustup` toolchains.
+- LiveKit SFU (`livekit-server.exe`), GUI window (`verify.mjs --window`), and live GPU frame-time / GUI app RAM profiling were not executed.
+
+
 
 
