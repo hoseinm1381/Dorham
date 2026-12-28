@@ -211,7 +211,7 @@ impl Desktop {
             self.rows = h.messages;
             self.more = h.has_more;
             self.loading = false;
-            self.scroll.scroll_to_bottom()
+            self.feed_reset();
         }
     }
     pub fn composing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -267,6 +267,7 @@ impl Desktop {
             self.members.clear();
             self.current.clear();
             self.rows.clear();
+            self.feed_reset();
             self.drafts.clear();
             self.chat = Default::default();
             self.local.profile_issue = None;
@@ -651,14 +652,16 @@ impl Desktop {
                             && let Ok(m) =
                                 serde_json::from_value::<Message>(data["payload"].clone())
                         {
-                            let tail =
-                                self.scroll.max_offset().y + self.scroll.offset().y < px(32.);
+                            let tail = self.feed_at_bottom();
+                            let prev_rows = self.rows.len();
+                            let prev_header = self.feed_header_count();
                             self.rt.typing.remove(&m.author.id);
                             merge(&mut self.rows, &self.current, vec![m]);
+                            self.feed_sync_after_merge(prev_rows, prev_header, false);
                             self.fetch_invites();
                             self.fetch_thumbs();
                             if tail {
-                                self.scroll.scroll_to_bottom()
+                                self.feed_scroll_to_bottom()
                             }
                         }
                         let _ = self.tx.send(Command::Poll);

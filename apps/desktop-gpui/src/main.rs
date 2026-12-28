@@ -96,7 +96,7 @@ struct Desktop {
     panel: panels::Panel,
     navigate_after: Option<serde_json::Value>,
     viewport: Size<Pixels>,
-    scroll: ScrollHandle,
+    feed: ListState,
     loading: bool,
 }
 
@@ -218,9 +218,100 @@ impl Desktop {
             panel: Default::default(),
             navigate_after: None,
             viewport: Default::default(),
-            scroll: ScrollHandle::new(),
+            feed: ListState::new(0, ListAlignment::Bottom, px(400.)),
             loading: false,
         }
+    }
+    pub(crate) fn feed_header_count(&self) -> usize {
+        let has_room = self.rooms.iter().any(|r| r.id == self.current);
+        usize::from(
+            self.more
+                || (!self.loading && self.error.is_empty() && has_room)
+                || (self.rows.is_empty() && (!has_room || self.loading)),
+        )
+    }
+    pub(crate) fn feed_item_count(&self) -> usize {
+        self.feed_header_count() + self.rows.len()
+    }
+    pub(crate) fn feed_at_bottom(&self) -> bool {
+        let count = self.feed.item_count();
+        if count == 0 {
+            return true;
+        }
+        self.feed.is_scrolled_to_end().unwrap_or_else(|| {
+            self.feed
+                .item_is_below_viewport(count - 1)
+                .map_or(true, |below| !below)
+        })
+    }
+    pub(crate) fn feed_scroll_to_bottom(&self) {
+        self.feed.scroll_to_end();
+    }
+    pub(crate) fn feed_reset(&mut self) {
+        self.feed = ListState::new(self.feed_item_count(), ListAlignment::Bottom, px(400.));
+        self.feed.scroll_to_end();
+    }
+    pub(crate) fn feed_sync_after_merge(
+        &mut self,
+        prev_rows: usize,
+        prev_header: usize,
+        older: bool,
+    ) {
+        let new_header = self.feed_header_count();
+        let new_total = new_header + self.rows.len();
+        let old_total = self.feed.item_count();
+        if older {
+            let added = self.rows.len().saturating_sub(prev_rows);
+            if added > 0 && old_total == prev_header + prev_rows {
+                self.feed.splice(0..prev_header, new_header + added);
+            } else {
+                self.feed.reset(new_total);
+            }
+        } else if prev_header == new_header && old_total == prev_header + prev_rows {
+            if self.rows.len() > prev_rows {
+                self.feed
+                    .splice(old_total..old_total, self.rows.len() - prev_rows);
+            } else {
+                self.feed.remeasure();
+            }
+        } else {
+            self.feed.reset(new_total);
+        }
+    }
+    fn render_feed_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let room = self.rooms.iter().find(|r| r.id == self.current);
+        let header = self.feed_header_count();
+        if header == 1 && ix == 0 {
+            if self.more {
+                return button("older", self.tr("Earlier messages"), false)
+                    .on_click(cx.listener(|this, _, _, _| {
+                        if let Some(first) = this.rows.first() {
+                            let _ = this.tx.send(Command::Older(first.sequence));
+                        }
+                    }))
+                    .into_any_element();
+            }
+            if !self.loading
+                && self.error.is_empty()
+                && let Some(r) = room
+            {
+                return self.intro(r).into_any_element();
+            }
+            return muted(self.tr(if self.loading {
+                "Loading messages…"
+            } else {
+                "Create a server, join with an invite, or start a conversation."
+            }))
+            .when(self.palette().light, |d| d.text_color(rgb(0x444955)))
+            .into_any_element();
+        }
+        let row_idx = ix.saturating_sub(header);
+        let Some(row) = self.rows.get(row_idx) else {
+            return div().into_any_element();
+        };
+        let previous = row_idx.checked_sub(1).and_then(|n| self.rows.get(n));
+        let grouped = previous.is_some_and(|p| messages::group_messages(p, row));
+        self.message_row(row, grouped, cx).into_any_element()
     }
     fn open(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
         self.files.cancel_review();
@@ -283,7 +374,7 @@ impl Desktop {
         self.more = false;
         self.error.clear();
         self.loading = !id.is_empty();
-        self.scroll = ScrollHandle::new();
+        self.feed_reset();
         self.restore_rows(&id);
         self.fetch_thumbs();
         self.save_local(cx);
@@ -317,7 +408,8 @@ impl Desktop {
                         }
                     }
                 } else if let Some(entry) = self.files.images.get_mut(&id) {
-                    *entry = img
+                    *entry = img;
+                    self.feed.remeasure();
                 }
             }
             Event::Members(id, members) if self.server == id => self.members = members,
@@ -422,7 +514,8 @@ impl Desktop {
                 self.loading = false;
                 self.error = e;
                 if denied {
-                    self.rows.clear()
+                    self.rows.clear();
+                    self.feed_reset();
                 }
             }
             Event::SignedIn(s, online, landing) => {
@@ -480,6 +573,7 @@ impl Desktop {
                 self.snapshot = Default::default();
                 self.rooms.clear();
                 self.rows.clear();
+                self.feed_reset();
                 self.error.clear();
                 self.current.clear();
                 self.drafts.clear();
@@ -503,17 +597,23 @@ impl Desktop {
                         );
                     self.snapshot.unread[&id]["sequence"] = serde_json::json!(seq);
                 }
+                let prev_rows = self.rows.len();
+                let prev_header = self.feed_header_count();
                 if replace {
                     self.rows.clear();
                 }
-                let tail = self.rows.is_empty()
-                    || self.scroll.max_offset().y + self.scroll.offset().y < px(32.);
+                let tail = self.rows.is_empty() || self.feed_at_bottom();
                 if self.rows.is_empty() || older {
                     self.more = h.has_more;
                 }
                 self.loading = false;
                 self.error.clear();
                 merge(&mut self.rows, &id, h.messages);
+                if replace {
+                    self.feed_reset();
+                } else {
+                    self.feed_sync_after_merge(prev_rows, prev_header, older);
+                }
                 self.fetch_invites();
                 self.fetch_thumbs();
                 #[cfg(feature = "loopback-test")]
@@ -534,7 +634,7 @@ impl Desktop {
                     self.send(w, cx);
                 }
                 if tail && !older {
-                    self.scroll.scroll_to_bottom()
+                    self.feed_scroll_to_bottom()
                 }
             }
             Event::Sent(p, response, status) => self.receipt(p, response, status, w, cx),
@@ -612,8 +712,10 @@ impl Render for Desktop {
             .child(self.error.clone());
         let width = window.viewport_size().width;
         if self.viewport != window.viewport_size() {
-            if self.scroll.max_offset().y + self.scroll.offset().y < px(32.) {
-                self.scroll.scroll_to_bottom()
+            let at_bottom = self.feed_at_bottom();
+            self.feed.remeasure();
+            if at_bottom {
+                self.feed_scroll_to_bottom()
             }
             self.viewport = window.viewport_size();
         }
@@ -636,47 +738,18 @@ impl Render for Desktop {
         }
         let room = self.rooms.iter().find(|r| r.id == self.current);
         let side = self.channels(me, room, cx, width < px(860.));
-        let mut feed = div()
-            .id("history")
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_5()
-            .py_3();
-        if self.more {
-            feed = feed.child(
-                button("older", self.tr("Earlier messages"), false).on_click(cx.listener(
-                    |this, _, _, _| {
-                        if let Some(first) = this.rows.first() {
-                            let _ = this.tx.send(Command::Older(first.sequence));
-                        }
-                    },
-                )),
-            )
+        let expected_items = self.feed_item_count();
+        if self.feed.item_count() != expected_items {
+            self.feed.reset(expected_items);
         }
-        if !self.more
-            && !self.loading
-            && self.error.is_empty()
-            && let Some(r) = room
-        {
-            feed = feed.child(self.intro(r))
-        }
-        if self.rows.is_empty() && (room.is_none() || self.loading) {
-            feed = feed.child(
-                muted(self.tr(if self.loading {
-                    "Loading messages…"
-                } else {
-                    "Create a server, join with an invite, or start a conversation."
-                }))
-                .when(self.palette().light, |d| d.text_color(rgb(0x444955))),
-            )
-        }
-        for (i, row) in self.rows.iter().enumerate() {
-            let previous = i.checked_sub(1).and_then(|n| self.rows.get(n));
-            let grouped = previous.is_some_and(|p| messages::group_messages(p, row));
-            feed = feed.child(self.message_row(row, grouped, cx));
-        }
+        let view = cx.entity().clone();
+        let feed = list(self.feed.clone(), move |ix, _w, cx| {
+            view.update(cx, |this, cx| this.render_feed_item(ix, cx))
+        })
+        .flex_1()
+        .min_h_0()
+        .px_5()
+        .py_3();
         let mut main = div()
             .flex_1()
             .min_w_0()

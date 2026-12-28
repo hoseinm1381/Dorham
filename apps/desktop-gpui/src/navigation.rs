@@ -410,7 +410,10 @@ impl Desktop {
                 if m.deleted {
                     self.chat.browse.pin_ids.remove(&m.id);
                 }
+                let prev_rows = self.rows.len();
+                let prev_header = self.feed_header_count();
                 merge(&mut self.rows, &self.current, vec![m]);
+                self.feed_sync_after_merge(prev_rows, prev_header, false);
                 let _ = self.tx.send(Command::Poll);
             }
         } else if let Some(key) = tag.strip_prefix("chat/pin/")
@@ -446,9 +449,10 @@ impl Desktop {
         if let Some(index) = self.rows.iter().position(|m| m.id == id) {
             self.close_chat_view(w, cx);
             self.chat.browse.highlighted = Some((id.to_string(), Instant::now()));
-            self.scroll.scroll_to_top_of_item(
-                index + usize::from(self.more || (!self.loading && self.error.is_empty())),
-            );
+            self.feed.scroll_to(ListOffset {
+                item_ix: index + self.feed_header_count(),
+                offset_in_item: px(0.),
+            });
         } else {
             self.chat_view(View::Around, None, w, cx);
             self.chat.browse.filter = id.to_owned();
@@ -587,7 +591,7 @@ impl Desktop {
             || self.files.viewer.is_some()
             || self.files.review_active()
             || self.files.video.as_ref().is_some_and(|v| v.expanded)
-            || self.scroll.max_offset().y + self.scroll.offset().y > px(32.)
+            || !self.feed_at_bottom()
             || self
                 .chat
                 .browse
