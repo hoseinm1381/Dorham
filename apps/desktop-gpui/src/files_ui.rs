@@ -582,7 +582,9 @@ impl Desktop {
         cx.notify()
     }
     pub fn picture_view(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let (id, name, image) = self.files.viewer.as_ref().unwrap();
+        let Some((id, name, image)) = self.files.viewer.as_ref() else {
+            return div().id("view-image");
+        };
         let file = self
             .feed
             .rows

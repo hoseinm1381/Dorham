@@ -262,7 +262,9 @@ impl Worker {
         }
     }
     fn accepted(&mut self, s: Snapshot) {
-        self.session = self.api.as_ref().unwrap().session.clone();
+        if let Some(a) = &self.api {
+            self.session = a.session.clone();
+        }
         self.backoff = 2;
         self.ready = true;
         self.snapshot(s);

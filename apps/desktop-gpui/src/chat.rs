@@ -147,8 +147,9 @@ impl Desktop {
         self.error.clear();
         // Keep the text in the editor unless the *whole* change is durable.
         if !self.persist_local(cx) {
-            let p = self.chat.queue.pop().unwrap();
-            if let Some(reply) = p.reply {
+            if let Some(p) = self.chat.queue.pop()
+                && let Some(reply) = p.reply
+            {
                 self.chat.replies.insert(self.current.clone(), reply);
             }
             if let Some(old) = editing {

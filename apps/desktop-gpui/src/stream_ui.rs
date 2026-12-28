@@ -1,6 +1,7 @@
 //! Native screen surfaces, stream controls, audience and the Windows source chooser.
 use super::*;
 mod assist;
+mod levels;
 mod mini;
 mod quality;
 use crate::{
@@ -12,6 +13,9 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui_component::tooltip::Tooltip;
+use levels::{
+    GAIN, OUTPUT, level_limit, level_step, read_level, slider_fraction, volume_from_x, write_level,
+};
 use mini::Mini;
 use serde_json::{Value, json};
 use std::{
@@ -88,73 +92,6 @@ fn choose_stream<T>(streams: &HashMap<String, T>, focus: &str, me: &str) -> Opti
         .cloned()
 }
 
-// Reserve most of the boosted mic track for ordinary adjustments. A linear
-// 0–17,783% track would squeeze the useful 0–250% range into two pixels.
-fn level_limit(settings: &sound::Settings, key: &str) -> u16 {
-    if key == GAIN {
-        settings.gain_limit()
-    } else {
-        settings.volume_limit()
-    }
-}
-fn slider_fraction(level: u16, limit: u16) -> f32 {
-    if limit == sound::Settings::MAX_GAIN {
-        if level <= 250 {
-            level as f32 * 0.6 / 250.
-        } else {
-            0.6 + 0.4 * (level as f32 / 250.).ln() / (limit as f32 / 250.).ln()
-        }
-    } else {
-        level.min(limit) as f32 / limit as f32
-    }
-}
-fn volume_from_x(area: Bounds<Pixels>, x: Pixels, limit: u16) -> u16 {
-    let position = f32::from(x - area.origin.x) / f32::from(area.size.width).max(1.);
-    let f = position.clamp(0., 1.);
-    if limit == sound::Settings::MAX_GAIN {
-        if f <= 0.6 {
-            (250. * f / 0.6).round() as u16
-        } else {
-            ((250. * (limit as f32 / 250.).powf((f - 0.6) / 0.4)).round() as u16).min(limit)
-        }
-    } else {
-        (f * limit as f32).round() as u16
-    }
-}
-fn level_step(key: &str, level: u16, limit: u16, increase: bool) -> u16 {
-    if key == GAIN && (level > 250 || level == 250 && increase) {
-        let multiplier = 10f32.powf(if increase { 0.5 / 20. } else { -0.5 / 20. });
-        return ((level as f32 * multiplier).round() as u16).clamp(250, limit);
-    }
-    let amount = if matches!(key, GAIN | OUTPUT) { 5 } else { 10 };
-    if increase {
-        (level + amount).min(if key == GAIN { 250 } else { limit })
-    } else {
-        level.saturating_sub(amount)
-    }
-}
-const GAIN: &str = ":local:gain";
-const OUTPUT: &str = ":local:volume";
-
-fn read_level(settings: &sound::Settings, key: &str) -> u16 {
-    match key {
-        GAIN => settings.gain,
-        OUTPUT => settings.volume,
-        _ => settings.levels.get(key).copied().unwrap_or(100),
-    }
-    .min(level_limit(settings, key))
-}
-
-fn write_level(settings: &mut sound::Settings, key: &str, level: u16) {
-    let level = level.min(level_limit(settings, key));
-    match key {
-        GAIN => settings.gain = level,
-        OUTPUT => settings.volume = level,
-        _ => {
-            settings.levels.insert(key.to_owned(), level);
-        }
-    }
-}
 fn initial_sound(kind: Kind, available: bool) -> AudioScope {
     if kind == Kind::Window && available {
         AudioScope::Application

@@ -68,7 +68,7 @@ pub fn helper(name: &str) -> Result<PathBuf> {
     let dir = exe.parent().context("Application directory unavailable")?;
     #[cfg(test)]
     let dir = if dir.ends_with("deps") {
-        dir.parent().unwrap()
+        dir.parent().unwrap_or(dir)
     } else {
         dir
     };
@@ -135,10 +135,10 @@ fn read_frame(
 ) -> io::Result<(Vec<u8>, u32, u32)> {
     let mut header = [0; 8];
     source.read_exact(&mut header)?;
-    let tagged = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let tagged = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
     let nv12 = tagged & 0x80000000 != 0;
     let width = tagged & 0x7fffffff;
-    let height = u32::from_le_bytes(header[4..].try_into().unwrap());
+    let height = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
     if !(1..=settings.width).contains(&width)
         || !(1..=settings.height).contains(&height)
         || (nv12 && (!allow_nv12 || width % 4 != 0 || height % 2 != 0))
@@ -255,7 +255,10 @@ impl Video {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut stdout = p.stdout.take().unwrap();
+        let mut stdout = p
+            .stdout
+            .take()
+            .context("Capture helper stdout unavailable")?;
         std::thread::spawn(move || {
             let max = Settings::quality(1080, 30);
             let mut data = vec![];
