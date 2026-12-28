@@ -14,7 +14,22 @@ const connectionMessages: Record<string, string> = {
   reconnecting: 'Notifications are reconnecting to Dorham.',
   stopped: 'The background notification connection is stopped.'
 };
-const notifications = registerPlugin<{ setQuietTimes(value: { origin:string; accountId:string; times:Record<string,number> }): Promise<void>; info(): Promise<NotificationState>; configure(options: Record<string, unknown>): Promise<NotificationState>; consumeLink(): Promise<{ url: string | null }>; batterySettings(): Promise<void>; connectionNoticeSettings(): Promise<void>; testAlert(): Promise<void>; getChatMutes(options: { origin: string; accountId: string }): Promise<{ mutedConversationIds: string[] }>; setChatMuted(options: { origin: string; accountId: string; conversationId: string; muted: boolean }): Promise<{ mutedConversationIds: string[] }> }>('DorhamNotifications');
+const notifications = registerPlugin<{
+  setQuietTimes(value: { origin: string; accountId: string; times: Record<string, number> }): Promise<void>;
+  info(): Promise<NotificationState>;
+  configure(options: Record<string, unknown>): Promise<NotificationState>;
+  consumeLink(): Promise<{ url: string | null }>;
+  batterySettings(): Promise<void>;
+  connectionNoticeSettings(): Promise<void>;
+  testAlert(): Promise<void>;
+  getChatMutes(options: { origin: string; accountId: string }): Promise<{ mutedConversationIds: string[] }>;
+  setChatMuted(options: {
+    origin: string;
+    accountId: string;
+    conversationId: string;
+    muted: boolean;
+  }): Promise<{ mutedConversationIds: string[] }>;
+}>('DorhamNotifications');
 export function syncQuietTimes(accountId:string, channels:{serverId:string; conversationId:string|null}[], dms:{id:string}[]) {
   if (Capacitor.getPlatform() !== 'android') return Promise.resolve();
   const rules = activity(storageScope()).alerts, times:Record<string,number> = {};
@@ -55,9 +70,30 @@ export function AndroidChatNotifications({ accountId, conversationId }: { accoun
   }, [accountId, conversationId]);
   if (Capacitor.getPlatform() !== 'android') return null;
   const label = failed ? t('Chat notification settings could not be saved.') : t(muted ? 'Unmute this chat' : 'Mute this chat');
-  return <button type="button" className="icon-button" title={label} aria-label={label} aria-pressed={muted === true} disabled={muted === null || busy} onClick={() => {
-    setBusy(true); setFailed(false); void notifications.setChatMuted({ origin: serverUrl(), accountId, conversationId, muted: !muted }).then(value => { cacheMutes(accountId, value.mutedConversationIds); setMuted(value.mutedConversationIds.includes(conversationId)); }).catch(() => setFailed(true)).finally(() => setBusy(false));
-  }}>{muted ? <BellOff size={18}/> : <Bell size={18}/>}</button>;
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      title={label}
+      aria-label={label}
+      aria-pressed={muted === true}
+      disabled={muted === null || busy}
+      onClick={() => {
+        setBusy(true);
+        setFailed(false);
+        void notifications
+          .setChatMuted({ origin: serverUrl(), accountId, conversationId, muted: !muted })
+          .then(value => {
+            cacheMutes(accountId, value.mutedConversationIds);
+            setMuted(value.mutedConversationIds.includes(conversationId));
+          })
+          .catch(() => setFailed(true))
+          .finally(() => setBusy(false));
+      }}
+    >
+      {muted ? <BellOff size={18} /> : <Bell size={18} />}
+    </button>
+  );
 }
 export async function notifyAndroidMessage(_conversationId: string, _title: string) { /* Native delivery owns Android alerts, including when the WebView is suspended. */ }
 export async function consumeAndroidLink(): Promise<string | null> { if (Capacitor.getPlatform() !== 'android') return null; return (await notifications.consumeLink()).url || null; }
@@ -105,5 +141,75 @@ export function AndroidNotificationSettings() {
       else { setState(await notifications.configure({ enabled: false })); await request('/notifications/devices', {}, 'DELETE'); }
     } catch { setFailed(true); } finally { setBusy(false); }
   };
-  return <section><h3>{t('Android notifications')}</h3><label className="check-row"><input type="checkbox" checked={state.enabled} disabled={busy} onChange={event => { void change(event.target.checked); }}/>{t('Notify me about direct messages and mentions')}</label><p>{t('Receive private alerts directly from your Dorham server, without Google services or another app.')}</p><p>{t('Each chat can alert once every 15 seconds. Muted chats stay muted until you unmute them from the chat header.')}</p><p>{t('Android requires a background connection notice. You can hide only that category and keep Messages and mentions enabled.')}</p><button type="button" className="secondary" onClick={() => { void notifications.connectionNoticeSettings().catch(() => setFailed(true)); }}>{t('Hide connection notice')}</button><p>{t('Android Force stop pauses alerts until you reopen Dorham.')}</p>{state.enabled && <><p role="status">{t(!state.permission ? connectionMessages.permission : connectionMessages[state.connection] || 'Notification connection is starting.')}</p><button type="button" className="secondary" disabled={!state.permission} onClick={() => { void notifications.testAlert().then(() => setTest('Test notification sent to this device.')).catch(cause => setTest(cause.message)); }}>{t('Send test notification')}</button>{test && <p role="status">{t(test)}</p>}{!state.batteryExempt && <><p>{t('Allow background battery use for timely alerts while your screen is off.')}</p><button type="button" disabled={busy} onClick={() => { void notifications.batterySettings().catch(() => setFailed(true)); }}>{t('Allow background notifications')}</button></>}</>}{failed && <p role="alert">{t('Notification settings could not be saved. Check your connection and try again.')}</p>}</section>;
+  return (
+    <section>
+      <h3>{t('Android notifications')}</h3>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={state.enabled}
+          disabled={busy}
+          onChange={event => {
+            void change(event.target.checked);
+          }}
+        />
+        {t('Notify me about direct messages and mentions')}
+      </label>
+      <p>{t('Receive private alerts directly from your Dorham server, without Google services or another app.')}</p>
+      <p>{t('Each chat can alert once every 15 seconds. Muted chats stay muted until you unmute them from the chat header.')}</p>
+      <p>{t('Android requires a background connection notice. You can hide only that category and keep Messages and mentions enabled.')}</p>
+      <button
+        type="button"
+        className="secondary"
+        onClick={() => {
+          void notifications.connectionNoticeSettings().catch(() => setFailed(true));
+        }}
+      >
+        {t('Hide connection notice')}
+      </button>
+      <p>{t('Android Force stop pauses alerts until you reopen Dorham.')}</p>
+      {state.enabled && (
+        <>
+          <p role="status">
+            {t(
+              !state.permission
+                ? connectionMessages.permission
+                : connectionMessages[state.connection] || 'Notification connection is starting.',
+            )}
+          </p>
+          <button
+            type="button"
+            className="secondary"
+            disabled={!state.permission}
+            onClick={() => {
+              void notifications
+                .testAlert()
+                .then(() => setTest('Test notification sent to this device.'))
+                .catch(cause => setTest(cause.message));
+            }}
+          >
+            {t('Send test notification')}
+          </button>
+          {test && <p role="status">{t(test)}</p>}
+          {!state.batteryExempt && (
+            <>
+              <p>{t('Allow background battery use for timely alerts while your screen is off.')}</p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void notifications.batterySettings().catch(() => setFailed(true));
+                }}
+              >
+                {t('Allow background notifications')}
+              </button>
+            </>
+          )}
+        </>
+      )}
+      {failed && (
+        <p role="alert">{t('Notification settings could not be saved. Check your connection and try again.')}</p>
+      )}
+    </section>
+  );
 }

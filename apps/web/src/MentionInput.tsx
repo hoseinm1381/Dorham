@@ -18,19 +18,77 @@ export function MentionInput({ inputRef, value, members, disabled, placeholder, 
     change(next); const position = query.start + tag.length; setCaret(position);
     requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(position, position); });
   }
-  return <div className="mention-input">
-    {choices.length > 0 && <div className="mention-picker" id={id} role="listbox" aria-label={tr('Tag a member')}><small>{tr('Tag a member')}</small>{choices.map((u, i) => <button type="button" role="option" id={`${id}-${i}`} key={u.id} aria-selected={i === active} className={i === active ? 'active' : ''} onPointerDown={e => e.preventDefault()} onClick={() => pick(u)}><Avatar user={u}/><span><strong dir="auto">{u.displayName}</strong><small dir="ltr">@{u.username}</small></span></button>)}<small>{tr('↑ ↓ to choose · Enter to select · Esc to close')}</small></div>}
-    <textarea ref={inputRef} dir="auto" aria-label={tr('Message')} aria-autocomplete="list" aria-haspopup="listbox" aria-controls={choices.length ? id : undefined} aria-activedescendant={choices.length ? `${id}-${active}` : undefined} maxLength={4000} value={value} disabled={disabled} placeholder={placeholder}
-      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onSelect={e => setCaret(e.currentTarget.selectionStart)}
-      onChange={e => { change(e.target.value); setCaret(e.target.selectionStart); setDismissed(''); }}
-      onKeyDown={e => {
-        if (e.nativeEvent.isComposing) return;
-        if (choices.length) {
-          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setSelection({ key, index: (active + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length }); return; }
-          if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) { e.preventDefault(); pick(choices[active]); return; }
-          if (e.key === 'Escape') { e.preventDefault(); setDismissed(key); return; }
-        }
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
-      }}/>
-  </div>;
+  return (
+    <div className="mention-input">
+      {choices.length > 0 && (
+        <div className="mention-picker" id={id} role="listbox" aria-label={tr('Tag a member')}>
+          <small>{tr('Tag a member')}</small>
+          {choices.map((u, i) => (
+            <button
+              type="button"
+              role="option"
+              id={`${id}-${i}`}
+              key={u.id}
+              aria-selected={i === active}
+              className={i === active ? 'active' : ''}
+              onPointerDown={e => e.preventDefault()}
+              onClick={() => pick(u)}
+            >
+              <Avatar user={u} />
+              <span>
+                <strong dir="auto">{u.displayName}</strong>
+                <small dir="ltr">@{u.username}</small>
+              </span>
+            </button>
+          ))}
+          <small>{tr('↑ ↓ to choose · Enter to select · Esc to close')}</small>
+        </div>
+      )}
+      <textarea
+        ref={inputRef}
+        dir="auto"
+        aria-label={tr('Message')}
+        aria-autocomplete="list"
+        aria-haspopup="listbox"
+        aria-controls={choices.length ? id : undefined}
+        aria-activedescendant={choices.length ? `${id}-${active}` : undefined}
+        maxLength={4000}
+        value={value}
+        disabled={disabled}
+        placeholder={placeholder}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onSelect={e => setCaret(e.currentTarget.selectionStart)}
+        onChange={e => {
+          change(e.target.value);
+          setCaret(e.target.selectionStart);
+          setDismissed('');
+        }}
+        onKeyDown={e => {
+          if (e.nativeEvent.isComposing) return;
+          if (choices.length) {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              setSelection({ key, index: (active + (e.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length });
+              return;
+            }
+            if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+              e.preventDefault();
+              pick(choices[active]);
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setDismissed(key);
+              return;
+            }
+          }
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        }}
+      />
+    </div>
+  );
 }

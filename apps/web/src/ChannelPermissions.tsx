@@ -30,7 +30,27 @@ function OverrideForm({ channels, roles, refresh, error }: { channels: Channel[]
     <label>{t('Channel')}<select value={channelId} disabled={busy} onChange={e => setChannelId(e.target.value)}>{channels.map(ch => <option key={ch.id} value={ch.id}>{ch.name}</option>)}</select></label>
     <label>{t('Role')}<select value={role} disabled={busy} onChange={e => setRole(e.target.value as Role)}>{roles.map(r => <option key={r} value={r}>{t(r)}</option>)}</select></label>
     {!current && (failed ? <button type="button" className="secondary" onClick={() => { void load(); }}>{t('Retry')}</button> : <p role="status">{t('Loading permissions…')}</p>)}
-    {permissions.map(p => <label className="permission-row" key={p}>{t(p)}<span className="permission-effective">{t(effective[p] ? 'Role access: allowed' : 'Role access: denied')}</span><select disabled={!current || busy} value={values[p] === undefined ? '' : String(values[p])} onChange={e => { const next = { ...values }; if (!e.target.value) delete next[p]; else next[p] = e.target.value === 'true'; setValues(next); setSaved(false); }}><option value="">{t('Use role default')}</option><option value="true">{t('Allow')}</option><option value="false">{t('Deny')}</option></select></label>)}
+    {permissions.map(p => (
+      <label className="permission-row" key={p}>
+        {t(p)}
+        <span className="permission-effective">{t(effective[p] ? 'Role access: allowed' : 'Role access: denied')}</span>
+        <select
+          disabled={!current || busy}
+          value={values[p] === undefined ? '' : String(values[p])}
+          onChange={e => {
+            const next = { ...values };
+            if (!e.target.value) delete next[p];
+            else next[p] = e.target.value === 'true';
+            setValues(next);
+            setSaved(false);
+          }}
+        >
+          <option value="">{t('Use role default')}</option>
+          <option value="true">{t('Allow')}</option>
+          <option value="false">{t('Deny')}</option>
+        </select>
+      </label>
+    ))}
     <button className="primary" disabled={!current || busy}>{t(saved ? 'Saved' : 'Save channel overrides')}</button>
   </form>;
 }

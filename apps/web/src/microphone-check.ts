@@ -35,7 +35,18 @@ export class MicrophoneCheck {
   private measure(node: AudioNode) {
     this.stopMeter(); this.analyser = this.context!.createAnalyser(); this.analyser.fftSize = 1024; node.connect(this.analyser);
     const samples = new Float32Array(1024);
-    this.meter = setInterval(() => { if (document.hidden || !this.analyser) return; this.analyser.getFloatTimeDomainData(samples); let sum = 0, peak = 0; for (const x of samples) { sum += x * x; peak = Math.max(peak, Math.abs(x)); } const scale = this.state === 'recording' ? this.value : 1; this.level(Math.min(1, Math.sqrt(sum / samples.length) * scale * 3), peak * scale >= 0.98); }, 80);
+    this.meter = setInterval(() => {
+      if (document.hidden || !this.analyser) return;
+      this.analyser.getFloatTimeDomainData(samples);
+      let sum = 0;
+      let peak = 0;
+      for (const x of samples) {
+        sum += x * x;
+        peak = Math.max(peak, Math.abs(x));
+      }
+      const scale = this.state === 'recording' ? this.value : 1;
+      this.level(Math.min(1, Math.sqrt(sum / samples.length) * scale * 3), peak * scale >= 0.98);
+    }, 80);
   }
   async record(input: string, processing: AudioProcessing) {
     this.destroy(); const epoch = this.epoch; this.update('requesting');
@@ -71,11 +82,53 @@ export class MicrophoneCheck {
       this.noiseInput = this.context.createGain();
       this.clarityGraph = new VoiceClarity(this.context, this.player, this.noiseInput); this.clarityGraph.setEnabled(this.clarity);
       this.denoiseOutput = this.context.createGain(); this.denoiser = new StrongDenoiser(this.context, this.noiseInput, this.denoiseOutput);
-      this.noiseFilter = new BoostNoiseFilter(this.context, this.denoiseOutput, this.gain); this.updateNoise(); await this.denoiser.configure(this.noiseRemoval); if (epoch !== this.epoch) return; this.updateNoise(); this.gain.connect(this.context.destination); this.measure(this.gain); this.update('playing');
-      this.player.onended = () => { if (epoch === this.epoch) this.stopPlayback(); }; this.player.start();
-    } catch (error) { if (epoch === this.epoch) { this.stopPlayback(); this.failed(error); } }
+      this.noiseFilter = new BoostNoiseFilter(this.context, this.denoiseOutput, this.gain);
+      this.updateNoise();
+      await this.denoiser.configure(this.noiseRemoval);
+      if (epoch !== this.epoch) return;
+      this.updateNoise();
+      this.gain.connect(this.context.destination);
+      this.measure(this.gain);
+      this.update('playing');
+      this.player.onended = () => {
+        if (epoch === this.epoch) this.stopPlayback();
+      };
+      this.player.start();
+    } catch (error) {
+      if (epoch === this.epoch) {
+        this.stopPlayback();
+        this.failed(error);
+      }
+    }
   }
-  stopPlayback() { this.epoch++; this.release(); this.noiseFilter?.destroy(); this.noiseFilter = undefined; this.denoiser?.destroy(); this.denoiser = undefined; this.denoiseOutput?.disconnect(); this.denoiseOutput = undefined; this.noiseInput?.disconnect(); this.noiseInput = undefined; this.clarityGraph?.destroy(); this.clarityGraph = undefined; if (this.player) { this.player.onended = null; try { this.player.stop(); } catch { /* Already ended. */ } this.player.disconnect(); this.player = undefined; } this.gain?.disconnect(); this.gain = undefined; this.stopMeter(); if (this.buffer) this.update('ready'); }
+  stopPlayback() {
+    this.epoch++;
+    this.release();
+    this.noiseFilter?.destroy();
+    this.noiseFilter = undefined;
+    this.denoiser?.destroy();
+    this.denoiser = undefined;
+    this.denoiseOutput?.disconnect();
+    this.denoiseOutput = undefined;
+    this.noiseInput?.disconnect();
+    this.noiseInput = undefined;
+    this.clarityGraph?.destroy();
+    this.clarityGraph = undefined;
+    if (this.player) {
+      this.player.onended = null;
+      try {
+        this.player.stop();
+      } catch {
+        /* Already ended. */
+      }
+      this.player.disconnect();
+      this.player = undefined;
+    }
+    this.gain?.disconnect();
+    this.gain = undefined;
+    this.stopMeter();
+    if (this.buffer) this.update('ready');
+  }
   destroy() {
     this.epoch++; clearTimeout(this.deadline); this.stopPlayback();
     if (this.recorder) { this.recorder.onstop = null; this.recorder.ondataavailable = null; this.recorder.onerror = null; if (this.recorder.state !== 'inactive') this.recorder.stop(); this.recorder = undefined; }

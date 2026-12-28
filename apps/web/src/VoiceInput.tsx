@@ -76,7 +76,17 @@ export function useVoiceInput(transport: RefObject<Pick<MediaTransport, 'setMute
       if (releaseTimer.current !== undefined) return;
       releaseTimer.current = setTimeout(() => { state.current.up(); applyRef.current(); }, 500);
     };
-    const changed = () => { prefs.current = readVoiceInput(); state.current.configure(prefs.current.mode); if (guard.current()) state.current.locked = true; approvedPush.current = ''; setPending(''); fault.current = false; setPreferences(prefs.current); applyRef.current(); void window.desktop?.configureVoiceHotkey(prefs.current).catch(e => onError.current(e)); };
+    const changed = () => {
+      prefs.current = readVoiceInput();
+      state.current.configure(prefs.current.mode);
+      if (guard.current()) state.current.locked = true;
+      approvedPush.current = '';
+      setPending('');
+      fault.current = false;
+      setPreferences(prefs.current);
+      applyRef.current();
+      void window.desktop?.configureVoiceHotkey(prefs.current).catch(e => onError.current(e));
+    };
     const native = window.desktop?.onVoiceHotkey(event => {
       if (event.type === 'ready') { fault.current = false; return; }
       if (event.type === 'error') { fault.current = true; state.current.release(); applyRef.current(); onError.current(new Error(event.message)); return; }
@@ -99,9 +109,23 @@ export function useVoiceInput(transport: RefObject<Pick<MediaTransport, 'setMute
     const visible = () => { if (document.hidden) release(); };
     const nativeMuted = (event: Event) => { const value = (event as CustomEvent<boolean>).detail; input.current(value ? 'mute' : 'unmute'); };
     window.addEventListener('dorham-native-mute', nativeMuted);
-    window.addEventListener('dorham-voice-input-changed', changed); window.addEventListener('keydown', down); window.addEventListener('keyup', up); window.addEventListener('blur', release); document.addEventListener('visibilitychange', visible);
+    window.addEventListener('dorham-voice-input-changed', changed);
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', visible);
     void window.desktop?.configureVoiceHotkey(prefs.current).catch(e => onError.current(e));
-    return () => { ++operation.current; clearTimeout(releaseTimer.current); window.removeEventListener('dorham-native-mute', nativeMuted); native?.(); window.removeEventListener('dorham-voice-input-changed', changed); window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', release); document.removeEventListener('visibilitychange', visible); };
+    return () => {
+      ++operation.current;
+      clearTimeout(releaseTimer.current);
+      window.removeEventListener('dorham-native-mute', nativeMuted);
+      native?.();
+      window.removeEventListener('dorham-voice-input-changed', changed);
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', visible);
+    };
   }, []);
   useEffect(() => { if (!active) { state.current.release(); applyRef.current(); } }, [active]);
   async function prepare(transferMuted?: boolean) {
@@ -139,13 +163,122 @@ export function useVoiceInput(transport: RefObject<Pick<MediaTransport, 'setMute
     }
     cancel();
   };
-  return { muted, locked, preferences, prepare, muteBeforeDeafen, warning, cancel, confirm, toggle: () => { request('manual'); if (!guard.current() && prefs.current.mode === 'push' && state.current.muted) onNotice.current(t('Hold {key} to talk. Pressing the talk key also clears manual mute.', { key: bindingLabel(prefs.current.binding) })); } };
+  return {
+    muted,
+    locked,
+    preferences,
+    prepare,
+    muteBeforeDeafen,
+    warning,
+    cancel,
+    confirm,
+    toggle: () => {
+      request('manual');
+      if (!guard.current() && prefs.current.mode === 'push' && state.current.muted) {
+        onNotice.current(
+          t('Hold {key} to talk. Pressing the talk key also clears manual mute.', {
+            key: bindingLabel(prefs.current.binding),
+          }),
+        );
+      }
+    },
+  };
 }
 
 export function VoiceInputSettings() {
-  const [prefs, setPrefs] = useState(readVoiceInput), [recording, setRecording] = useState(false), [notice, setNotice] = useState('');
-  const save = (value: VoiceInputPreferences) => { setPrefs(value); try { localStorage.setItem('dorham-voice-input', JSON.stringify(value)); } catch { setNotice('Device storage is unavailable.'); } window.dispatchEvent(new Event('dorham-voice-input-changed')); };
-  useEffect(() => { if (!recording) return; const record = (e: KeyboardEvent) => { e.preventDefault(); e.stopImmediatePropagation(); if (e.key === 'Escape') { setRecording(false); return; } const binding = { code: e.code, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey }; if (!e.metaKey && validBinding(binding)) { save({ ...prefs, binding }); setRecording(false); setNotice(''); } else setNotice('Choose a letter, number, function key, Space or navigation key.'); }; window.addEventListener('keydown', record, true); return () => window.removeEventListener('keydown', record, true); }, [recording, prefs]);
-  if (Capacitor.getPlatform() === 'android') return <p>{t('Use the microphone button in the call bar to mute or unmute.')}</p>;
-  return <section className="voice-input-settings"><h3>{t('Voice input & hotkeys')}</h3><label>{t('Input mode')}<select aria-label={t("Voice input mode")} value={prefs.mode} onChange={e => save({ ...prefs, mode: e.target.value as VoiceInputPreferences['mode'] })}><option value="open">{t('Open microphone')}</option><option value="push">{t('Push to talk')}</option><option value="toggle">{t('Toggle to talk')}</option></select></label>{prefs.mode !== 'open' && <><label>{t('Talk key')}<button type="button" className="secondary" data-hotkey-capture aria-label={t("Record talk hotkey")} onClick={() => setRecording(true)} onBlur={() => setRecording(false)}>{recording ? t('Press a key combination · Esc to cancel') : bindingLabel(prefs.binding)}</button></label>{window.desktop && <label className="check-row"><input type="checkbox" checked={prefs.background} onChange={e => save({ ...prefs, background: e.target.checked })}/>{t('Work while using games and other apps')}</label>}{window.desktop && prefs.background && /^Numpad\d$/.test(prefs.binding.code) && <p>{t('Turn on Num Lock to use a numpad digit as a Windows background talk key.')}</p>}<p>{t(window.desktop && prefs.background ? 'Windows background talk keys work in other apps and the tray. Toggle-to-talk stays on when switching apps. Lock, sleep or helper failure mutes the microphone.' : 'Push-to-talk releases when this page loses focus. Toggle-to-talk stays on until toggled off or you leave the call. Function keys work while typing; letter keys do not. Website hotkeys cannot be pressed from other apps.')}</p></>}{notice && <p role="status">{t(notice)}</p>}</section>;
+  const [prefs, setPrefs] = useState(readVoiceInput);
+  const [recording, setRecording] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const save = (value: VoiceInputPreferences) => {
+    setPrefs(value);
+    try {
+      localStorage.setItem('dorham-voice-input', JSON.stringify(value));
+    } catch {
+      setNotice('Device storage is unavailable.');
+    }
+    window.dispatchEvent(new Event('dorham-voice-input-changed'));
+  };
+
+  useEffect(() => {
+    if (!recording) return;
+    const record = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape') {
+        setRecording(false);
+        return;
+      }
+      const binding = { code: e.code, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey };
+      if (!e.metaKey && validBinding(binding)) {
+        save({ ...prefs, binding });
+        setRecording(false);
+        setNotice('');
+      } else {
+        setNotice('Choose a letter, number, function key, Space or navigation key.');
+      }
+    };
+    window.addEventListener('keydown', record, true);
+    return () => window.removeEventListener('keydown', record, true);
+  }, [recording, prefs]);
+
+  if (Capacitor.getPlatform() === 'android') {
+    return <p>{t('Use the microphone button in the call bar to mute or unmute.')}</p>;
+  }
+
+  return (
+    <section className="voice-input-settings">
+      <h3>{t('Voice input & hotkeys')}</h3>
+      <label>
+        {t('Input mode')}
+        <select
+          aria-label={t("Voice input mode")}
+          value={prefs.mode}
+          onChange={e => save({ ...prefs, mode: e.target.value as VoiceInputPreferences['mode'] })}
+        >
+          <option value="open">{t('Open microphone')}</option>
+          <option value="push">{t('Push to talk')}</option>
+          <option value="toggle">{t('Toggle to talk')}</option>
+        </select>
+      </label>
+      {prefs.mode !== 'open' && (
+        <>
+          <label>
+            {t('Talk key')}
+            <button
+              type="button"
+              className="secondary"
+              data-hotkey-capture
+              aria-label={t("Record talk hotkey")}
+              onClick={() => setRecording(true)}
+              onBlur={() => setRecording(false)}
+            >
+              {recording ? t('Press a key combination · Esc to cancel') : bindingLabel(prefs.binding)}
+            </button>
+          </label>
+          {window.desktop && (
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={prefs.background}
+                onChange={e => save({ ...prefs, background: e.target.checked })}
+              />
+              {t('Work while using games and other apps')}
+            </label>
+          )}
+          {window.desktop && prefs.background && /^Numpad\d$/.test(prefs.binding.code) && (
+            <p>{t('Turn on Num Lock to use a numpad digit as a Windows background talk key.')}</p>
+          )}
+          <p>
+            {t(
+              window.desktop && prefs.background
+                ? 'Windows background talk keys work in other apps and the tray. Toggle-to-talk stays on when switching apps. Lock, sleep or helper failure mutes the microphone.'
+                : 'Push-to-talk releases when this page loses focus. Toggle-to-talk stays on until toggled off or you leave the call. Function keys work while typing; letter keys do not. Website hotkeys cannot be pressed from other apps.',
+            )}
+          </p>
+        </>
+      )}
+      {notice && <p role="status">{t(notice)}</p>}
+    </section>
+  );
 }

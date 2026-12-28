@@ -52,10 +52,102 @@ export function RecoverySetup({ account, username, error }: { account: string; u
     setDismissed(true);
   }
   if (!open) return null;
-  return <dialog ref={dialog} className="modal-backdrop" aria-label={t('Protect your account')} onCancel={e => { e.preventDefault(); if (!busy) dismiss(); }}><div className="modal recovery-setup">
-    <header><div><span className="eyebrow">{t('ACCOUNT RECOVERY')}</span><h2>{t('Protect your account')}</h2></div></header>
-    <p>{t('Save your recovery codes now so you can reset a forgotten password. This reminder appears once for your account.')}</p>
-    {codes.length ? <><p>{t('Each code works once. Save this set before continuing.')}</p><pre className="recovery-code-grid" dir="ltr">{codes.join('\n')}</pre><button className="secondary" disabled={busy} onClick={() => { const blob = new Blob([`Dorham recovery codes\nUsername: ${username}\n${codes.join('\n')}\nKeep private. Each code works once.`], { type: 'text/plain' }), url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = 'dorham-recovery-codes.txt'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }}>{t('Save recovery codes')}</button><label className="check-row"><input type="checkbox" checked={saved} onChange={e => setSaved(e.target.checked)}/>{t('I have saved my recovery codes')}</label><button className="primary" disabled={!saved || busy} onClick={() => { void dismiss(); }}>{t('Continue to Dorham')}</button><button className="secondary" type="button" disabled={busy} onClick={dismiss}>{t('Set up later in Account settings')}</button></> : <><p>{t(hasCodes ? 'You already have recovery codes. Keep them if you saved them; generating a new set invalidates the previous set.' : 'Confirm your current password to generate a private set of recovery codes.')}</p><SignedInPasswordReset error={error}/><form onSubmit={e => { e.preventDefault(); setBusy(true); void request('/auth/recovery-codes', { password }).then(value => { issued = null; setCodes(value.codes); setPassword(''); }).catch(error).finally(() => setBusy(false)); }}><label>{t('Current password')}<input type="password" required autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/></label><button className="primary" disabled={busy || !password}>{t('Generate recovery codes')}</button></form><button className="secondary" disabled={busy} onClick={() => { void dismiss(); }}>{t(hasCodes ? 'I already saved my codes' : 'Set up later in Account settings')}</button></>}
-    <PasswordResetGuide/>
-  </div></dialog>;
+  return (
+    <dialog
+      ref={dialog}
+      className="modal-backdrop"
+      aria-label={t('Protect your account')}
+      onCancel={e => {
+        e.preventDefault();
+        if (!busy) dismiss();
+      }}
+    >
+      <div className="modal recovery-setup">
+        <header>
+          <div>
+            <span className="eyebrow">{t('ACCOUNT RECOVERY')}</span>
+            <h2>{t('Protect your account')}</h2>
+          </div>
+        </header>
+        <p>{t('Save your recovery codes now so you can reset a forgotten password. This reminder appears once for your account.')}</p>
+        {codes.length ? (
+          <>
+            <p>{t('Each code works once. Save this set before continuing.')}</p>
+            <pre className="recovery-code-grid" dir="ltr">{codes.join('\n')}</pre>
+            <button
+              className="secondary"
+              disabled={busy}
+              onClick={() => {
+                const blob = new Blob(
+                  [`Dorham recovery codes\nUsername: ${username}\n${codes.join('\n')}\nKeep private. Each code works once.`],
+                  { type: 'text/plain' },
+                );
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'dorham-recovery-codes.txt';
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+            >
+              {t('Save recovery codes')}
+            </button>
+            <label className="check-row">
+              <input type="checkbox" checked={saved} onChange={e => setSaved(e.target.checked)} />
+              {t('I have saved my recovery codes')}
+            </label>
+            <button className="primary" disabled={!saved || busy} onClick={() => { void dismiss(); }}>
+              {t('Continue to Dorham')}
+            </button>
+            <button className="secondary" type="button" disabled={busy} onClick={dismiss}>
+              {t('Set up later in Account settings')}
+            </button>
+          </>
+        ) : (
+          <>
+            <p>
+              {t(
+                hasCodes
+                  ? 'You already have recovery codes. Keep them if you saved them; generating a new set invalidates the previous set.'
+                  : 'Confirm your current password to generate a private set of recovery codes.',
+              )}
+            </p>
+            <SignedInPasswordReset error={error} />
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                setBusy(true);
+                void request('/auth/recovery-codes', { password })
+                  .then(value => {
+                    issued = null;
+                    setCodes(value.codes);
+                    setPassword('');
+                  })
+                  .catch(error)
+                  .finally(() => setBusy(false));
+              }}
+            >
+              <label>
+                {t('Current password')}
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                />
+              </label>
+              <button className="primary" disabled={busy || !password}>
+                {t('Generate recovery codes')}
+              </button>
+            </form>
+            <button className="secondary" disabled={busy} onClick={() => { void dismiss(); }}>
+              {t(hasCodes ? 'I already saved my codes' : 'Set up later in Account settings')}
+            </button>
+          </>
+        )}
+        <PasswordResetGuide />
+      </div>
+    </dialog>
+  );
 }

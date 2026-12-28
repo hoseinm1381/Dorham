@@ -33,13 +33,65 @@ export function AudioProcessingControls({ transport, onError, onBusyChange }: { 
       });
     } catch (error) { onError(error); } finally { setPending(null); working(false); refresh(value => value + 1); }
   }
-  return <fieldset className="audio-processing" disabled={busy} aria-busy={busy}><legend>{tr("Microphone processing")}</legend>
-    {([['echoCancellation', tr("Echo cancellation")], ['autoGainControl', tr("Automatic microphone level")]] as const).map(([key, label]) => <div key={key}>
-      <label><input type="checkbox" checked={pending?.[key] ?? state.requested[key]} disabled={!state.supported[key]} onChange={e => { void update(key, e.target.checked); }}/>{tr(label)}</label>
-      <small role="status">{busy ? tr("Applying…") : !state.supported[key] ? tr("Not supported by this browser") : !state.active ? tr("Applies when you join voice") : state.effective[key] === undefined ? tr("Browser does not report its applied setting") : tr('Microphone: {state}', { state: tr(state.effective[key] ? 'On' : 'Off') })}</small>
-    </div>)}
-    <div><label><input type="checkbox" aria-label={tr('Voice clarity')} checked={clarity} onChange={e => { const enabled = e.target.checked; working(true); void Promise.resolve(transport?.setVoiceClarity?.(enabled)).then(() => { setClarity(enabled); saveVoiceClarity(enabled); }).catch(onError).finally(() => working(false)); }}/>{tr('Voice clarity')}</label><small>{tr('Reduces low rumble and gently clarifies speech on this device. Turn off to save processing on a weak PC. No extra server processing.')}</small></div>
-    {state.pending && <p role="status">{tr("Saved. Leave and rejoin voice to apply these changes.")}</p>}
-
-  </fieldset>;
+  return (
+    <fieldset className="audio-processing" disabled={busy} aria-busy={busy}>
+      <legend>{tr("Microphone processing")}</legend>
+      {([
+        ['echoCancellation', tr("Echo cancellation")],
+        ['autoGainControl', tr("Automatic microphone level")],
+      ] as const).map(([key, label]) => (
+        <div key={key}>
+          <label>
+            <input
+              type="checkbox"
+              checked={pending?.[key] ?? state.requested[key]}
+              disabled={!state.supported[key]}
+              onChange={e => {
+                void update(key, e.target.checked);
+              }}
+            />
+            {tr(label)}
+          </label>
+          <small role="status">
+            {busy
+              ? tr("Applying…")
+              : !state.supported[key]
+                ? tr("Not supported by this browser")
+                : !state.active
+                  ? tr("Applies when you join voice")
+                  : state.effective[key] === undefined
+                    ? tr("Browser does not report its applied setting")
+                    : tr('Microphone: {state}', { state: tr(state.effective[key] ? 'On' : 'Off') })}
+          </small>
+        </div>
+      ))}
+      <div>
+        <label>
+          <input
+            type="checkbox"
+            aria-label={tr('Voice clarity')}
+            checked={clarity}
+            onChange={e => {
+              const enabled = e.target.checked;
+              working(true);
+              void Promise.resolve(transport?.setVoiceClarity?.(enabled))
+                .then(() => {
+                  setClarity(enabled);
+                  saveVoiceClarity(enabled);
+                })
+                .catch(onError)
+                .finally(() => working(false));
+            }}
+          />
+          {tr('Voice clarity')}
+        </label>
+        <small>
+          {tr(
+            'Reduces low rumble and gently clarifies speech on this device. Turn off to save processing on a weak PC. No extra server processing.',
+          )}
+        </small>
+      </div>
+      {state.pending && <p role="status">{tr("Saved. Leave and rejoin voice to apply these changes.")}</p>}
+    </fieldset>
+  );
 }

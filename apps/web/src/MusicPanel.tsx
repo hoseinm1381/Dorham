@@ -239,7 +239,15 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
               </button>
               <MusicIcon label="Skip track" disabled={busy || !current} onClick={() => void command('skip', { entry: current?.id })}><SkipForward size={20}/></MusicIcon>
             </div>}
-            {!data.canDJ && data.canVote && current && <button className="secondary music-vote" disabled={busy || data.voted} onClick={() => void command('vote', { entry: current.id })}>{t(data.voted ? 'Vote cast' : 'Vote to skip')} · {formatNumber(data.votes)}/{formatNumber(data.skipThreshold)}</button>}
+            {!data.canDJ && data.canVote && current && (
+              <button
+                className="secondary music-vote"
+                disabled={busy || data.voted}
+                onClick={() => void command('vote', { entry: current.id })}
+              >
+                {t(data.voted ? 'Vote cast' : 'Vote to skip')} · {formatNumber(data.votes)}/{formatNumber(data.skipThreshold)}
+              </button>
+            )}
             <div className="music-listening">
               <div><Headphones size={16}/><strong>{t('Your listening')}</strong></div>
               <div className="music-volume">
@@ -251,10 +259,48 @@ export function MusicPanel({ channel, name, account, socket, listening, close }:
           </section>
           <section className="music-content">
             <nav className="music-tabs" aria-label={t('Music views')}>
-              {(['Library', 'Queue'] as const).map(next => <button key={next} type="button" aria-current={tab === next ? 'page' : undefined} onClick={() => { setTab(next); setMoreOpen(false); }}>{t(next)}{next === 'Queue' && queued.length > 0 && <small>{formatNumber(queued.length)}</small>}</button>)}
-              <button type="button" aria-expanded={moreOpen} aria-current={extraTabs.includes(tab) ? 'page' : undefined} onClick={() => setMoreOpen(value => !value)}>{t('More')}</button>
+              {(['Library', 'Queue'] as const).map(next => (
+                <button
+                  key={next}
+                  type="button"
+                  aria-current={tab === next ? 'page' : undefined}
+                  onClick={() => {
+                    setTab(next);
+                    setMoreOpen(false);
+                  }}
+                >
+                  {t(next)}
+                  {next === 'Queue' && queued.length > 0 && <small>{formatNumber(queued.length)}</small>}
+                </button>
+              ))}
+              <button
+                type="button"
+                aria-expanded={moreOpen}
+                aria-current={extraTabs.includes(tab) ? 'page' : undefined}
+                onClick={() => setMoreOpen(value => !value)}
+              >
+                {t('More')}
+              </button>
             </nav>
-            {moreOpen && <div className="music-more">{extraTabs.map(next => <button className="secondary" key={next} type="button" aria-current={tab === next ? 'page' : undefined} onClick={() => { setTab(next); setMoreOpen(false); }}>{next === 'Music settings' && <Settings2 size={15} aria-hidden="true"/>}{t(next)}</button>)}</div>}
+            {moreOpen && (
+              <div className="music-more">
+                {extraTabs.map(next => (
+                  <button
+                    className="secondary"
+                    key={next}
+                    type="button"
+                    aria-current={tab === next ? 'page' : undefined}
+                    onClick={() => {
+                      setTab(next);
+                      setMoreOpen(false);
+                    }}
+                  >
+                    {next === 'Music settings' && <Settings2 size={15} aria-hidden="true" />}
+                    {t(next)}
+                  </button>
+                ))}
+              </div>
+            )}
             {tab === 'Library' && <MusicLibrary data={data} busy={busy} command={command} listening={listening} playlists={() => { setTab('Playlists'); setMoreOpen(false); }}/>}
             {tab === 'Queue' && <MusicQueue data={data} busy={busy} command={command} account={account}/>}
             {tab === 'Playlists' && <MusicPlaylists data={data} busy={busy} command={command}/>}
@@ -322,23 +368,87 @@ function MusicQueue({ data, busy, account, command }: { data: MusicData; busy: b
     {data.canDJ && <div className="music-filter">
       <button disabled={busy || list.length < 2} onClick={() => void command('shuffle')}><Shuffle size={15}/>{t('Shuffle')}</button>
       {data.canUnshuffle && <button disabled={busy} onClick={() => void command('unshuffle')}>{t('Undo shuffle')}</button>}
-      <button aria-pressed={state.repeat !== 'off'} disabled={busy} onClick={() => void command('repeat', { value: repeat })}>{state.repeat === 'track' ? <Repeat1 size={15}/> : <Repeat size={15}/>} {t(state.repeat === 'off' ? 'Repeat off' : state.repeat === 'track' ? 'Repeat track' : 'Repeat queue')}</button>
+      <button aria-pressed={state.repeat !== 'off'} disabled={busy} onClick={() => void command('repeat', { value: repeat })}>
+        {state.repeat === 'track' ? <Repeat1 size={15} /> : <Repeat size={15} />}{' '}
+        {t(state.repeat === 'off' ? 'Repeat off' : state.repeat === 'track' ? 'Repeat track' : 'Repeat queue')}
+      </button>
       {!clearing && <button disabled={busy || !list.length} onClick={() => setClearing(true)}>{t('Clear queue')}</button>}
       {clearing && <><button disabled={busy} onClick={() => void command('clear').then(ok => { if (ok) setClearing(false); })}>{t('Confirm clear')}</button><button onClick={() => setClearing(false)}>{t('Cancel')}</button></>}
       {data.canUndo && <button disabled={busy} onClick={() => void command('undo')}>{t('Restore queue')}</button>}
     </div>}
     {!list.length && <p className="music-empty">{t('The next track you add will appear here.')}</p>}
-    <div className="music-list">{list.map(entry => <div key={entry.id} draggable={data.canDJ && !busy} className={dragged === entry.id ? 'music-dragging' : undefined} onDragStart={event => { event.dataTransfer.setData('text/plain', entry.id); setDragged(entry.id); }} onDragEnd={() => setDragged('')} onDragOver={event => { if (dragged && data.canDJ) event.preventDefault(); }} onDrop={event => { if (dragged && dragged !== entry.id && data.canDJ) { event.preventDefault(); move(dragged, indexOf(entry)); } setDragged(''); }}>
-      <TrackRow track={entry.track} subtitle={<> · {t('Requested by {name}', { name: entry.name })}</>}>
-        {data.canDJ && <><MusicIcon label="Move up" disabled={busy || indexOf(entry) === 0} onClick={() => move(entry.id, indexOf(entry) - 1)}><ArrowUp size={16}/></MusicIcon><MusicIcon label="Move down" disabled={busy || indexOf(entry) === list.length - 1} onClick={() => move(entry.id, indexOf(entry) + 1)}><ArrowDown size={16}/></MusicIcon></>}
-        {(data.canDJ || account === entry.requester) && <MusicIcon label="Remove track" disabled={busy} onClick={() => void command('remove', { entry: entry.id })}><Trash2 size={16}/></MusicIcon>}
-      </TrackRow>
-    </div>)}</div>
+    <div className="music-list">
+      {list.map(entry => (
+        <div
+          key={entry.id}
+          draggable={data.canDJ && !busy}
+          className={dragged === entry.id ? 'music-dragging' : undefined}
+          onDragStart={event => {
+            event.dataTransfer.setData('text/plain', entry.id);
+            setDragged(entry.id);
+          }}
+          onDragEnd={() => setDragged('')}
+          onDragOver={event => {
+            if (dragged && data.canDJ) event.preventDefault();
+          }}
+          onDrop={event => {
+            if (dragged && dragged !== entry.id && data.canDJ) {
+              event.preventDefault();
+              move(dragged, indexOf(entry));
+            }
+            setDragged('');
+          }}
+        >
+          <TrackRow track={entry.track} subtitle={<> · {t('Requested by {name}', { name: entry.name })}</>}>
+            {data.canDJ && (
+              <>
+                <MusicIcon
+                  label="Move up"
+                  disabled={busy || indexOf(entry) === 0}
+                  onClick={() => move(entry.id, indexOf(entry) - 1)}
+                >
+                  <ArrowUp size={16} />
+                </MusicIcon>
+                <MusicIcon
+                  label="Move down"
+                  disabled={busy || indexOf(entry) === list.length - 1}
+                  onClick={() => move(entry.id, indexOf(entry) + 1)}
+                >
+                  <ArrowDown size={16} />
+                </MusicIcon>
+              </>
+            )}
+            {(data.canDJ || account === entry.requester) && (
+              <MusicIcon label="Remove track" disabled={busy} onClick={() => void command('remove', { entry: entry.id })}>
+                <Trash2 size={16} />
+              </MusicIcon>
+            )}
+          </TrackRow>
+        </div>
+      ))}
+    </div>
     {!!pending.length && <><div className="music-section-heading"><h3>{t('Pending requests')}</h3></div><div className="music-list">{pending.map(entry => <TrackRow track={entry.track} key={entry.id} subtitle={<> · {t('Requested by {name}', { name: entry.name })}</>}>
       {data.canDJ && <MusicIcon label="Approve request" disabled={busy} onClick={() => void command('approve', { entry: entry.id })}><Check size={17}/></MusicIcon>}
       <MusicIcon label={data.canDJ ? 'Reject request' : 'Withdraw request'} disabled={busy} onClick={() => void command(data.canDJ ? 'reject' : 'remove', { entry: entry.id, pending: true })}><X size={17}/></MusicIcon>
     </TrackRow>)}</div></>}
-    {!!state.history?.length && <details className="music-history"><summary>{t('Recently played')}</summary><div className="music-list">{state.history.map((entry, index) => <TrackRow track={entry.track} key={entry.id + index}><MusicIcon label="Add to queue" disabled={busy || !data.canRequest} onClick={() => void command('add', { track: entry.track.id })}><Plus size={17}/></MusicIcon></TrackRow>)}</div></details>}
+    {!!state.history?.length && (
+      <details className="music-history">
+        <summary>{t('Recently played')}</summary>
+        <div className="music-list">
+          {state.history.map((entry, index) => (
+            <TrackRow track={entry.track} key={entry.id + index}>
+              <MusicIcon
+                label="Add to queue"
+                disabled={busy || !data.canRequest}
+                onClick={() => void command('add', { track: entry.track.id })}
+              >
+                <Plus size={17} />
+              </MusicIcon>
+            </TrackRow>
+          ))}
+        </div>
+      </details>
+    )}
   </div>;
 }
 
@@ -367,22 +477,107 @@ function MusicPlaylists({ data, busy, command }: { data: MusicData; busy: boolea
     {edit && <form className="music-form" onSubmit={submit}>
       {(edit === 'new' || edit.manageable) && <label>{t('Playlist name')}<input required maxLength={60} value={name} onChange={event => setName(event.target.value)}/></label>}
       {edit === 'new' && <>
-        {data.canDJ && <><label className="music-checkbox"><input type="checkbox" checked={shared} onChange={event => setShared(event.target.checked)}/>{t('Share with the voice channel')}</label>{shared && <label className="music-checkbox"><input type="checkbox" checked={collaborative} onChange={event => setCollaborative(event.target.checked)}/>{t('Allow members to edit tracks')}</label>}</>}
-        <label className="music-checkbox"><input type="checkbox" checked={currentQueue} onChange={event => setCurrentQueue(event.target.checked)}/>{t('Save current queue')}</label>
+        {data.canDJ && (
+          <>
+            <label className="music-checkbox">
+              <input type="checkbox" checked={shared} onChange={event => setShared(event.target.checked)} />
+              {t('Share with the voice channel')}
+            </label>
+            {shared && (
+              <label className="music-checkbox">
+                <input type="checkbox" checked={collaborative} onChange={event => setCollaborative(event.target.checked)} />
+                {t('Allow members to edit tracks')}
+              </label>
+            )}
+          </>
+        )}
+        <label className="music-checkbox">
+          <input type="checkbox" checked={currentQueue} onChange={event => setCurrentQueue(event.target.checked)} />
+          {t('Save current queue')}
+        </label>
       </>}
-      {!currentQueue && <fieldset className="music-choices"><legend>{t('Choose tracks')}</legend>{data.library.map(track => <label className="music-checkbox" key={track.id}><input type="checkbox" checked={selected.includes(track.id)} onChange={() => toggle(track.id)}/><bdi>{track.title}</bdi></label>)}</fieldset>}
+      {!currentQueue && (
+        <fieldset className="music-choices">
+          <legend>{t('Choose tracks')}</legend>
+          {data.library.map(track => (
+            <label className="music-checkbox" key={track.id}>
+              <input type="checkbox" checked={selected.includes(track.id)} onChange={() => toggle(track.id)} />
+              <bdi>{track.title}</bdi>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <div className="music-filter"><button disabled={busy || !selected.length && !currentQueue}>{t('Save playlist')}</button><button type="button" onClick={() => setEdit(undefined)}>{t('Cancel')}</button></div>
     </form>}
     {!playlists.length && !edit && <p className="music-empty">{t('Save your favorite tracks or the current queue as a playlist.')}</p>}
-    {playlists.map(list => <div className="music-playlist" key={list.id}>
-      <div className="music-track-row"><MusicAvatar/><button type="button" className="music-track-text" aria-expanded={view === list.id} onClick={() => { setView(view === list.id ? '' : list.id); setSelected(list.tracks || []); }}><strong><bdi>{list.original ? t(list.name) : list.name}</bdi></strong><small>{t(list.original ? 'Official playlist' : list.shared ? 'Shared' : 'Private')} · {formatNumber(list.tracks?.length || 0)} {t('tracks')}</small></button>
-      <div className="music-row-actions">{list.editable && <MusicIcon label="Edit playlist" disabled={busy} onClick={() => openEditor(list)}><Settings2 size={16}/></MusicIcon>}
-      {data.canRequest && <MusicIcon label="Add playlist to queue" disabled={busy || !list.tracks?.length} onClick={() => void command('import', { playlist: list.id })}><ListMusic size={18}/></MusicIcon>}</div></div>
-      {view === list.id && !edit && <div className="music-form music-playlist-preview">
-        <fieldset className="music-choices"><legend>{t('Choose tracks to add')}</legend>{(list.tracks || []).map((id, index) => <label key={id + index} className="music-checkbox"><input type="checkbox" checked={selected.includes(id)} onChange={() => toggle(id)}/><bdi>{data.library.find(track => track.id === id)?.title || t('Unavailable track')}</bdi></label>)}</fieldset>
-        <div className="music-filter">{data.canRequest && <button disabled={busy || !selected.length} onClick={() => void command('import', { playlist: list.id, tracks: selected })}>{t('Add selected tracks')}</button>}{list.manageable && <button disabled={busy} onClick={() => void command('deletePlaylist', { playlist: list.id })}>{t('Delete playlist')}</button>}</div>
-      </div>}
-    </div>)}
+    {playlists.map(list => (
+      <div className="music-playlist" key={list.id}>
+        <div className="music-track-row">
+          <MusicAvatar />
+          <button
+            type="button"
+            className="music-track-text"
+            aria-expanded={view === list.id}
+            onClick={() => {
+              setView(view === list.id ? '' : list.id);
+              setSelected(list.tracks || []);
+            }}
+          >
+            <strong>
+              <bdi>{list.original ? t(list.name) : list.name}</bdi>
+            </strong>
+            <small>
+              {t(list.original ? 'Official playlist' : list.shared ? 'Shared' : 'Private')} ·{' '}
+              {formatNumber(list.tracks?.length || 0)} {t('tracks')}
+            </small>
+          </button>
+          <div className="music-row-actions">
+            {list.editable && (
+              <MusicIcon label="Edit playlist" disabled={busy} onClick={() => openEditor(list)}>
+                <Settings2 size={16} />
+              </MusicIcon>
+            )}
+            {data.canRequest && (
+              <MusicIcon
+                label="Add playlist to queue"
+                disabled={busy || !list.tracks?.length}
+                onClick={() => void command('import', { playlist: list.id })}
+              >
+                <ListMusic size={18} />
+              </MusicIcon>
+            )}
+          </div>
+        </div>
+        {view === list.id && !edit && (
+          <div className="music-form music-playlist-preview">
+            <fieldset className="music-choices">
+              <legend>{t('Choose tracks to add')}</legend>
+              {(list.tracks || []).map((id, index) => (
+                <label key={id + index} className="music-checkbox">
+                  <input type="checkbox" checked={selected.includes(id)} onChange={() => toggle(id)} />
+                  <bdi>{data.library.find(track => track.id === id)?.title || t('Unavailable track')}</bdi>
+                </label>
+              ))}
+            </fieldset>
+            <div className="music-filter">
+              {data.canRequest && (
+                <button
+                  disabled={busy || !selected.length}
+                  onClick={() => void command('import', { playlist: list.id, tracks: selected })}
+                >
+                  {t('Add selected tracks')}
+                </button>
+              )}
+              {list.manageable && (
+                <button disabled={busy} onClick={() => void command('deletePlaylist', { playlist: list.id })}>
+                  {t('Delete playlist')}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    ))}
   </div>;
 }
 
@@ -395,18 +590,65 @@ function MusicSettings({ data, busy, listening, command }: { data: MusicData; bu
   return <div className="music-pane">
     <div className="music-form"><h3>{t('Your listening')}</h3>
       <label className="music-checkbox"><input type="checkbox" checked={listening.startMuted} onChange={event => listening.update({ startMuted: event.target.checked })}/>{t('Start with music muted when joining voice')}</label>
-      <label>{t('Lower music while people talk')}<select value={listening.duck} onChange={event => listening.update({ duck: event.target.value as MusicListening['duck'] })}><option value="off">{t('Off')}</option><option value="light">{t('Light')}</option><option value="strong">{t('Strong')}</option></select></label>
-      <label>{t('Sleep timer')}<select value="" onChange={event => listening.setSleep(Number(event.target.value) ? Date.now() + Number(event.target.value) * 60000 : 0)}><option value="" disabled>{listening.sleep ? t('Timer active') : t('Off')}</option><option value="0">{t('Turn off timer')}</option>{[15, 30, 60].map(min => <option key={min} value={min}>{t('{count} minutes', { count: formatNumber(min) })}</option>)}</select></label>
+      <label>
+        {t('Lower music while people talk')}
+        <select
+          value={listening.duck}
+          onChange={event => listening.update({ duck: event.target.value as MusicListening['duck'] })}
+        >
+          <option value="off">{t('Off')}</option>
+          <option value="light">{t('Light')}</option>
+          <option value="strong">{t('Strong')}</option>
+        </select>
+      </label>
+      <label>
+        {t('Sleep timer')}
+        <select
+          value=""
+          onChange={event =>
+            listening.setSleep(Number(event.target.value) ? Date.now() + Number(event.target.value) * 60000 : 0)
+          }
+        >
+          <option value="" disabled>{listening.sleep ? t('Timer active') : t('Off')}</option>
+          <option value="0">{t('Turn off timer')}</option>
+          {[15, 30, 60].map(min => (
+            <option key={min} value={min}>
+              {t('{count} minutes', { count: formatNumber(min) })}
+            </option>
+          ))}
+        </select>
+      </label>
     </div>
     {data.canDJ && <div className="music-form"><h3>{t('Room playback')}</h3>
       <label>{t('Room music level')}<input type="range" min={0} max={data.state.policy.maxVolume} value={roomVolume} onChange={event => setRoomVolume(Number(event.target.value))}/><output>{formatNumber(roomVolume)}%</output></label>
       <button type="button" className="secondary" disabled={busy || data.state.policy.disabled || roomVolume === data.state.volume} onClick={() => void command('volume', { value: roomVolume })}>{t('Set room level')}</button>
       <label className="check-row"><input type="checkbox" checked={Boolean(data.state.lowBandwidth)} disabled={busy || data.state.policy.disabled} onChange={event => { void command('quality', { lowBandwidth: event.target.checked }); }}/>{t('Use less data for room music')}</label>
-      <label>{t('Continue with a shared playlist')}<select disabled={busy || data.state.policy.disabled} value={data.state.autoplay || ''} onChange={event => void command('autoplay', { playlist: event.target.value })}><option value="">{t('Off')}</option>{playlists.map(list => <option key={list.id} value={list.id}>{list.name}</option>)}</select></label>
+      <label>
+        {t('Continue with a shared playlist')}
+        <select
+          disabled={busy || data.state.policy.disabled}
+          value={data.state.autoplay || ''}
+          onChange={event => void command('autoplay', { playlist: event.target.value })}
+        >
+          <option value="">{t('Off')}</option>
+          {playlists.map(list => (
+            <option key={list.id} value={list.id}>
+              {list.name}
+            </option>
+          ))}
+        </select>
+      </label>
     </div>}
     {data.canDJ && <MusicEvents data={data} busy={busy} command={command}/>}
     {data.canManage && <form className="music-form" onSubmit={event => { event.preventDefault(); void command('policy', { ...policy, djRole: policy.djRole || '' }); }}><h3>{t('Channel permissions')}</h3>
-      <label>{t('Who can queue music?')}<select value={policy.mode} onChange={event => change('mode', event.target.value)}><option value="open">{t('Members in voice')}</option><option value="dj">{t('DJs only')}</option><option value="approval">{t('Requests require approval')}</option></select></label>
+      <label>
+        {t('Who can queue music?')}
+        <select value={policy.mode} onChange={event => change('mode', event.target.value)}>
+          <option value="open">{t('Members in voice')}</option>
+          <option value="dj">{t('DJs only')}</option>
+          <option value="approval">{t('Requests require approval')}</option>
+        </select>
+      </label>
       <label>{t('Additional DJ role')}<select value={policy.djRole || ''} onChange={event => change('djRole', event.target.value)}><option value="">{t('None')}</option>{data.roles?.map(role => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label>
       <label>{t('Maximum room level')}<input type="range" min={10} max={100} value={policy.maxVolume} onChange={event => change('maxVolume', Number(event.target.value))}/><output>{formatNumber(policy.maxVolume)}%</output></label>
       {checks.map(([key, label]) => <label className="music-checkbox" key={key}><input type="checkbox" checked={policy[key]} onChange={event => change(key, event.target.checked)}/>{t(label)}</label>)}

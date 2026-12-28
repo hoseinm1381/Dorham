@@ -22,7 +22,31 @@ subscribeStorage(() => {
   }
 });
 
-export function FileComposer({ conversationId, files, change, error, androidPicker, fileInput, setPending, sending = false, incomingShare, clearShare, appendText }: { conversationId: string; files: Attachment[]; change: (files: Attachment[] | ((previous: Attachment[]) => Attachment[])) => void; error: (e: unknown) => void; androidPicker?: AndroidPicker; fileInput?: RefObject<HTMLInputElement | null>; setPending?: (pending: boolean) => void; sending?: boolean; incomingShare?: AndroidShare; clearShare?: (id: string) => void; appendText?: (text: string) => boolean }) {
+export function FileComposer({
+  conversationId,
+  files,
+  change,
+  error,
+  androidPicker,
+  fileInput,
+  setPending,
+  sending = false,
+  incomingShare,
+  clearShare,
+  appendText,
+}: {
+  conversationId: string;
+  files: Attachment[];
+  change: (files: Attachment[] | ((previous: Attachment[]) => Attachment[])) => void;
+  error: (e: unknown) => void;
+  androidPicker?: AndroidPicker;
+  fileInput?: RefObject<HTMLInputElement | null>;
+  setPending?: (pending: boolean) => void;
+  sending?: boolean;
+  incomingShare?: AndroidShare;
+  clearShare?: (id: string) => void;
+  appendText?: (text: string) => boolean;
+}) {
   const [busy, setBusy] = useState(false), [abort, setAbort] = useState<AbortController | null>(null), [picture, setPicture] = useState<{ original: File; compressed: File; url: string } | null>(null);
   const [usageRevision, setUsageRevision] = useState(0);
   const [paused, setPaused] = useState<UploadDraft>();
@@ -242,7 +266,27 @@ export function FileComposer({ conversationId, files, change, error, androidPick
     }
   }
   return <div className="file-composer" ref={element}>
-    {dropTarget && createPortal(<div className="chat-file-drop" role="status"><div><Upload size={24} aria-hidden="true"/><strong>{tr(pending || sending ? 'Finish or cancel the current attachment first.' : files.length >= 4 ? 'You can attach up to four files to one message.' : 'Drop to attach files')}</strong>{!pending && !sending && files.length < 4 && <small>{tr('Review your files, then send your message.')}</small>}</div></div>, dropTarget)}
+    {dropTarget &&
+      createPortal(
+        <div className="chat-file-drop" role="status">
+          <div>
+            <Upload size={24} aria-hidden="true" />
+            <strong>
+              {tr(
+                pending || sending
+                  ? 'Finish or cancel the current attachment first.'
+                  : files.length >= 4
+                    ? 'You can attach up to four files to one message.'
+                    : 'Drop to attach files',
+              )}
+            </strong>
+            {!pending && !sending && files.length < 4 && (
+              <small>{tr('Review your files, then send your message.')}</small>
+            )}
+          </div>
+        </div>,
+        dropTarget,
+      )}
     {incomingShare && <div className="incoming-share">
       <div><strong>{tr('Shared from another app')}</strong>
         <span dir="auto">{[...incomingShare.names, incomingShare.text].filter(Boolean).join(' · ')}</span>
@@ -252,7 +296,25 @@ export function FileComposer({ conversationId, files, change, error, androidPick
       </button>
       <button type="button" className="icon-button" aria-label={tr('Dismiss')} onClick={() => { importJob.current?.abort(); clearShare?.(incomingShare.id); }}><X size={17}/></button>
     </div>}
-    <div className="upload-tools">{!androidPicker && <label className="upload-attach" title={tr('Attach file')}><Paperclip size={16}/><span className="upload-label">{tr('Attach file')}</span><input ref={fileInput} type="file" multiple disabled={pending || sending || files.length >= 4} onChange={e => pickFiles(e.currentTarget, false, true)}/></label>}{!androidPicker && !pending && files.length < 4 && <span className="upload-drop-hint">{tr('Drop files in this chat')}</span>}<UploadAllowance revision={usageRevision}/></div>
+    <div className="upload-tools">
+      {!androidPicker && (
+        <label className="upload-attach" title={tr('Attach file')}>
+          <Paperclip size={16} />
+          <span className="upload-label">{tr('Attach file')}</span>
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            disabled={pending || sending || files.length >= 4}
+            onChange={e => pickFiles(e.currentTarget, false, true)}
+          />
+        </label>
+      )}
+      {!androidPicker && !pending && files.length < 4 && (
+        <span className="upload-drop-hint">{tr('Drop files in this chat')}</span>
+      )}
+      <UploadAllowance revision={usageRevision} />
+    </div>
     {androidPicker && <>
       <input ref={galleryInput} type="file" hidden multiple accept="image/*,video/*" onChange={e => pickFiles(e.currentTarget, true)}/>
       <input ref={filesInput} type="file" hidden multiple onChange={e => pickFiles(e.currentTarget, false)}/>
@@ -273,7 +335,77 @@ export function FileComposer({ conversationId, files, change, error, androidPick
       <span role="status">{tr('{count} attachments waiting', { count: String(queued) })}</span>
       <button type="button" className="secondary" onClick={() => { queue.current.items = []; setQueued(0); }}>{tr('Clear queue')}</button>
     </div>}
-    {paused && <div className="compression-preview"><strong dir="auto">{paused.file.name}</strong><progress aria-label={tr("Upload progress")} max={paused.file.size} value={uploaded}/>{cancelling && <small role="status">{tr("Cancelling upload…")}</small>}{busy && abort && !cancelling && <><button type="button" className="secondary" onClick={() => abort.abort()}>{tr("Pause upload")}</button><button type="button" className="secondary" onClick={cancelActiveUpload}>{tr("Cancel upload")}</button></>}{!busy && <><button type="button" className="secondary" onClick={() => transfer(paused.file, paused)}>{tr("Resume upload")}</button><button type="button" className="secondary" onClick={() => { void cancelPausedUpload(paused); }}>{tr("Cancel upload")}</button></>}</div>}{picture && <div className="compression-preview"><img src={picture.url} alt={tr('Compressed picture preview')}/><p>{tr('Picture compressed on this device. Review quality before uploading.')}</p><p className="compression-sizes"><span>{tr("Original: {size}", { size: formatFileSize(picture.original.size) })}</span><br/><span>{tr("Compressed: {size}", { size: formatFileSize(picture.compressed.size) })}</span></p><button type="button" className="secondary" onClick={() => transfer(picture.compressed)}>{tr('Upload compressed picture')}</button><button type="button" className="secondary" onClick={() => transfer(picture.original)}>{tr('Upload original')}</button><button type="button" className="secondary" onClick={() => { locked.current = false; setPicture(null); }}>{tr('Cancel upload')}</button></div>}{files.map(a => <span className="attachment-draft" key={a.id}>{a.name}<button type="button" aria-label={tr('Remove attachment')} onClick={() => { void request(`/attachments/${a.id}`, {}, 'DELETE').then(() => change(previous => previous.filter(f => f.id !== a.id))).catch(error); }}>×</button></span>)}</div>;
+    {paused && (
+      <div className="compression-preview">
+        <strong dir="auto">{paused.file.name}</strong>
+        <progress aria-label={tr("Upload progress")} max={paused.file.size} value={uploaded} />
+        {cancelling && <small role="status">{tr("Cancelling upload…")}</small>}
+        {busy && abort && !cancelling && (
+          <>
+            <button type="button" className="secondary" onClick={() => abort.abort()}>
+              {tr("Pause upload")}
+            </button>
+            <button type="button" className="secondary" onClick={cancelActiveUpload}>
+              {tr("Cancel upload")}
+            </button>
+          </>
+        )}
+        {!busy && (
+          <>
+            <button type="button" className="secondary" onClick={() => transfer(paused.file, paused)}>
+              {tr("Resume upload")}
+            </button>
+            <button type="button" className="secondary" onClick={() => { void cancelPausedUpload(paused); }}>
+              {tr("Cancel upload")}
+            </button>
+          </>
+        )}
+      </div>
+    )}
+    {picture && (
+      <div className="compression-preview">
+        <img src={picture.url} alt={tr('Compressed picture preview')} />
+        <p>{tr('Picture compressed on this device. Review quality before uploading.')}</p>
+        <p className="compression-sizes">
+          <span>{tr("Original: {size}", { size: formatFileSize(picture.original.size) })}</span>
+          <br />
+          <span>{tr("Compressed: {size}", { size: formatFileSize(picture.compressed.size) })}</span>
+        </p>
+        <button type="button" className="secondary" onClick={() => transfer(picture.compressed)}>
+          {tr('Upload compressed picture')}
+        </button>
+        <button type="button" className="secondary" onClick={() => transfer(picture.original)}>
+          {tr('Upload original')}
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => {
+            locked.current = false;
+            setPicture(null);
+          }}
+        >
+          {tr('Cancel upload')}
+        </button>
+      </div>
+    )}
+    {files.map(a => (
+      <span className="attachment-draft" key={a.id}>
+        {a.name}
+        <button
+          type="button"
+          aria-label={tr('Remove attachment')}
+          onClick={() => {
+            void request(`/attachments/${a.id}`, {}, 'DELETE')
+              .then(() => change(previous => previous.filter(f => f.id !== a.id)))
+              .catch(error);
+          }}
+        >
+          ×
+        </button>
+      </span>
+    ))}
+  </div>;
 }
 export function MessageAttachments({ files, conversation, error }: { files?: Attachment[]; conversation: string; error: (e: unknown) => void }) {
   return <div className="message-attachments">{files?.map(file => <AttachmentCard key={file.id} file={file} conversation={conversation} error={error}/>)}</div>;
@@ -295,7 +427,47 @@ export function VoicePolicy({ channel, refresh, error }: { channel: Channel; ref
     };
   }, [channel.serverId]);
   if (channel.kind !== 'voice' || !channel.permissions.manageChannels) return null;
-  return <form className="settings-voice-policy" onSubmit={e => { e.preventDefault(); void request(`/voice/${channel.id}/policy`, { locked, userLimit: limit, tagMode: mode, requiredTags: required }, 'PATCH').then(refresh).catch(error); }}><label className="check-row"><input type="checkbox" checked={locked} onChange={e => setLocked(e.target.checked)}/>{tr("Lock new joins")}</label><label>{tr("User limit")}<input type="number" min={1} max={16} required value={limit} onChange={e => setLimit(Number(e.target.value))}/></label><label>{tr("Required tags")}<select value={mode} onChange={e => setMode(e.target.value as typeof mode)}><option value="ANY">{tr("Any selected tag")}</option><option value="ALL">{tr("All selected tags")}</option></select></label>{tags.map(t => <label className="check-row" key={t.id}><input type="checkbox" checked={required.includes(t.id)} onChange={e => setRequired(old => e.target.checked ? [...old, t.id] : old.filter(id => id !== t.id))}/>{t.name}</label>)}<p>{tr("No selected tags means normal role permissions apply. Owners retain access. Removing a required member tag disconnects that member immediately.")}</p><button className="secondary">{tr("Save voice settings")}</button></form>;
+  return (
+    <form
+      className="settings-voice-policy"
+      onSubmit={e => {
+        e.preventDefault();
+        void request(`/voice/${channel.id}/policy`, { locked, userLimit: limit, tagMode: mode, requiredTags: required }, 'PATCH')
+          .then(refresh)
+          .catch(error);
+      }}
+    >
+      <label className="check-row">
+        <input type="checkbox" checked={locked} onChange={e => setLocked(e.target.checked)} />
+        {tr("Lock new joins")}
+      </label>
+      <label>
+        {tr("User limit")}
+        <input type="number" min={1} max={16} required value={limit} onChange={e => setLimit(Number(e.target.value))} />
+      </label>
+      <label>
+        {tr("Required tags")}
+        <select value={mode} onChange={e => setMode(e.target.value as typeof mode)}>
+          <option value="ANY">{tr("Any selected tag")}</option>
+          <option value="ALL">{tr("All selected tags")}</option>
+        </select>
+      </label>
+      {tags.map(t => (
+        <label className="check-row" key={t.id}>
+          <input
+            type="checkbox"
+            checked={required.includes(t.id)}
+            onChange={e => setRequired(old => (e.target.checked ? [...old, t.id] : old.filter(id => id !== t.id)))}
+          />
+          {t.name}
+        </label>
+      ))}
+      <p>
+        {tr("No selected tags means normal role permissions apply. Owners retain access. Removing a required member tag disconnects that member immediately.")}
+      </p>
+      <button className="secondary">{tr("Save voice settings")}</button>
+    </form>
+  );
 }
 export function VoiceModeration({ room, channels, account, open }: {
   room: VoiceRoom;

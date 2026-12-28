@@ -26,7 +26,30 @@ export class DraftStore {
         const voice = p?.speech;
         const speech = voice && typeof voice.channelId === 'string' && voice.channelId.length <= 80 &&
           typeof voice.epoch === 'string' && voice.epoch.length <= 80 && Number.isSafeInteger(voice.sentAt) ? voice : undefined;
-        const pending: PendingSend | null = p && typeof p.requestId === 'string' && p.requestId.length <= 100 && typeof p.content === 'string' && p.content.length <= 4000 && Number.isFinite(p.createdAt) && p.createdAt <= Date.now() + 60000 && (p.replyTo === null || typeof p.replyTo === 'string') && Array.isArray(p.attachmentIds) && p.attachmentIds.length <= 4 && p.attachmentIds.every((id: unknown) => typeof id === 'string' && id.length <= 100) ? { requestId: p.requestId, content: p.content, tts: p.tts === true, createdAt: p.createdAt, replyTo: p.replyTo, attachmentIds: p.attachmentIds, editMessageId: typeof p.editMessageId === 'string' ? p.editMessageId : undefined, status: 'failed', error: 'Delivery was interrupted. Retry explicitly.' } : null;
+        const pending: PendingSend | null =
+          p &&
+          typeof p.requestId === 'string' &&
+          p.requestId.length <= 100 &&
+          typeof p.content === 'string' &&
+          p.content.length <= 4000 &&
+          Number.isFinite(p.createdAt) &&
+          p.createdAt <= Date.now() + 60000 &&
+          (p.replyTo === null || typeof p.replyTo === 'string') &&
+          Array.isArray(p.attachmentIds) &&
+          p.attachmentIds.length <= 4 &&
+          p.attachmentIds.every((id: unknown) => typeof id === 'string' && id.length <= 100)
+            ? {
+                requestId: p.requestId,
+                content: p.content,
+                tts: p.tts === true,
+                createdAt: p.createdAt,
+                replyTo: p.replyTo,
+                attachmentIds: p.attachmentIds,
+                editMessageId: typeof p.editMessageId === 'string' ? p.editMessageId : undefined,
+                status: 'failed',
+                error: 'Delivery was interrupted. Retry explicitly.',
+              }
+            : null;
         const editing = target(value.editingId, conversation);
         const editText = typeof value.editText === 'string' ? value.editText.slice(0, 4000) : undefined;
         this.data.set(key, { text: editing && editText === undefined ? '' : value.text, files, reply: target(value.replyId, conversation), editing, editText: editing ? editText ?? value.text : undefined, pending: pending && { ...pending, speech }, updatedAt: value.updatedAt });

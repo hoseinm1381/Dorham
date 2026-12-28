@@ -112,17 +112,97 @@ export function AttachmentCard({ file, conversation, error }: { file: Attachment
   const progressBar = progress !== undefined && <progress value={progress} max={1} aria-label={tr('Download progress')}/>;
   const description = <><strong dir="auto">{file.name}</strong><small>{formatFileSize(file.size)} · {file.available ? tr('Expires: {time}', { time: new Date(file.expiresAt).toLocaleString(currentLanguage()) }) : tr('Expired or unavailable')}</small></>;
   return <div className={`attachment-card ${kind ? 'media-attachment' : ''}${gallery ? ' android-gallery-attachment' : ''}`} ref={host}>
-    {file.available && kind && <div className="attachment-preview">
-      {source && !failed && (kind === 'image' ? <button className="attachment-image-button" aria-label={tr('Open image: {name}', { name: file.name })} onClick={() => setExpanded(true)}><img src={source} crossOrigin="anonymous" referrerPolicy="no-referrer" alt={file.name} loading="lazy" decoding="async" onError={unavailable}/></button> : <video ref={video} src={source} crossOrigin="anonymous" controls playsInline preload="metadata" aria-label={tr('Play video: {name}', { name: file.name })} onError={unavailable} onPlay={videoStarted}/>)}
-      {!source && !failed && ((kind === 'video' || dataSaver) && !mediaRequested ? <button type="button" className="secondary" onClick={android && kind === 'video' ? openVideo : () => setMediaRequested(true)}>{tr(kind === 'video' ? android ? 'Open video' : 'Load video' : 'Load image')}</button> : <span className="preview-status">{tr('Loading preview…')}</span>)}
-      {failed && <div className="preview-status">{tr('Preview unavailable. Download the file to view it.')}{!full && <button className="secondary" type="button" onClick={() => setMediaRequested(true)}>{tr('Load original')}</button>}</div>}
-    </div>}
+    {file.available && kind && (
+      <div className="attachment-preview">
+        {source &&
+          !failed &&
+          (kind === 'image' ? (
+            <button
+              className="attachment-image-button"
+              aria-label={tr('Open image: {name}', { name: file.name })}
+              onClick={() => setExpanded(true)}
+            >
+              <img
+                src={source}
+                crossOrigin="anonymous"
+                referrerPolicy="no-referrer"
+                alt={file.name}
+                loading="lazy"
+                decoding="async"
+                onError={unavailable}
+              />
+            </button>
+          ) : (
+            <video
+              ref={video}
+              src={source}
+              crossOrigin="anonymous"
+              controls
+              playsInline
+              preload="metadata"
+              aria-label={tr('Play video: {name}', { name: file.name })}
+              onError={unavailable}
+              onPlay={videoStarted}
+            />
+          ))}
+        {!source &&
+          !failed &&
+          ((kind === 'video' || dataSaver) && !mediaRequested ? (
+            <button
+              type="button"
+              className="secondary"
+              onClick={android && kind === 'video' ? openVideo : () => setMediaRequested(true)}
+            >
+              {tr(kind === 'video' ? (android ? 'Open video' : 'Load video') : 'Load image')}
+            </button>
+          ) : (
+            <span className="preview-status">{tr('Loading preview…')}</span>
+          ))}
+        {failed && (
+          <div className="preview-status">
+            {tr('Preview unavailable. Download the file to view it.')}
+            {!full && (
+              <button className="secondary" type="button" onClick={() => setMediaRequested(true)}>
+                {tr('Load original')}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    )}
     <div className="attachment-caption"><span>{description}{progressBar}{gallery && saveStatus && <small role="status">{tr(saveStatus)}</small>}</span>
       {gallery ? <>{kind === 'video' && source && !failed && <button type="button" className="attachment-download" onClick={openVideo}>{tr('Full screen')}</button>}{galleryActions}</> :
         <button type="button" className="attachment-download" disabled={!canDownload} aria-label={progress === undefined ? tr('Download {name}', { name: file.name }) : tr('Pause download')} onClick={() => startDownload()}>{tr(progress === undefined ? 'Download' : 'Pause download')}</button>}
     </div>
     {android && expanded && kind && <AndroidMediaViewer name={file.name} kind={kind} source={source} failed={failed} initialTime={viewerTime} unavailable={unavailable}
       close={closeViewer} onPlay={videoStarted} actions={<>{galleryActions}{progressBar}{saveStatus && <p className="android-media-status" role="status">{tr(saveStatus)}</p>}</>}/>}
-    {!android && kind === 'image' && <dialog ref={dialog} className="image-viewer" aria-label={tr('Image viewer')} onCancel={event => { event.preventDefault(); setExpanded(false); }} onClick={event => { if (event.target === event.currentTarget) setExpanded(false); }} onClose={() => setExpanded(false)}><header><strong dir="auto">{file.name}</strong><button aria-label={tr('Close image')} onClick={() => setExpanded(false)}>×</button></header>{expanded && source && <img src={source} crossOrigin="anonymous" referrerPolicy="no-referrer" alt={file.name} onError={unavailable}/>}<button className="secondary" onClick={() => startDownload()}>{tr(progress === undefined ? 'Download' : 'Pause download')}</button></dialog>}
+    {!android && kind === 'image' && (
+      <dialog
+        ref={dialog}
+        className="image-viewer"
+        aria-label={tr('Image viewer')}
+        onCancel={event => {
+          event.preventDefault();
+          setExpanded(false);
+        }}
+        onClick={event => {
+          if (event.target === event.currentTarget) setExpanded(false);
+        }}
+        onClose={() => setExpanded(false)}
+      >
+        <header>
+          <strong dir="auto">{file.name}</strong>
+          <button aria-label={tr('Close image')} onClick={() => setExpanded(false)}>
+            ×
+          </button>
+        </header>
+        {expanded && source && (
+          <img src={source} crossOrigin="anonymous" referrerPolicy="no-referrer" alt={file.name} onError={unavailable} />
+        )}
+        <button className="secondary" onClick={() => startDownload()}>
+          {tr(progress === undefined ? 'Download' : 'Pause download')}
+        </button>
+      </dialog>
+    )}
   </div>;
 }
