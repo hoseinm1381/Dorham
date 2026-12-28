@@ -196,7 +196,7 @@ async fn handshake(origin: &str, token: &str, relay: bool) -> Result<Ws> {
 async fn pump(
     ws: &mut Ws,
     calls: &mut mpsc::Receiver<Call>,
-    events: &mpsc::UnboundedSender<Incoming>,
+    events: &mpsc::Sender<Incoming>,
 ) -> Result<()> {
     let mut ready = false;
     let mut pending = HashMap::<u64, Call>::new();
@@ -231,14 +231,14 @@ async fn pump(
                 match m {
                     Message::Text(s)=>match parse(&s){
                         Packet::Ping(data)=>timeout(Duration::from_secs(5),ws.send(Message::text(format!("3{data}")))).await??,
-                        Packet::Ready=>{ready=true;events.send(Incoming::Up)?;}
-                        Packet::Denied=>{events.send(Incoming::Reauth)?;break}
+                        Packet::Ready=>{ready=true;events.send(Incoming::Up).await?;}
+                        Packet::Denied=>{events.send(Incoming::Reauth).await?;break}
                         Packet::Close=>break,
                         Packet::Ack(id,value)=>if let Some(call)=pending.remove(&id){let _=call.reply.send(value);},
                         Packet::Push(ack,name,data)=>{
                             if name=="connection:probe"{
                                 if let Some(id)=ack{ws.send(Message::text(format!("43{id}[{{\"version\":1}}]"))).await?;}
-                            }else{events.send(Incoming::Push(name,data))?;}
+                            }else{events.send(Incoming::Push(name,data)).await?;}
                         }
                         Packet::Ignore=>{}
                     },
@@ -253,15 +253,15 @@ async fn pump(
 }
 pub fn start(
     origin: String,
-    auth: watch::Receiver<String>,
+    mut auth: watch::Receiver<String>,
     relay: bool,
-) -> (Wire, mpsc::UnboundedReceiver<Incoming>) {
+) -> (Wire, mpsc::Receiver<Incoming>) {
     let (tx, mut calls) = mpsc::channel::<Call>(128);
-    let (events, out) = mpsc::unbounded_channel();
+    let (events, out) = mpsc::channel::<Incoming>(512);
     tokio::spawn(async move {
         let mut backoff = 500u64;
         loop {
-            let token = auth.borrow().clone();
+            let token = auth.borrow_and_update().clone();
             if token.is_empty() {
                 break;
             }
@@ -273,20 +273,37 @@ pub fn start(
                     let _ = pump(&mut ws, &mut calls, &events).await;
                 }
             };
-            tokio::select! {_=events.closed()=>break,_=attempt=>{}}
-            if events.send(Incoming::Down).is_err() {
+            tokio::select! {
+                _ = events.closed() => break,
+                changed = auth.changed() => {
+                    if changed.is_err() || auth.borrow().is_empty() {
+                        break;
+                    }
+                }
+                _ = attempt => {}
+            }
+            if auth.borrow().is_empty() || events.send(Incoming::Down).await.is_err() {
                 break;
             }
             if start.elapsed() > Duration::from_secs(15) {
-                backoff = 500
+                backoff = 500;
             }
             let wait = sleep(Duration::from_millis(backoff));
             tokio::pin!(wait);
             loop {
                 tokio::select! {
-                    _=&mut wait=>break,
-                    _=events.closed()=>return,
-                    c=calls.recv()=>if let Some(call)=c{let _=call.reply.send(Err("Reconnecting. Try again in a moment.".into()));}else{return}
+                    _ = &mut wait => break,
+                    _ = events.closed() => return,
+                    changed = auth.changed() => {
+                        if changed.is_err() || auth.borrow().is_empty() {
+                            return;
+                        }
+                    }
+                    c = calls.recv() => if let Some(call) = c {
+                        let _ = call.reply.send(Err("Reconnecting. Try again in a moment.".into()));
+                    } else {
+                        return;
+                    }
                 }
             }
             backoff = (backoff * 2).min(8000);
@@ -323,6 +340,22 @@ mod tests {
         ] {
             assert!(matches!(parse(bad), Packet::Ignore));
         }
+    }
+
+    #[tokio::test]
+    async fn wire_cancels_immediately_when_auth_cleared_during_backoff() {
+        let (auth_tx, auth_rx) = watch::channel("token".to_owned());
+        let (_wire, mut events) = start("http://127.0.0.1:1".into(), auth_rx, false);
+        let first = timeout(Duration::from_secs(3), events.recv()).await;
+        assert!(matches!(first, Ok(Some(Incoming::Down))));
+        let t0 = Instant::now();
+        let _ = auth_tx.send(String::new());
+        let closed = timeout(Duration::from_millis(300), events.recv()).await;
+        assert!(
+            matches!(closed, Ok(None)),
+            "wire task should close promptly on auth clear: {closed:?}"
+        );
+        assert!(t0.elapsed() < Duration::from_millis(300));
     }
 }
 

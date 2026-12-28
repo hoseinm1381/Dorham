@@ -613,7 +613,7 @@ pub fn start() -> (
     async_channel::Receiver<Event>,
 ) {
     let (tx, rx) = mpsc::channel();
-    let (pipe, events) = async_channel::unbounded();
+    let (pipe, events) = async_channel::bounded(1024);
     let sender = pipe.clone();
     std::thread::spawn(move || {
         if rx.recv().is_err() {

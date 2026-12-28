@@ -69,8 +69,9 @@ fn fetch(client: &Client, origin: &str, path: &str) -> Option<Picture> {
     decode(&bytes, 192)
 }
 impl Art {
-    pub fn clear(&self) {
-        self.entries.borrow_mut().clear()
+    pub fn shutdown(&mut self) {
+        self.queue.take();
+        self.entries.borrow_mut().clear();
     }
     pub fn start(
         client: Option<&Client>,
@@ -249,5 +250,18 @@ mod tests {
         }
         assert!(decode(b"not an image", 192).is_none());
         assert!(decode(include_bytes!("../../web/public/icon-192.png"), 96).is_some());
+    }
+
+    #[test]
+    fn shutdown_closes_queue_and_clears_entries() {
+        let (tx, rx) = async_channel::bounded(8);
+        let mut art = super::Art {
+            queue: Some(tx),
+            ..Default::default()
+        };
+        assert!(!rx.is_closed());
+        art.shutdown();
+        assert!(rx.is_closed());
+        assert!(art.entries.borrow().is_empty());
     }
 }

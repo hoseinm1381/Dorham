@@ -214,7 +214,7 @@ impl Integration {
             env!("CARGO_PKG_VERSION"),
             "|"
         ));
-        let (tx, events) = async_channel::unbounded();
+        let (tx, events) = async_channel::bounded(128);
         let mut value = Self {
             tx,
             shared: Shared::default(),

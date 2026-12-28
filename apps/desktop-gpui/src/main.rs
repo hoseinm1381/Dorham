@@ -501,7 +501,7 @@ impl Desktop {
                 self.screen_sync(w, cx);
                 self.screens = Default::default();
                 self.local.reset();
-                self.art.clear();
+                self.art.shutdown();
                 self.files = Default::default();
                 self.server.clear();
                 self.members.clear();

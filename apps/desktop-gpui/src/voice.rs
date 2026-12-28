@@ -216,21 +216,27 @@ pub struct Live {
     in_call: std::sync::Arc<std::sync::atomic::AtomicBool>,
     cutoff: crate::sound::Cutoff,
     pub auth: watch::Sender<String>,
+    stop: watch::Sender<bool>,
     pub frames: Frames,
-    tx: mpsc::UnboundedSender<(Action, u64)>,
+    tx: mpsc::Sender<(Action, u64)>,
 }
 impl Live {
     pub fn in_call(&self) -> bool {
         self.in_call.load(Ordering::Acquire)
     }
     pub fn send(&self, c: Action) {
-        if c.cuts_microphone() {
-            self.cutoff.hold()
+        let cut = c.cuts_microphone();
+        if cut {
+            self.cutoff.hold();
         }
-        let _ = self.tx.send((c, broadcast::capture_epoch()));
+        if self.tx.try_send((c, broadcast::capture_epoch())).is_err() && cut {
+            self.cutoff.release();
+        }
     }
     pub fn stop(&self) {
-        self.send(Action::Stop);
+        self.auth.send_replace(String::new());
+        self.stop.send_replace(true);
+        let _ = self.tx.try_send((Action::Stop, broadcast::capture_epoch()));
     }
     pub fn rpc(&self, tag: &str, name: &str, body: Value) {
         self.send(Action::Rpc(tag.into(), name.into(), body));
@@ -250,7 +256,18 @@ impl Out {
                 Ordering::Release,
             );
         }
-        let _ = self.pipe.try_send(Event::Realtime(self.generation, s));
+        let coalescable = matches!(s, Signal::Meter(_));
+        let event = Event::Realtime(self.generation, s);
+        match self.pipe.try_send(event) {
+            Ok(()) | Err(async_channel::TrySendError::Closed(_)) => {}
+            Err(async_channel::TrySendError::Full(_)) if coalescable => {}
+            Err(async_channel::TrySendError::Full(event)) => {
+                let pipe = self.pipe.clone();
+                tokio::spawn(async move {
+                    let _ = pipe.send(event).await;
+                });
+            }
+        }
     }
 }
 pub fn start(
@@ -263,7 +280,8 @@ pub fn start(
     tone: Option<u32>,
 ) -> Live {
     let (auth, rx) = watch::channel(access);
-    let (tx, cmd) = mpsc::unbounded_channel();
+    let (stop, stop_rx) = watch::channel(false);
+    let (tx, cmd) = mpsc::channel(256);
     let in_call = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let out = Out {
         pipe,
@@ -308,7 +326,7 @@ pub fn start(
                 recovery: Recovery::default(),
             };
             s.render();
-            s.run(cmd, events).await;
+            s.run(cmd, events, stop_rx).await;
         });
     });
     Live {
@@ -316,6 +334,7 @@ pub fn start(
         cutoff,
         tx,
         auth,
+        stop,
         frames: feed,
     }
 }
@@ -939,8 +958,9 @@ impl Actor {
     }
     async fn run(
         &mut self,
-        mut cmds: mpsc::UnboundedReceiver<(Action, u64)>,
-        mut events: mpsc::UnboundedReceiver<Incoming>,
+        mut cmds: mpsc::Receiver<(Action, u64)>,
+        mut events: mpsc::Receiver<Incoming>,
+        mut stop: watch::Receiver<bool>,
     ) {
         let mut tick = interval(Duration::from_millis(250));
         let mut screen_check = interval(Duration::from_secs(2));
@@ -948,7 +968,15 @@ impl Actor {
         let mut last_level = 0;
         let mut last_renew = Instant::now() - Duration::from_secs(60);
         loop {
+            if *stop.borrow() {
+                break;
+            }
             tokio::select! {
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        break;
+                    }
+                }
                 c=cmds.recv()=>match c {
                     None | Some((Action::Stop, _)) => break,
                     Some((c, epoch)) => {
@@ -1016,6 +1044,12 @@ impl Actor {
                 }
             }
         }
+        if let Some(job) = self.connecting.take() {
+            job.abort();
+        }
+        if let Some(job) = self.heartbeat.take() {
+            job.abort();
+        }
         let media = self.media.take();
         if let Some(mut m) = media {
             m.disable();
@@ -1070,5 +1104,34 @@ mod tests {
             "a",
         );
         assert!(c.deaf() && c.muted() && !c.restricted && !c.silenced);
+    }
+
+    #[test]
+    fn live_send_releases_cutoff_when_command_channel_closed_or_full() {
+        let (auth, _) = watch::channel(String::new());
+        let (stop, _) = watch::channel(false);
+        let (tx, rx) = mpsc::channel(1);
+        let cutoff = crate::sound::Cutoff::default();
+        let live = Live {
+            in_call: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cutoff: cutoff.clone(),
+            auth,
+            stop,
+            frames: Frames::default(),
+            tx,
+        };
+        // First send fills capacity 1 and holds cutoff.
+        live.send(Action::SafetyMute);
+        assert!(cutoff.active());
+        // Second send fails (channel full) and must immediately release its own hold.
+        live.send(Action::SafetyMute);
+        assert!(cutoff.active());
+        // Drain the single queued command and release its hold -> cutoff returns to inactive.
+        drop(rx);
+        cutoff.release();
+        assert!(!cutoff.active());
+        // Sending on a closed channel must never leak cutoff.
+        live.send(Action::SafetyMute);
+        assert!(!cutoff.active());
     }
 }
