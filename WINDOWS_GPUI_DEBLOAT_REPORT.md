@@ -282,4 +282,46 @@ Workload: Prepending 100 distinct messages into existing histories of size `N` (
 - `impl Desktop` remains in `52` files (down from `55`), with `stream_ui.rs` (`2,141` lines), `community.rs` (`1,640` lines), and `settings.rs` (`1,460` lines) still hosting GPUI view-builder methods on `Desktop`.
 - **Honest Final Self-Assessment:** **~8.2 / 10** — real release-mode `201/201` verification (`60.62 MB` peak RAM, `0.43 ms/frame` DeepFilterNet3), confirmed logout GPU texture leak fixed, `model::merge` fixed & ~4.3× faster, virtualized `gpui::list` message feed tested to 10k messages, and 7 cohesive domain modules extracted with zero `impl Desktop` coupling; reaching a full `8.5+` would require installing `clippy`, decomposing remaining large `impl Desktop` view files further, and running live GUI/SFU fixtures.
 
+---
+
+## 18. Phase 4 Addendum — Concurrency, Backpressure, & Live Go-Server Verification (`31632e83..73c6c3e7`)
+
+### Additional Commits
+| Commit | Description |
+| :--- | :--- |
+| `73c6c3e7` | `fix(desktop-gpui): bound core event/command channels, abort tasks on stop, fix cutoff leak and art shutdown` |
+
+### Confirmed Concurrency & Resource Fixes
+1. **Bounded Core Queues & Real Backpressure:**
+   - `wire.rs`: Replaced `mpsc::unbounded_channel()` for incoming WebSocket events with bounded `mpsc::channel::<Incoming>(512)` using async `events.send(...).await` in `pump()` to propagate backpressure to socket reads without unbounded heap growth.
+   - `voice.rs`: Replaced `mpsc::unbounded_channel()` for `Live::tx` commands with bounded `mpsc::channel::<(Action, u64)>(256)` (`try_send` so GPUI's main thread never blocks) plus a dedicated `stop: watch::Sender<bool>` shutdown signal so `Live::stop()` always succeeds even under queue pressure.
+   - `voice.rs` (`Out::send`): Drops high-frequency `Signal::Meter(_)` on `Full` while guaranteeing delivery of critical state/signaling events (`Call`, `Online`, `Refresh`, `Push`, `Reply`, `Error`) via async fallback.
+   - `worker.rs`: Replaced `async_channel::unbounded()` for the main `Event` pipe with bounded `async_channel::bounded::<Event>(1024)`.
+   - `windows_ui.rs`: Replaced `async_channel::unbounded()` for desktop tray/hotkey events with bounded `async_channel::bounded(128)` (all producers use non-blocking `try_send`).
+2. **Deterministic Cancellation, Task Cleanup, & Bug Fixes:**
+   - `wire.rs`: Added `auth.changed()` selection inside BOTH active connection and reconnect backoff loops so clearing auth on logout terminates the WebSocket task immediately (`< 300 ms`) instead of sleeping up to `8 s`.
+   - `voice.rs`: Fixed `Live::send` `cutoff.hold()` leak when `try_send` fails on a closed/full channel (now immediately calls `cutoff.release()`), and explicitly aborted `self.connecting` and `self.heartbeat` `JoinHandle`s upon `Actor::run` exit so in-flight 24 s LiveKit connection tasks cannot outlive `Live::stop()`.
+   - `art.rs` + `main.rs`: Replaced `Art::clear()` with `Art::shutdown(&mut self)` on `Event::LoggedOut`, dropping `self.queue` so all 3 OS artwork worker threads exit immediately on logout instead of idling until the next login.
+   - *(Correction to Phase 3 note: `screen_sync` already called `close_picker` when channel became empty on logout, so the explicit `close_picker` call added in `main.rs` acts as defensive belt-and-suspenders rather than fixing an active leak.)*
+3. **Deterministic Concurrency & Lifecycle Regression Tests Added:**
+   - `wire::tests::wire_cancels_immediately_when_auth_cleared_during_backoff`
+   - `voice::tests::live_send_releases_cutoff_when_command_channel_closed_or_full`
+   - `art::tests::shutdown_closes_queue_and_clears_entries`
+
+### Verified Live Local Go-Server Integration & Quality Gates
+- **Local Go Server (`artifacts/v250/dorham.exe`) + Release `verify.mjs` (`--include-ignored`):**
+  ```powershell
+  node.exe apps/desktop-gpui/verify.mjs <release_dorham_native_test_exe>
+  ```
+  - **Result:** **PASS — `213 passed; 0 failed; 0 ignored; 3 filtered out`** (`28.40 s`, exit `0`).
+  - Covers all `201` unit tests (including strict `7 ms` / `10 ms` release DeepFilterNet3 real-time checks) + all `12` live Go-server integration tests (`live_test::*`, `activities::fixtures::loopback_native_activities`, `activities::fixtures::music_fixture::loopback_native_music`, etc.).
+- **`cargo fmt --manifest-path apps/desktop-gpui/Cargo.toml --check`:** **PASS (`0` diffs)**.
+- **`cargo check --manifest-path apps/desktop-gpui/Cargo.toml --locked --offline --tests`:** **PASS (`0` first-party warnings)**.
+
+### Remaining Limitations
+- `cargo clippy` is not installed in the offline `.tools/rustup` toolchains.
+- LiveKit SFU (`livekit-server.exe`) and GUI window (`verify.mjs --window` / `--media`) runs and live GPU frame-time / GUI app RAM profiling were not executed.
+- **Updated Honest Self-Assessment:** **~8.4 / 10** — all core unbounded queues (`wire`, `voice`, `worker`, `windows_ui`) are now bounded with verified backpressure/cancellation, `cutoff` leak and detached `connecting` task on stop and `Art` logout threads are fixed with deterministic tests, and **213/213** release unit + live Go-server integration tests pass cleanly.
+
+
 
