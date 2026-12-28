@@ -119,7 +119,6 @@ dialog.modal-backdrop::backdrop { background:#0009; }
 .app:is(.phone-web,.android-mobile) .gaming-voice-header .stream-participants { display:inline-flex; }
 .app:is(.phone-web,.android-mobile) .gaming-voice :is(.watch-stream,.share-switch,.share-stop-audio,.stream-audience summary) { min-height:44px; }
 .app:is(.phone-web,.android-mobile) .gaming-voice .share-stop-audio { width:44px; }
-@media(prefers-reduced-motion:reduce) { *,*:before,*:after { animation:none !important; transition:none !important; scroll-behavior:auto !important; } }
 
 .gaming-voice .stream-view:fullscreen,.gaming-voice .screen:fullscreen { width:100vw; height:100dvh; padding:12px; background:#0b0d12; color:#e7e8f0; }
 .gaming-voice .stream-view:fullscreen .screen { flex:1 1 0; }

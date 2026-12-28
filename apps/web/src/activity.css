@@ -54,7 +54,7 @@ dialog .call-strip {margin-block:5px 10px;border-radius:12px}
   .app .main .topbar-actions:has(.release-menu) {overflow:visible}
 }
 
-.activity-trigger:focus-visible {outline-offset:-3px!important}
+.icon-button.activity-trigger:focus-visible {outline-offset:-3px}
 .activity-shell .activity-list button small {max-width:100%}
 
 /* In compact web chat the room button already returns to the full participant list. */

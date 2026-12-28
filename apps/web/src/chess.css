@@ -340,6 +340,5 @@
   .chess-clock { min-width: 42px; font-size: .83rem; padding-block: 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chess-dialog *, .chess-dialog *::before, .chess-dialog *::after { animation: none !important; scroll-behavior: auto !important; }
   .chess-square:is(:has(.piece-capture), :has(.piece-deploy))::before { content: none; }
 }
