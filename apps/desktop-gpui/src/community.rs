@@ -4,7 +4,7 @@ mod rules;
 use call_ui::control;
 use panels::{Panel, items, link, text};
 use rules::{PERMISSIONS, named, parse_count, permissions, role_access, valid_public_id};
-pub use rules::{color, options_for, permission_keys};
+pub use rules::{color, options_for};
 use serde_json::{Value, json};
 use visual::{icon, label};
 use widgets::*;
