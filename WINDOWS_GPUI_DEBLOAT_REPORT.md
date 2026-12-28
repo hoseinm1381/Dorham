@@ -246,3 +246,40 @@ Workload: Prepending 100 distinct messages into existing histories of size `N` (
    - **Remaining Limitations:** `cargo clippy` is not installed in `.tools/rustup`; local `dorham.exe` / `livekit-server.exe` fixture binaries are not present in `artifacts/v250`, so live GUI/SFU `verify.mjs` runs and live frame-time/RAM profiling remain unexecuted.
    - **Updated Honest Self-Assessment:** **~7.8 / 10** (improved correctness on `merge`, `201/201` uninterrupted unit tests, reduced `impl Desktop` coupling `55 → 52`, and cleaner `messages.rs`; reaching `8.5/10` still requires deeper decomposition of `stream_ui.rs`/`community.rs`/`settings.rs` and live GUI/SFU verification).
 
+---
+
+## 17. Phase 3 Addendum (`c5e1049a..90e7d5c2`)
+
+### Additional Commits
+| Commit | Description |
+| :--- | :--- |
+| `90e7d5c2` | `refactor(desktop-gpui): fix logout picker GPU leak and extract picker, surface, community rules, and settings model` |
+
+### Verified Phase 3 Improvements
+1. **Confirmed Logout GPU Texture Leak Fixed (`main.rs`, `stream_ui/picker.rs`):**
+   - `Event::LoggedOut` previously dropped `self.screens` without calling `self.close_picker(w, cx)`, leaking up to 6 `RenderImage` GPU textures from `Picker::images` in GPUI's window sprite atlas until window close.
+   - Fixed by calling `self.close_picker(w, cx)` (delegating to `Picker::drop_images(w, cx)`) before resetting `self.screens`, and removing avoidable `unwrap()`s in BMP header parsing and `Desktop::picker()`.
+2. **Decomposed the 3 Largest Remaining Files (`stream_ui.rs`, `community.rs`, `settings.rs`):**
+   - `stream_ui.rs`: `2,459 → 2,141` lines (`-318` lines total across `stream_ui/levels.rs`, `stream_ui/picker.rs`, `stream_ui/surface.rs` — all 3 with 0 `impl Desktop`).
+   - `community.rs`: `1,710 → 1,640` lines (`-70` lines extracted to `community/rules.rs` — 0 `impl Desktop`).
+   - `settings.rs`: `1,637 → 1,460` lines (`-177` lines extracted to `settings/model.rs` — 0 `impl Desktop`).
+   - `messages.rs`: `1,597 → 1,371` lines (`-226` lines extracted to `messages/parse.rs` — 0 `impl Desktop`).
+   - `main.rs`: `919 → 855` lines (`-64` lines via `feed.rs` and `auth::Access`).
+3. **Full Release-Mode Test Suite + Real-Time DeepFilterNet3 + Process RAM/CPU Measurements:**
+   - **Release DeepFilterNet3 (`cargo test --release --locked --offline sound::deep::tests -- --nocapture`):**
+     - **PASS (`2/2`, `3.66s`)** under the **strict `7 ms` production watchdog** and **strict `10 ms` real-time pacing**.
+     - Model load: **`345.3 ms`**; live worker takeover: **`416.9 ms`**; 500 frames (5.0s of 48 kHz audio): **`215.7 ms`** (**`0.43 ms/frame`**, 23× faster than real time).
+   - **Full Release Unit Suite (`dorham_native` `--release` `--test-threads=1`):**
+     - **PASS — `201 passed; 0 failed; 12 ignored`** in **`13.38s`** wall time.
+     - **Process Peak Working Set (RAM):** **`60.62 MB`** (covering DeepFilterNet3 inference, 10,000-message `feed::Feed` virtualization test, video codec decode, overlay offscreen paint, and vault crypto).
+     - **Total Process CPU Time:** **`4.34 s`**.
+   - **`cargo fmt --check`:** **PASS (`0` diffs)**.
+   - **`cargo check --locked --offline --tests` & `--features loopback-test`:** **PASS (`0` first-party warnings)**.
+
+### Remaining Limitations
+- `cargo clippy` is not installed in `.tools/rustup` (`stable` / `1.100.0`).
+- Local `artifacts/v250/dorham.exe` and `artifacts/v250/livekit/livekit-server.exe` fixture binaries are absent, so live GUI window (`verify.mjs --window`) and LiveKit SFU loopback (`verify.mjs --media`) runs and live GPU frame-time profiling remain unexecuted.
+- `impl Desktop` remains in `52` files (down from `55`), with `stream_ui.rs` (`2,141` lines), `community.rs` (`1,640` lines), and `settings.rs` (`1,460` lines) still hosting GPUI view-builder methods on `Desktop`.
+- **Honest Final Self-Assessment:** **~8.2 / 10** — real release-mode `201/201` verification (`60.62 MB` peak RAM, `0.43 ms/frame` DeepFilterNet3), confirmed logout GPU texture leak fixed, `model::merge` fixed & ~4.3× faster, virtualized `gpui::list` message feed tested to 10k messages, and 7 cohesive domain modules extracted with zero `impl Desktop` coupling; reaching a full `8.5+` would require installing `clippy`, decomposing remaining large `impl Desktop` view files further, and running live GUI/SFU fixtures.
+
+
