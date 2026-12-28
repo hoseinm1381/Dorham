@@ -332,37 +332,6 @@ impl Desktop {
                     )),
             )
     }
-    pub fn speech_notice(&self, cx: &Context<Self>) -> Div {
-        let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
-        row()
-            .px_3()
-            .py_2()
-            .flex_wrap()
-            .bg(rgb(0x282e46))
-            .child(icon("mic", 16., 0xaeb9ff))
-            .child(
-                label(if fa {
-                    "صدای گفتار را پیش‌نمایش و انتخاب کنید."
-                } else {
-                    "Preview the new voices for your TTS messages."
-                })
-                .flex_1()
-                .min_w(px(140.)),
-            )
-            .child(
-                chip("choose-speech", self.tr("Choose speech voice"), true)
-                    .on_click(cx.listener(|v, _, w, cx| v.settings_to("settings-speech", w, cx))),
-            )
-            .child(
-                control("dismiss-speech", "x", "Dismiss", false).on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.preferences.speech_notice_seen = true;
-                        v.save_local(cx);
-                        cx.notify()
-                    },
-                )),
-            )
-    }
     fn settings_wide(&self) -> bool {
         self.viewport.width > px(680.)
     }
