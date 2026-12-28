@@ -221,6 +221,9 @@ struct CommandState {
     leave: Option<u64>,
     controls: Option<(bool, bool, bool, u64)>,
     mic_mode: Option<(MicMode, u64)>,
+    join: Option<(String, Option<Value>, u64)>,
+    configure: Option<(Settings, u64)>,
+    audio_stats: Option<(String, u64)>,
     normal: std::collections::VecDeque<(Action, u64)>,
 }
 
@@ -233,6 +236,9 @@ impl Default for CommandState {
             leave: None,
             controls: None,
             mic_mode: None,
+            join: None,
+            configure: None,
+            audio_stats: None,
             normal: std::collections::VecDeque::new(),
         }
     }
@@ -253,11 +259,11 @@ impl CommandQueue {
         })
     }
 
-    fn push(&self, c: Action, epoch: u64) {
+    fn push(&self, c: Action, epoch: u64) -> Result<(), Action> {
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if s.closed {
-                return;
+                return Err(c);
             }
             match c {
                 Action::Stop => {
@@ -299,15 +305,25 @@ impl CommandQueue {
                         self.cutoff.release();
                     }
                 }
+                Action::Join(channel, room) => {
+                    s.join = Some((channel, room, epoch));
+                }
+                Action::Configure(settings) => {
+                    s.configure = Some((settings, epoch));
+                }
+                Action::GetAudioStats(tag) => {
+                    s.audio_stats = Some((tag, epoch));
+                }
                 other => {
                     if s.normal.len() >= NORMAL_CMD_CAP {
-                        s.normal.pop_front();
+                        return Err(other);
                     }
                     s.normal.push_back((other, epoch));
                 }
             }
         }
         self.notify.notify_one();
+        Ok(())
     }
 
     fn try_pop(&self) -> Option<Option<(Action, u64)>> {
@@ -334,8 +350,17 @@ impl CommandQueue {
         if let Some((mode, epoch)) = s.mic_mode.take() {
             return Some(Some((Action::MicMode(mode), epoch)));
         }
+        if let Some((channel, room, epoch)) = s.join.take() {
+            return Some(Some((Action::Join(channel, room), epoch)));
+        }
+        if let Some((settings, epoch)) = s.configure.take() {
+            return Some(Some((Action::Configure(settings), epoch)));
+        }
         if let Some(item) = s.normal.pop_front() {
             return Some(Some(item));
+        }
+        if let Some((tag, epoch)) = s.audio_stats.take() {
+            return Some(Some((Action::GetAudioStats(tag), epoch)));
         }
         if s.closed {
             return Some(None);
@@ -369,6 +394,9 @@ impl CommandQueue {
             if s.mic_mode.take().is_some_and(|(m, _)| m == MicMode::Push) {
                 self.cutoff.release();
             }
+            s.join = None;
+            s.configure = None;
+            s.audio_stats = None;
             s.normal.clear();
         }
         self.notify.notify_waiters();
@@ -388,12 +416,12 @@ impl Live {
         self.in_call.load(Ordering::Acquire)
     }
     pub fn send(&self, c: Action) {
-        self.queue.push(c, broadcast::capture_epoch());
+        let _ = self.queue.push(c, broadcast::capture_epoch());
     }
     pub fn stop(&self) {
         self.auth.send_replace(String::new());
         self.stop.send_replace(true);
-        self.queue.push(Action::Stop, broadcast::capture_epoch());
+        let _ = self.queue.push(Action::Stop, broadcast::capture_epoch());
     }
     pub fn rpc(&self, tag: &str, name: &str, body: Value) {
         self.send(Action::Rpc(tag.into(), name.into(), body));
@@ -402,6 +430,8 @@ impl Live {
 
 struct OutState {
     closed: bool,
+    in_flight: bool,
+    resync: bool,
     pending: std::collections::VecDeque<Signal>,
     latest_online: Option<bool>,
     latest_call: Option<Call>,
@@ -414,6 +444,8 @@ impl Default for OutState {
     fn default() -> Self {
         Self {
             closed: false,
+            in_flight: false,
+            resync: false,
             pending: std::collections::VecDeque::new(),
             latest_online: None,
             latest_call: None,
@@ -427,30 +459,42 @@ impl Default for OutState {
 struct Outbox {
     state: std::sync::Mutex<OutState>,
     notify: tokio::sync::Notify,
+    space: tokio::sync::Notify,
     pipe: async_channel::Sender<Event>,
     generation: u64,
 }
 
 impl Outbox {
-    fn pop_next(&self) -> Option<Signal> {
+    fn begin_next(&self) -> Option<Signal> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(sig) = s.pending.pop_front() {
-            return Some(sig);
+        let next = if let Some(sig) = s.pending.pop_front() {
+            Some(sig)
+        } else if s.resync {
+            s.resync = false;
+            Some(Signal::Refresh)
+        } else if let Some(b) = s.latest_online.take() {
+            Some(Signal::Online(b))
+        } else if let Some(c) = s.latest_call.take() {
+            Some(Signal::Call(c))
+        } else if let Some(m) = s.latest_meter.take() {
+            Some(Signal::Meter(m))
+        } else {
+            #[cfg(any(test, feature = "loopback-test"))]
+            {
+                s.latest_audio.take().map(Signal::Audio)
+            }
+            #[cfg(not(any(test, feature = "loopback-test")))]
+            {
+                None
+            }
+        };
+        s.in_flight = next.is_some();
+        let has_space = s.pending.len() < OUT_PENDING_CAP;
+        drop(s);
+        if has_space {
+            self.space.notify_waiters();
         }
-        if let Some(b) = s.latest_online.take() {
-            return Some(Signal::Online(b));
-        }
-        if let Some(c) = s.latest_call.take() {
-            return Some(Signal::Call(c));
-        }
-        if let Some(m) = s.latest_meter.take() {
-            return Some(Signal::Meter(m));
-        }
-        #[cfg(any(test, feature = "loopback-test"))]
-        if let Some(a) = s.latest_audio.take() {
-            return Some(Signal::Audio(a));
-        }
-        None
+        next
     }
 
     fn is_closed(&self) -> bool {
@@ -461,6 +505,8 @@ impl Outbox {
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.closed = true;
+            s.in_flight = false;
+            s.resync = false;
             s.pending.clear();
             s.latest_online = None;
             s.latest_call = None;
@@ -471,6 +517,7 @@ impl Outbox {
             }
         }
         self.notify.notify_waiters();
+        self.space.notify_waiters();
     }
 }
 
@@ -489,6 +536,7 @@ impl Out {
         let box_ = std::sync::Arc::new(Outbox {
             state: std::sync::Mutex::new(OutState::default()),
             notify: tokio::sync::Notify::new(),
+            space: tokio::sync::Notify::new(),
             pipe,
             generation,
         });
@@ -496,7 +544,7 @@ impl Out {
         let drainer = tokio::spawn(async move {
             loop {
                 let notified = drainer_box.notify.notified();
-                while let Some(sig) = drainer_box.pop_next() {
+                while let Some(sig) = drainer_box.begin_next() {
                     if drainer_box
                         .pipe
                         .send(Event::Realtime(drainer_box.generation, sig))
@@ -516,7 +564,47 @@ impl Out {
         (Self { in_call, box_ }, drainer)
     }
 
+    fn is_saturated(&self) -> bool {
+        let st = self.box_.state.lock().unwrap_or_else(|e| e.into_inner());
+        !st.closed && st.pending.len() >= OUT_PENDING_CAP
+    }
+
+    async fn wait_for_space(&self) {
+        loop {
+            let notified = self.box_.space.notified();
+            {
+                let st = self.box_.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.closed || self.box_.pipe.is_closed() || st.pending.len() < OUT_PENDING_CAP {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    /// Async backpressure-aware delivery for order-sensitive FIFO signals.
+    /// Awaits queue space instead of dropping events when the consumer stalls.
+    async fn emit(&self, mut s: Signal) {
+        loop {
+            let notified = self.box_.space.notified();
+            match self.try_enqueue(s, false) {
+                Ok(()) => return,
+                Err(back) => {
+                    s = back;
+                    notified.await;
+                }
+            }
+        }
+    }
+
+    /// Non-blocking send for O(1) coalescable signals and synchronous callers.
+    /// Never bypasses an in-flight or pending FIFO signal, and marks explicit
+    /// resync (`Signal::Refresh`) if a synchronous FIFO burst exceeds capacity.
     fn send(&self, s: Signal) {
+        let _ = self.try_enqueue(s, true);
+    }
+
+    fn try_enqueue(&self, s: Signal, allow_resync: bool) -> Result<(), Signal> {
         if let Signal::Call(call) = &s {
             self.in_call.store(
                 call.active() || call.connecting || call.dm.is_object(),
@@ -527,31 +615,14 @@ impl Out {
         {
             let mut st = self.box_.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.closed || self.box_.pipe.is_closed() {
-                return;
+                return Ok(());
             }
-            // Flush already-pending FIFO signals into `pipe` first so a new signal
-            // can never overtake an older pending signal when a slot frees up.
-            while let Some(front) = st.pending.pop_front() {
-                match self
-                    .box_
-                    .pipe
-                    .try_send(Event::Realtime(self.box_.generation, front))
-                {
-                    Ok(()) => {}
-                    Err(async_channel::TrySendError::Full(Event::Realtime(_, back))) => {
-                        st.pending.push_front(back);
-                        break;
-                    }
-                    Err(_) => {
-                        st.closed = true;
-                        st.pending.clear();
-                        return;
-                    }
-                }
-            }
+            // Only touch `pipe.try_send` directly when NO item is in flight in the
+            // drainer and `pending` is empty. This guarantees strict FIFO order.
+            let can_direct = !st.in_flight && st.pending.is_empty() && !st.resync;
             match s {
                 Signal::Meter(v) => {
-                    if !st.pending.is_empty()
+                    if !can_direct
                         || self
                             .box_
                             .pipe
@@ -563,7 +634,7 @@ impl Out {
                     }
                 }
                 Signal::Call(c) => {
-                    if !st.pending.is_empty() {
+                    if !can_direct {
                         st.latest_call = Some(c);
                         wake = true;
                     } else if let Err(async_channel::TrySendError::Full(Event::Realtime(
@@ -579,7 +650,7 @@ impl Out {
                     }
                 }
                 Signal::Online(b) => {
-                    if !st.pending.is_empty()
+                    if !can_direct
                         || self
                             .box_
                             .pipe
@@ -592,7 +663,7 @@ impl Out {
                 }
                 #[cfg(any(test, feature = "loopback-test"))]
                 Signal::Audio(a) => {
-                    if !st.pending.is_empty()
+                    if !can_direct
                         || self
                             .box_
                             .pipe
@@ -604,7 +675,7 @@ impl Out {
                     }
                 }
                 fifo => {
-                    if st.pending.is_empty() {
+                    if can_direct {
                         match self
                             .box_
                             .pipe
@@ -619,10 +690,13 @@ impl Out {
                                 st.closed = true;
                             }
                         }
-                    } else {
-                        if st.pending.len() >= OUT_PENDING_CAP {
-                            st.pending.pop_front();
+                    } else if st.pending.len() >= OUT_PENDING_CAP {
+                        if !allow_resync {
+                            return Err(fifo);
                         }
+                        st.resync = true;
+                        wake = true;
+                    } else {
                         st.pending.push_back(fifo);
                         wake = true;
                     }
@@ -632,6 +706,7 @@ impl Out {
         if wake {
             self.box_.notify.notify_one();
         }
+        Ok(())
     }
 
     fn close(&self) {
@@ -1284,7 +1359,7 @@ impl Actor {
                     }
                     _ => {}
                 },
-                _ => self.out.send(Signal::Push(name, data)),
+                _ => self.out.emit(Signal::Push(name, data)).await,
             },
         }
     }
@@ -1357,13 +1432,14 @@ impl Actor {
                         if cut { self.cutoff.release() }
                     }
                 },
-                c=events.recv()=>if let Some(c)=c{
+                c = events.recv(), if !self.out.is_saturated() => if let Some(c)=c{
                     if matches!(c,Incoming::Reauth){
                         if last_renew.elapsed()<Duration::from_secs(30){continue}
                         last_renew=Instant::now()
                     }
                     self.incoming(c).await
                 }else{break},
+                _ = self.out.wait_for_space(), if self.out.is_saturated() => {},
                 data=async{self.connecting.as_mut().unwrap().await},if self.connecting.is_some()=>{
                     self.connecting=None;
                     match data{
@@ -1479,56 +1555,116 @@ mod tests {
     }
 
     #[test]
-    fn critical_commands_never_drop_under_saturation_and_preserve_cutoff() {
+    fn critical_commands_never_drop_and_normal_queue_never_evicts_older_items() {
         for _ in 0..10 {
-            let (auth, _) = watch::channel(String::new());
-            let (stop, _) = watch::channel(false);
             let cutoff = crate::sound::Cutoff::default();
             let queue = CommandQueue::new(cutoff.clone());
-            let live = Live {
-                in_call: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                auth,
-                stop,
-                frames: Frames::default(),
-                queue: queue.clone(),
-            };
-            // Saturate ordinary command queue beyond capacity.
-            for i in 0..(NORMAL_CMD_CAP * 2) {
-                live.send(Action::GetAudioStats(format!("s{i}")));
+            // Fill normal FIFO queue to capacity; older commands must never be evicted.
+            for i in 0..NORMAL_CMD_CAP {
+                assert!(
+                    queue
+                        .push(Action::Rpc(format!("t{i}"), "ping".into(), json!({})), 0)
+                        .is_ok()
+                );
             }
-            assert!(!cutoff.active());
-            // Send critical SafetyMute and Leave into the saturated queue.
-            live.send(Action::SafetyMute);
-            live.send(Action::Leave);
+            // Excess normal command is explicitly rejected instead of evicting t0.
+            assert!(
+                queue
+                    .push(Action::Rpc("overflow".into(), "ping".into(), json!({})), 0)
+                    .is_err()
+            );
+            // Coalescable Configure/GetAudioStats/Join and critical SafetyMute/Leave still succeed.
+            assert!(
+                queue
+                    .push(Action::GetAudioStats("latest".into()), 0)
+                    .is_ok()
+            );
+            assert!(queue.push(Action::SafetyMute, 0).is_ok());
+            assert!(queue.push(Action::Leave, 0).is_ok());
             assert!(
                 cutoff.active(),
                 "cutoff must remain held for pending critical commands"
             );
-            let mut got_safety = false;
-            let mut got_leave = false;
+            assert!(matches!(
+                queue.try_pop(),
+                Some(Some((Action::SafetyMute, _)))
+            ));
+            cutoff.release();
+            assert!(matches!(queue.try_pop(), Some(Some((Action::Leave, _)))));
+            cutoff.release();
+            assert!(
+                !cutoff.active(),
+                "cutoff must be balanced after draining critical commands"
+            );
+            // Verify first queued normal command is still t0 (zero silent eviction).
+            let mut normal_count = 0;
+            let mut first_tag = None;
             while let Some(Some((cmd, _))) = queue.try_pop() {
-                let cut = cmd.cuts_microphone();
-                match cmd {
-                    Action::SafetyMute => got_safety = true,
-                    Action::Leave => got_leave = true,
-                    _ => {}
-                }
-                if cut {
-                    cutoff.release();
+                if let Action::Rpc(tag, _, _) = cmd {
+                    if first_tag.is_none() {
+                        first_tag = Some(tag);
+                    }
+                    normal_count += 1;
                 }
             }
-            assert!(got_safety, "SafetyMute must never be dropped");
-            assert!(got_leave, "Leave must never be dropped");
-            assert!(!cutoff.active(), "cutoff must be balanced after draining");
-            // Closing queue must prevent further cutoff holds.
+            assert_eq!(first_tag.as_deref(), Some("t0"));
+            assert_eq!(normal_count, NORMAL_CMD_CAP);
             queue.close();
-            live.send(Action::SafetyMute);
+            assert!(queue.push(Action::SafetyMute, 0).is_err());
             assert!(!cutoff.active());
         }
     }
 
-    #[tokio::test]
-    async fn outbox_preserves_fifo_order_and_bounds_tasks_under_saturation() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn outbox_preserves_fifo_order_1000x_even_with_in_flight_drainer() {
+        for pause in [false, true] {
+            for iter in 0..1000u32 {
+                let (pipe, rx) = async_channel::bounded(1024);
+                let (out, drainer) = Out::spawn(
+                    pipe,
+                    1,
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                );
+                for i in 0..1025u32 {
+                    out.send(Signal::Push("m".into(), json!(i)));
+                }
+                if pause {
+                    // Wait until drainer has popped 1024 and is blocked in pipe.send(1024).await.
+                    while !out.box_.state.lock().unwrap().pending.is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                    tokio::time::sleep(Duration::from_micros(100)).await;
+                }
+                rx.try_recv().unwrap();
+                out.send(Signal::Push("m".into(), json!(1025u32)));
+                let mut last = Vec::new();
+                for _ in 0..1025 {
+                    let Event::Realtime(_, Signal::Push(_, v)) =
+                        timeout(Duration::from_secs(2), rx.recv())
+                            .await
+                            .expect("drainer must deliver pending FIFO signal")
+                            .unwrap()
+                    else {
+                        continue;
+                    };
+                    let n = v.as_u64().unwrap() as u32;
+                    if n >= 1024 {
+                        last.push(n);
+                    }
+                }
+                assert_eq!(
+                    last,
+                    vec![1024, 1025],
+                    "FIFO race at pause={pause} iter={iter}: {last:?}"
+                );
+                out.close();
+                let _ = timeout(Duration::from_secs(1), drainer).await;
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn outbox_async_backpressure_delivers_all_5024_events_with_zero_loss_and_one_drainer() {
         for _ in 0..10 {
             let (pipe, rx) = async_channel::bounded(1024);
             let (out, drainer) = Out::spawn(
@@ -1536,54 +1672,44 @@ mod tests {
                 1,
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             );
-            // Scenario A: fill 1024, overflow 1024, drain 1, send 1025 -> must observe [1024, 1025].
-            for i in 0..1025u32 {
-                out.send(Signal::Push("m".into(), json!(i)));
-            }
-            rx.try_recv().unwrap();
-            out.send(Signal::Push("m".into(), json!(1025u32)));
-            let mut last = Vec::new();
-            for _ in 0..1025 {
-                let Event::Realtime(_, Signal::Push(_, v)) =
-                    timeout(Duration::from_secs(2), rx.recv())
-                        .await
-                        .expect("drainer must deliver pending FIFO signal")
-                        .unwrap()
-                else {
-                    continue;
-                };
-                let n = v.as_u64().unwrap() as u32;
-                if n >= 1024 {
-                    last.push(n);
-                }
-            }
-            assert_eq!(
-                last,
-                vec![1024, 1025],
-                "FIFO order violated under saturation"
-            );
-
-            // Scenario B: burst 5,024 events with stalled receiver -> bounded queue, 1 drainer task.
             let tasks_before = tokio::runtime::Handle::current()
                 .metrics()
                 .num_alive_tasks();
-            for i in 0..5024u32 {
-                out.send(Signal::Push("m".into(), json!(i)));
-            }
-            let tasks_after = tokio::runtime::Handle::current()
+            let producer_out = out.clone();
+            let producer = tokio::spawn(async move {
+                for i in 0..5024u32 {
+                    producer_out.emit(Signal::Push("m".into(), json!(i))).await;
+                }
+            });
+            // Let producer hit backpressure against stalled receiver.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let tasks_mid = tokio::runtime::Handle::current()
                 .metrics()
                 .num_alive_tasks();
-            assert_eq!(rx.len(), 1024);
+            assert!(
+                tasks_mid <= tasks_before + 1,
+                "no per-event task spawning (before={tasks_before}, mid={tasks_mid})"
+            );
             assert!(
                 out.box_.state.lock().unwrap().pending.len() <= OUT_PENDING_CAP,
-                "overflow buffer must stay bounded"
+                "pending buffer must stay strictly bounded"
             );
-            assert!(
-                tasks_after <= tasks_before,
-                "Out::send must never spawn per-event tasks (before={tasks_before}, after={tasks_after})"
-            );
-
-            // Shutdown must terminate the single drainer promptly.
+            // Now drain all 5,024 events and verify zero loss and zero inversions.
+            let mut received = 0u32;
+            for expected in 0..5024u32 {
+                let Event::Realtime(_, Signal::Push(_, v)) =
+                    timeout(Duration::from_secs(2), rx.recv())
+                        .await
+                        .expect("must receive every backpressured event")
+                        .unwrap()
+                else {
+                    panic!("unexpected signal");
+                };
+                assert_eq!(v.as_u64().unwrap() as u32, expected);
+                received += 1;
+            }
+            producer.await.unwrap();
+            assert_eq!(received, 5024);
             out.close();
             let _ = timeout(Duration::from_secs(1), drainer).await;
         }
