@@ -1,5 +1,5 @@
 import { readBoostNoise, boostNoiseChanged } from './microphone-preferences';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LocalAudioTrack, Room } from 'livekit-client';
 import type { Socket } from 'socket.io-client';
 import { ack } from '../../../packages/media/src/signaling';
@@ -58,6 +58,7 @@ export function useDirectCall(error: (value: unknown) => void) {
     const credentials = await ack<{ url: string; token: string }>(socket, 'dm:call', { action: 'credentials', id: next.id });
     if (current.current?.id !== next.id) return;
     const choices = readAudioChoices(userId);
+    disposeAudio.current();
     const context = new AudioContext({ sampleRate: 48000 });
     const gate = new MicrophoneGain();
     const updateGate = () => gate.setNoiseFilter(false, -70, readBoostNoise().activationDb);
@@ -137,6 +138,8 @@ export function useDirectCall(error: (value: unknown) => void) {
     socket.on('disconnect', clear);
     return () => { socket.off('dm:call-state', state); socket.off('disconnect', clear); clear(); };
   }
+
+  useEffect(() => () => clear(), []);
 
   return {
     call, ready, micBlock, audioBlocked, attach,
