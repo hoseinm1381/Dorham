@@ -449,6 +449,7 @@ impl Live {
 
 struct OutState {
     closed: bool,
+    finishing: bool,
     in_flight: bool,
     pending: std::collections::VecDeque<Signal>,
     latest_online: Option<bool>,
@@ -462,6 +463,7 @@ impl Default for OutState {
     fn default() -> Self {
         Self {
             closed: false,
+            finishing: false,
             in_flight: false,
             pending: std::collections::VecDeque::new(),
             latest_online: None,
@@ -486,6 +488,8 @@ impl Outbox {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let next = if let Some(sig) = s.pending.pop_front() {
             Some(sig)
+        } else if s.finishing {
+            None
         } else if let Some(b) = s.latest_online.take() {
             Some(Signal::Online(b))
         } else if let Some(c) = s.latest_call.take() {
@@ -511,14 +515,16 @@ impl Outbox {
         next
     }
 
-    fn is_closed(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed
+    fn is_done(&self) -> bool {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.closed || (s.finishing && s.pending.is_empty())
     }
 
     fn close(&self) {
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.closed = true;
+            s.finishing = true;
             s.in_flight = false;
             s.pending.clear();
             s.latest_online = None;
@@ -529,6 +535,7 @@ impl Outbox {
                 s.latest_audio = None;
             }
         }
+        self.notify.notify_one();
         self.notify.notify_waiters();
         self.space.notify_waiters();
     }
@@ -568,7 +575,8 @@ impl Out {
                         return;
                     }
                 }
-                if drainer_box.is_closed() || drainer_box.pipe.is_closed() {
+                if drainer_box.is_done() || drainer_box.pipe.is_closed() {
+                    drainer_box.close();
                     return;
                 }
                 notified.await;
@@ -626,7 +634,7 @@ impl Out {
         let mut wake = false;
         {
             let mut st = self.box_.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.closed || self.box_.pipe.is_closed() {
+            if st.closed || st.finishing || self.box_.pipe.is_closed() {
                 return Ok(());
             }
             // Only touch `pipe.try_send` directly when NO item is in flight in the
@@ -717,20 +725,30 @@ impl Out {
         Ok(())
     }
 
-    fn fail_queued_rpcs(&self, dropped: Vec<Action>) {
-        if self.box_.pipe.is_closed() {
-            return;
-        }
+    async fn fail_queued_rpcs(&self, dropped: Vec<Action>) {
         for cmd in dropped {
             if let Action::Rpc(tag, _, _) = cmd
                 && !tag.is_empty()
             {
-                let _ = self.box_.pipe.try_send(Event::Realtime(
-                    self.box_.generation,
-                    Signal::Reply(tag, Err("Dorham disconnected. Try again.".into())),
-                ));
+                self.emit(Signal::Reply(
+                    tag,
+                    Err("Dorham disconnected. Try again.".into()),
+                ))
+                .await;
             }
         }
+    }
+
+    /// Gracefully flushes all queued FIFO signals (including shutdown RPC errors)
+    /// into `pipe` before stopping the single drainer task. Exits immediately if
+    /// `pipe` is closed.
+    async fn finish(&self, drainer: JoinHandle<()>) {
+        {
+            let mut s = self.box_.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.finishing = true;
+        }
+        self.box_.notify.notify_one();
+        let _ = drainer.await;
     }
 
     fn close(&self) {
@@ -797,9 +815,8 @@ pub fn start(
             s.render();
             s.run(actor_queue.clone(), events, stop_rx).await;
             let dropped = actor_queue.close();
-            s.out.fail_queued_rpcs(dropped);
-            s.out.close();
-            drainer.abort();
+            s.out.fail_queued_rpcs(dropped).await;
+            s.out.finish(drainer).await;
         });
     });
     Live {
@@ -1854,9 +1871,10 @@ mod tests {
             );
             let dropped = queue.close();
             assert_eq!(dropped.len(), NORMAL_CMD_CAP);
-            out.fail_queued_rpcs(dropped);
-            out.close();
-            let _ = timeout(Duration::from_secs(1), drainer).await;
+            out.fail_queued_rpcs(dropped).await;
+            timeout(Duration::from_secs(2), out.finish(drainer))
+                .await
+                .expect("finish must drain and exit cleanly");
 
             for i in 0..NORMAL_CMD_CAP {
                 let Event::Realtime(generation, Signal::Reply(tag, res)) = rx
@@ -1875,5 +1893,110 @@ mod tests {
             );
             assert!(!cutoff.active());
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn full_ui_queue_delivers_all_rejection_and_shutdown_errors_without_loss_or_hang() {
+        for _ in 0..10 {
+            for fill in [0usize, 1023, 1024] {
+                let (pipe, rx) = async_channel::bounded(1024);
+                let (rpc_errors, rpc_error_rx) = async_channel::bounded(256);
+                let (out, drainer) = Out::spawn(
+                    pipe.clone(),
+                    9,
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                );
+                for _ in 0..fill {
+                    pipe.try_send(Event::Realtime(9, Signal::Meter(1))).unwrap();
+                }
+                let cutoff = crate::sound::Cutoff::default();
+                let queue = CommandQueue::new(cutoff.clone());
+                let (auth, _) = watch::channel(String::new());
+                let (stop, _) = watch::channel(false);
+                let live = Live {
+                    in_call: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    auth,
+                    stop,
+                    frames: Frames::default(),
+                    queue: queue.clone(),
+                };
+                // Submit 257 RPCs: 256 queued, 257th rejected and routed to `rpc_errors`.
+                for i in 0..=NORMAL_CMD_CAP {
+                    let tag = format!("r{i}");
+                    if let Err(e) = live.rpc(&tag, "ping", json!(i)) {
+                        let ev = Event::Realtime(9, Signal::Reply(tag, Err(e.into())));
+                        assert!(
+                            rpc_errors.try_send(ev).is_ok(),
+                            "rejection error must never be dropped at fill={fill}"
+                        );
+                    }
+                }
+                // Rejection error is immediately available on `rpc_error_rx` even at fill=1024.
+                let Event::Realtime(9, Signal::Reply(tag, Err(msg))) = rpc_error_rx
+                    .try_recv()
+                    .expect("1/1 rejection error must be delivered")
+                else {
+                    panic!("expected rejection reply");
+                };
+                assert_eq!(tag, format!("r{NORMAL_CMD_CAP}"));
+                assert_eq!(msg, "Connection busy. Try again.");
+
+                // Shutdown: fail all 256 queued RPCs and flush through `out.finish(drainer)`
+                // while the UI drains `rx`.
+                let dropped = queue.close();
+                assert_eq!(dropped.len(), NORMAL_CMD_CAP);
+                let shutdown = tokio::spawn(async move {
+                    out.fail_queued_rpcs(dropped).await;
+                    out.finish(drainer).await;
+                });
+                let mut shutdown_errors = Vec::with_capacity(NORMAL_CMD_CAP);
+                while shutdown_errors.len() < NORMAL_CMD_CAP {
+                    let ev = timeout(Duration::from_secs(2), rx.recv())
+                        .await
+                        .expect("UI must receive all 256 shutdown errors without hang")
+                        .unwrap();
+                    if let Event::Realtime(9, Signal::Reply(tag, Err(msg))) = ev {
+                        assert_eq!(msg, "Dorham disconnected. Try again.");
+                        shutdown_errors.push(tag);
+                    }
+                }
+                timeout(Duration::from_secs(2), shutdown)
+                    .await
+                    .expect("shutdown flush must exit cleanly")
+                    .unwrap();
+                assert_eq!(shutdown_errors.len(), NORMAL_CMD_CAP);
+                assert_eq!(shutdown_errors[0], "r0");
+                assert_eq!(shutdown_errors[NORMAL_CMD_CAP - 1], "r255");
+                assert!(!cutoff.active());
+            }
+        }
+
+        // Verify immediate non-hanging shutdown if the UI receiver is dropped while full.
+        let (pipe, rx) = async_channel::bounded(1024);
+        let (out, drainer) = Out::spawn(
+            pipe.clone(),
+            11,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        for _ in 0..1024 {
+            pipe.try_send(Event::Realtime(11, Signal::Meter(1)))
+                .unwrap();
+        }
+        let queue = CommandQueue::new(crate::sound::Cutoff::default());
+        for i in 0..NORMAL_CMD_CAP {
+            assert!(
+                queue
+                    .push(Action::Rpc(format!("c{i}"), "ping".into(), json!(i)), 0)
+                    .is_ok()
+            );
+        }
+        let dropped = queue.close();
+        drop(rx);
+        timeout(Duration::from_secs(1), async {
+            out.fail_queued_rpcs(dropped).await;
+            out.finish(drainer).await;
+        })
+        .await
+        .expect("shutdown with closed UI receiver must exit immediately");
     }
 }

@@ -80,6 +80,8 @@ struct Desktop {
     #[cfg(feature = "loopback-test")]
     exercised: bool,
     event_sender: async_channel::Sender<Event>,
+    rpc_errors: async_channel::Sender<Event>,
+    rpc_overflow: std::sync::atomic::AtomicBool,
     tx: std::sync::mpsc::Sender<Command>,
     composer: Entity<TextareaState>,
     route: &'static str,
@@ -155,6 +157,18 @@ impl Desktop {
         Self::timer(w, cx);
         Self::screen_timer(w, cx);
         let (tx, event_sender, events) = worker::start();
+        let (rpc_errors, rpc_error_rx) = async_channel::bounded::<Event>(256);
+        cx.spawn_in(w, async move |this, cx| {
+            while let Ok(event) = rpc_error_rx.recv().await {
+                if this
+                    .update_in(cx, |this, w, cx| this.receive(event, w, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this
@@ -193,6 +207,8 @@ impl Desktop {
             exercised: false,
             tx,
             event_sender,
+            rpc_errors,
+            rpc_overflow: std::sync::atomic::AtomicBool::new(false),
             composer,
             route: "Connecting…",
             busy: true,
@@ -318,6 +334,13 @@ impl Desktop {
         cx.notify()
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .rpc_overflow
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+            && self.error.is_empty()
+        {
+            self.error = "Connection busy. Try again.".into();
+        }
         match e {
             Event::Speech(generation, id, epoch, clip) => {
                 self.play_speech(generation, id, epoch, clip)

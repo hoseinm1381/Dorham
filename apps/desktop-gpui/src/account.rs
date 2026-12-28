@@ -430,7 +430,15 @@ impl Desktop {
             } else {
                 Signal::Error(e.into())
             };
-            let _ = self.event_sender.try_send(Event::Realtime(self.rt.id, sig));
+            let ev = Event::Realtime(self.rt.id, sig);
+            // Deliver local rejection errors via the dedicated bounded error channel
+            // so a full `events` queue (e.g. 1024/1024) never drops them or blocks GPUI.
+            if let Err(async_channel::TrySendError::Full(ev)) = self.rpc_errors.try_send(ev)
+                && self.event_sender.try_send(ev).is_err()
+            {
+                self.rpc_overflow
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
         }
     }
     pub fn result(&mut self, tag: &str, r: wire::Reply, _w: &mut Window, _cx: &mut Context<Self>) {

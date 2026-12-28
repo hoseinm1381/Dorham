@@ -428,6 +428,39 @@ Workload: Prepending 100 distinct messages into existing histories of size `N` (
   - `cargo clippy` is not installed in the offline `.tools/rustup` toolchain (`1.100.0-x86_64-pc-windows-msvc`), so Clippy could not be executed.
   - Interactive live GUI rendering (GPU frame-time, real webcam/mic/WASAPI hardware, and external LiveKit SFU load) is outside headless unit/fixture verification.
 
+---
+
+## 22. Final Error-Delivery Stabilization (`ef2b4d55..HEAD`)
+
+### Root Causes & Fixes
+1. **Silent Rejection Drop in `Desktop::rpc` ([account.rs](file:///d:/Dorham/apps/desktop-gpui/src/account.rs), [main.rs](file:///d:/Dorham/apps/desktop-gpui/src/main.rs)):**
+   - **Root cause:** `Desktop::rpc` posted local rejection errors via `let _ = self.event_sender.try_send(...)`, which silently failed whenever the `1,024`-capacity UI `events` queue was full (`1024/1024`).
+   - **Fix:** Added a dedicated bounded `rpc_errors` channel (`cap = 256`, drained by a dedicated GPUI task alongside `events` in `main.rs`) isolated from `Meter`/`Push` traffic, plus an `rpc_overflow: AtomicBool` latch checked in `Desktop::receive` as a bounded fallback if even `rpc_errors` + `event_sender` are both saturated. Local rejection replies are now delivered non-blockingly even when `events` is `1024/1024` full, and remain generation-tagged (`self.rt.id`) to prevent stale-session delivery.
+2. **Silent Shutdown Error Drop in `Out::fail_queued_rpcs` ([voice.rs](file:///d:/Dorham/apps/desktop-gpui/src/voice.rs)):**
+   - **Root cause:** `Out::fail_queued_rpcs` used `let _ = self.box_.pipe.try_send(...)` and was immediately followed by `s.out.close(); drainer.abort();`, dropping all `256` queued RPC shutdown errors whenever `pipe` was at `1023/1024` or `1024/1024`.
+   - **Fix:** Converted `Out::fail_queued_rpcs` to `async fn` delivering every dropped `Action::Rpc` error through `self.emit(Signal::Reply(tag, Err("Dorham disconnected. Try again."))).await` (bounded `256` pending, single drainer task), and added `Out::finish(&self, drainer: JoinHandle<()>)` (`s.finishing = true`, `notify_one()`, `drainer.await`) to gracefully flush all queued FIFO shutdown errors into `pipe` while exiting immediately if `pipe` is closed.
+
+### Before-and-After Stress Results (10× per scenario)
+| Scenario | Before (`ef2b4d55`) | After (`HEAD`) |
+| :--- | :---: | :---: |
+| UI queue `0/1024` prefilled (`10×`) | `1/1` rejection, `256/256` shutdown | **`1/1` rejection**, **`256/256` shutdown** |
+| UI queue `1023/1024` prefilled (`10×`) | `1/1` rejection, **`0/256` shutdown** | **`1/1` rejection**, **`256/256` shutdown** |
+| UI queue `1024/1024` prefilled (`10×`) | **`0/1` rejection**, **`0/256` shutdown** | **`1/1` rejection**, **`256/256` shutdown** |
+| Closed UI receiver while `1024/1024` full | — | Exits immediately (`0` hang) |
+| `5,024` `Signal::Reply` (`10×` = `50,240`) | `50,240/50,240` | **`50,240/50,240`**, `0` lost, `0` refresh, `1` drainer |
+| `5,024` `Signal::Push` (`10×` = `50,240`) | `50,240/50,240` | **`50,240/50,240`**, `0` lost, `1` drainer |
+| `pause=false` / `pause=true` FIFO (`2,000×`) | `2,000/2,000` | **`2,000/2,000`** (`0` inversions) |
+
+### Final Verified Quality Gates
+- `cargo fmt --manifest-path apps/desktop-gpui/Cargo.toml --check`: **PASS (`0` diffs)**
+- `cargo test --manifest-path apps/desktop-gpui/Cargo.toml --locked --offline voice::tests`: **PASS (`9/9`, `19.35 s`, `0` first-party warnings)**
+- **Full Release `verify.mjs` against local `artifacts/v250/dorham.exe`:**
+  - **PASS — `218 passed; 0 failed; 0 ignored; 3 filtered out`** (`22.39 s`, exit `0`).
+- **Remaining Limitations:**
+  - `cargo clippy` is not installed in the offline `.tools/rustup` toolchain (`1.100.0-x86_64-pc-windows-msvc`).
+  - Live interactive GUI rendering, physical audio/video hardware, and external LiveKit SFU load are outside headless fixture verification.
+
+
 
 
 
