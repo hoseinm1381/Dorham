@@ -202,7 +202,7 @@ impl Desktop {
             .child(logo)
             .child(div().mt_2().h(px(1.)).w(px(34.)).bg(rgb(0x30313b)))
             .child(list)
-            .child(label("2.6").text_size(px(9.)))
+            .child(label(env!("CARGO_PKG_VERSION")).text_size(px(9.)))
             .child(
                 div()
                     .size(px(5.))
