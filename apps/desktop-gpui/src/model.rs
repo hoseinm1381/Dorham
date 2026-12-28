@@ -371,21 +371,23 @@ pub fn merge(rows: &mut Vec<Message>, room: &str, incoming: Vec<Message>) {
     }
 
     // Collect filtered incoming messages once without cloning any IDs.
-    let mut batch: Vec<Message> = Vec::with_capacity(filtered.size_hint().0 + 1);
-    batch.push(first);
-    batch.extend(filtered);
+    let mut raw: Vec<Message> = Vec::with_capacity(filtered.size_hint().0 + 1);
+    raw.push(first);
+    raw.extend(filtered);
 
-    // Map each incoming ID to its latest index in `batch` (last occurrence wins).
-    let mut latest: std::collections::HashMap<
+    // Map each incoming ID to (first_index, last_index) in `raw`:
+    // first_index preserves original insertion order on equal-sequence ties,
+    // while last_index provides the final payload and sequence.
+    let mut positions: std::collections::HashMap<
         &str,
-        usize,
+        (usize, usize),
         std::hash::BuildHasherDefault<IdHasher>,
-    > = std::collections::HashMap::with_capacity_and_hasher(batch.len(), Default::default());
-    let mut keep = vec![true; batch.len()];
-    for (idx, row) in batch.iter().enumerate() {
-        if let Some(prev) = latest.insert(row.id.as_str(), idx) {
-            keep[prev] = false;
-        }
+    > = std::collections::HashMap::with_capacity_and_hasher(raw.len(), Default::default());
+    let mut target_idx: Vec<usize> = Vec::with_capacity(raw.len());
+    for (idx, row) in raw.iter().enumerate() {
+        let entry = positions.entry(row.id.as_str()).or_insert((idx, idx));
+        entry.1 = idx;
+        target_idx.push(entry.0);
     }
 
     // Single read-only scan over `rows` to find matching IDs and check sortedness.
@@ -395,10 +397,9 @@ pub fn merge(rows: &mut Vec<Message>, room: &str, incoming: Vec<Message>) {
     let mut has_prev = false;
     for (row_idx, existing) in rows.iter().enumerate() {
         let mut seq = existing.sequence;
-        if let Some(&batch_idx) = latest.get(existing.id.as_str()) {
-            updates.push((row_idx, batch_idx));
-            keep[batch_idx] = false;
-            seq = batch[batch_idx].sequence;
+        if let Some(&(first_idx, last_idx)) = positions.get(existing.id.as_str()) {
+            updates.push((row_idx, first_idx));
+            seq = raw[last_idx].sequence;
         }
         if has_prev && seq < prev_seq {
             rows_sorted = false;
@@ -406,20 +407,19 @@ pub fn merge(rows: &mut Vec<Message>, room: &str, incoming: Vec<Message>) {
         prev_seq = seq;
         has_prev = true;
     }
-    drop(latest);
+    drop(positions);
 
-    // Move updated rows into place and collect remaining fresh rows without clones.
-    let mut slots: Vec<Option<Message>> = batch.into_iter().map(Some).collect();
-    for (row_idx, batch_idx) in updates {
-        if let Some(replacement) = slots[batch_idx].take() {
+    // Collapse duplicates into their first-appearance slot (last payload wins).
+    let mut slots: Vec<Option<Message>> = (0..raw.len()).map(|_| None).collect();
+    for (msg, slot_idx) in raw.into_iter().zip(target_idx) {
+        slots[slot_idx] = Some(msg);
+    }
+    for (row_idx, first_idx) in updates {
+        if let Some(replacement) = slots[first_idx].take() {
             rows[row_idx] = replacement;
         }
     }
-    let mut fresh: Vec<Message> = slots
-        .into_iter()
-        .zip(keep)
-        .filter_map(|(msg, is_fresh)| is_fresh.then_some(msg).flatten())
-        .collect();
+    let mut fresh: Vec<Message> = slots.into_iter().flatten().collect();
 
     if fresh.is_empty() {
         if !rows_sorted {
@@ -662,6 +662,15 @@ mod tests {
                     make("f2", "c", 25, "fresh-25"),
                     make("f0", "c", 5, "fresh-5"),
                     make("f3", "c", 30, "fresh-30"),
+                ],
+            ),
+            // Equal-sequence duplicate tie ordering (A, B, A must keep A first with latest payload)
+            (
+                vec![],
+                vec![
+                    make("a", "c", 1, "a-v1"),
+                    make("b", "c", 1, "b-v1"),
+                    make("a", "c", 1, "a-v2"),
                 ],
             ),
             // Edge case: edit moves sequence out of order
