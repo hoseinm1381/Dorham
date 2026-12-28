@@ -83,10 +83,14 @@ struct Call {
 }
 impl Wire {
     pub async fn call(&self, name: &str, body: Value) -> Reply {
-        self.enqueue(name,body)?.await
+        self.enqueue(name, body)?.await
     }
     // Queue synchronously so bursts of keyboard input cannot be reordered by spawned tasks.
-    pub fn enqueue(&self, name:&str, mut body:Value) -> Result<impl std::future::Future<Output=Reply> + Send + use<>, String> {
+    pub fn enqueue(
+        &self,
+        name: &str,
+        mut body: Value,
+    ) -> Result<impl std::future::Future<Output = Reply> + Send + use<>, String> {
         if let Some(fields) = body.as_object_mut() {
             fields
                 .entry("requestId")
@@ -98,13 +102,16 @@ impl Wire {
                 name: name.to_string(),
                 body,
                 reply,
-                expires: Instant::now() + Duration::from_secs(if name == "share:input" {1} else {12}),
+                expires: Instant::now()
+                    + Duration::from_secs(if name == "share:input" { 1 } else { 12 }),
             })
             .map_err(|_| "Connection busy. Try again.".to_string())?;
-        Ok(async move { timeout(Duration::from_secs(13), rx)
-            .await
-            .map_err(|_| "The room did not respond.".to_string())?
-            .map_err(|_| "Dorham disconnected. Try again.".to_string())? })
+        Ok(async move {
+            timeout(Duration::from_secs(13), rx)
+                .await
+                .map_err(|_| "The room did not respond.".to_string())?
+                .map_err(|_| "Dorham disconnected. Try again.".to_string())?
+        })
     }
 }
 enum Packet {

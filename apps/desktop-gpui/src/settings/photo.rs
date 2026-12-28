@@ -600,9 +600,7 @@ impl Desktop {
     }
     pub(super) fn speech_voices_body(&self, cx: &Context<Self>) -> Div {
         let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
-        let active = self
-            .panel
-            .choices["voice"]
+        let active = self.panel.choices["voice"]
             .as_str()
             .or_else(|| self.catalog["selectedSpeechVoice"].as_str())
             .unwrap_or(if self.catalog["plusSelected"] == true {
@@ -614,7 +612,11 @@ impl Desktop {
             (
                 "female".into(),
                 if fa { "زن".into() } else { "Female".into() },
-                if fa { "صدای طبیعی فارسی".into() } else { "Natural Persian voice".into() },
+                if fa {
+                    "صدای طبیعی فارسی".into()
+                } else {
+                    "Natural Persian voice".into()
+                },
                 String::new(),
                 false,
                 "/api/v1/speech/previews/female.wav".into(),
@@ -622,23 +624,47 @@ impl Desktop {
             (
                 "male".into(),
                 if fa { "مرد".into() } else { "Male".into() },
-                if fa { "صدای مردانه و واضح فارسی".into() } else { "Clear broadcast-style Persian voice".into() },
+                if fa {
+                    "صدای مردانه و واضح فارسی".into()
+                } else {
+                    "Clear broadcast-style Persian voice".into()
+                },
                 String::new(),
                 false,
                 "/api/v1/speech/previews/male.wav".into(),
             ),
             (
                 "khadijah".into(),
-                if fa { "خدیجه".into() } else { "Khadijah".into() },
-                if fa { "صدای دوزبانه فارسی و انگلیسی".into() } else { "Bilingual Persian & English voice".into() },
-                if fa { "پیش‌فرض · FA/EN".into() } else { "Default · FA/EN".into() },
+                if fa {
+                    "خدیجه".into()
+                } else {
+                    "Khadijah".into()
+                },
+                if fa {
+                    "صدای دوزبانه فارسی و انگلیسی".into()
+                } else {
+                    "Bilingual Persian & English voice".into()
+                },
+                if fa {
+                    "پیش‌فرض · FA/EN".into()
+                } else {
+                    "Default · FA/EN".into()
+                },
                 false,
                 "/api/v1/speech/previews/khadijah.wav".into(),
             ),
             (
                 "seyed_mohamad".into(),
-                if fa { "سیدمحمد".into() } else { "Seyed Mohamad".into() },
-                if fa { "صدای کلون‌شده دوستان · برای شوخی".into() } else { "Cloned friend voice · just for fun".into() },
+                if fa {
+                    "سیدمحمد".into()
+                } else {
+                    "Seyed Mohamad".into()
+                },
+                if fa {
+                    "صدای کلون‌شده دوستان · برای شوخی".into()
+                } else {
+                    "Cloned friend voice · just for fun".into()
+                },
                 "Fake".into(),
                 true,
                 "/api/v1/speech/previews/seyed_mohamad.wav".into(),
@@ -665,14 +691,21 @@ impl Desktop {
                         let badge = if !text(v, "badge").is_empty() {
                             text(v, "badge").to_owned()
                         } else if v["default"] == true {
-                            if fa { "پیش‌فرض".into() } else { "Default".into() }
+                            if fa {
+                                "پیش‌فرض".into()
+                            } else {
+                                "Default".into()
+                            }
                         } else {
                             String::new()
                         };
                         let badge = if v["default"] == true && !text(v, "badge").is_empty() {
                             format!("{} · {badge}", if fa { "پیش‌فرض" } else { "Default" })
-                        } else { badge };
-                        let is_fake = badge.eq_ignore_ascii_case("fake") || id.contains("seyed_mohamad");
+                        } else {
+                            badge
+                        };
+                        let is_fake =
+                            badge.eq_ignore_ascii_case("fake") || id.contains("seyed_mohamad");
                         let preview_url = text(v, "previewUrl").to_owned();
                         (id, title, desc, badge, is_fake, preview_url)
                     })
@@ -736,9 +769,7 @@ impl Desktop {
                             )
                         })
                         .child(div().flex_1())
-                        .when(selected, |r| {
-                            r.child(label("✓").text_color(rgb(0x86e5bd)))
-                        }),
+                        .when(selected, |r| r.child(label("✓").text_color(rgb(0x86e5bd)))),
                 )
                 .when(!desc.is_empty(), |c| c.child(muted(desc)))
                 .on_click(cx.listener(move |v, _, _, cx| {
@@ -757,7 +788,16 @@ impl Desktop {
             if preview_bytes(&id).is_some() || (!preview_url.is_empty() && id != "plus") {
                 let pv_id = id.clone();
                 let pv_url = preview_url.clone();
-                line = line.child(chip(format!("preview-{id}"), if fa { "پخش نمونه" } else { "▶ Preview" }, false)
+                line = line.child(
+                    chip(
+                        format!("preview-{id}"),
+                        if fa {
+                            "پخش نمونه"
+                        } else {
+                            "▶ Preview"
+                        },
+                        false,
+                    )
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if let Some(sample) = preview_bytes(&pv_id) {
                             if !play_preview(sample) {
@@ -774,7 +814,9 @@ impl Desktop {
                             return;
                         }
                         if let Some(endpoint) = v.files.endpoint.clone() {
-                            let full_url = if pv_url.starts_with("http://") || pv_url.starts_with("https://") {
+                            let full_url = if pv_url.starts_with("http://")
+                                || pv_url.starts_with("https://")
+                            {
                                 pv_url.clone()
                             } else {
                                 format!("{}{}", endpoint.origin.trim_end_matches('/'), pv_url)
@@ -797,7 +839,8 @@ impl Desktop {
                                 }
                             });
                         }
-                    })));
+                    })),
+                );
             }
             grid = grid.child(line);
         }
@@ -815,8 +858,13 @@ mod tests {
     #[test]
     fn preview_cache_is_bounded_and_playing_bytes_survive_eviction() {
         let first = super::store_remote_preview("first".into(), vec![7]);
-        for i in 0..80 { super::store_remote_preview(i.to_string(), vec![1]); }
-        assert_eq!(super::REMOTE_PREVIEWS.get().unwrap().lock().unwrap().len(), 32);
+        for i in 0..80 {
+            super::store_remote_preview(i.to_string(), vec![1]);
+        }
+        assert_eq!(
+            super::REMOTE_PREVIEWS.get().unwrap().lock().unwrap().len(),
+            32
+        );
         assert_eq!(first[0], 7);
     }
     #[test]
@@ -888,7 +936,10 @@ fn cached_remote_preview(id: &str) -> Option<Preview> {
 
 fn store_remote_preview(id: String, bytes: Vec<u8>) -> Preview {
     let audio: Preview = bytes.into();
-    let mut map = REMOTE_PREVIEWS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = REMOTE_PREVIEWS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if map.len() >= 32 && !map.contains_key(&id) {
         if let Some(key) = map.keys().next().cloned() {
             map.remove(&key);
@@ -898,13 +949,13 @@ fn store_remote_preview(id: String, bytes: Vec<u8>) -> Preview {
     audio
 }
 
-
-
 // WinMM needs the buffer until playback ends or is replaced, even after eviction.
 fn play_remote_preview(audio: Preview) -> bool {
     static CURRENT: std::sync::Mutex<Option<Preview>> = std::sync::Mutex::new(None);
     let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-    if !unsafe { start_preview(&audio) } { return false; }
+    if !unsafe { start_preview(&audio) } {
+        return false;
+    }
     *current = Some(audio);
     true
 }
@@ -913,7 +964,7 @@ fn play_preview(bytes: &'static [u8]) -> bool {
     unsafe { start_preview(bytes) }
 }
 
-unsafe fn start_preview(bytes: & [u8]) -> bool {
+unsafe fn start_preview(bytes: &[u8]) -> bool {
     #[link(name = "winmm")]
     unsafe extern "system" {
         fn PlaySoundW(sound: *const u8, module: usize, flags: u32) -> i32;

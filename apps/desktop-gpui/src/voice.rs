@@ -383,7 +383,10 @@ impl Actor {
         let pending = self.wire.enqueue(&name, data);
         let out = self.out.clone();
         tokio::spawn(async move {
-            let r = match pending { Ok(reply) => reply.await, Err(e) => Err(e) };
+            let r = match pending {
+                Ok(reply) => reply.await,
+                Err(e) => Err(e),
+            };
             if !tag.is_empty() {
                 out.send(Signal::Reply(tag, r))
             } else if let Err(e) = r {
@@ -940,7 +943,7 @@ impl Actor {
         mut events: mpsc::UnboundedReceiver<Incoming>,
     ) {
         let mut tick = interval(Duration::from_millis(250));
-        let mut screen_check=interval(Duration::from_secs(2));
+        let mut screen_check = interval(Duration::from_secs(2));
         let mut activity = interval(Duration::from_millis(80));
         let mut last_level = 0;
         let mut last_renew = Instant::now() - Duration::from_secs(60);

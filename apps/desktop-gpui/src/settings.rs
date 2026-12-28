@@ -102,12 +102,7 @@ const PAGES: &[Section] = &[
         "headphones",
         "Voice & audio",
     ),
-    (
-        "Voice & calls",
-        "settings-speech",
-        "mic",
-        "Speech voices",
-    ),
+    ("Voice & calls", "settings-speech", "mic", "Speech voices"),
     ("Voice & calls", "keys", "keyboard", "Shortcuts"),
     ("Voice & calls", "overlay", "monitor", "Voice overlay"),
     (
@@ -221,7 +216,12 @@ fn menu_dimensions(height: f32, wide: bool, guest: bool) -> MenuDimensions {
     let rows = (PAGES.len() - usize::from(guest)) as f32;
     let labels = !wide || height >= 195. + rows * 27.;
     // The pinned footer already opens Updates. Avoid a duplicate on short windows.
-    let rows = rows - if compact_updates(height, wide, guest) { 1. } else { 0. };
+    let rows = rows
+        - if compact_updates(height, wide, guest) {
+            1.
+        } else {
+            0.
+        };
     // Search, outer padding, group dividers and sign-out row.
     let inset = if labels { 195. } else { 88. };
     let row = ((height - inset) / rows)
@@ -242,7 +242,9 @@ impl Desktop {
             && !self.files.open
             && self.files.viewer.is_none()
             && self.access.codes.is_empty()
-            && !self.catalog["speechVoices"].as_array().is_none_or(Vec::is_empty)
+            && !self.catalog["speechVoices"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
     }
     pub fn speech_prompt_modal(&self, cx: &Context<Self>) -> Stateful<Div> {
         let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
@@ -257,24 +259,33 @@ impl Desktop {
             "Everyone was reset to Khadijah. Listen to a preview and pick the voice you prefer — you can change it anytime in Settings → Speech voices."
         };
         let done = if fa { "تأیید" } else { "Done" };
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                row()
-                    .items_center()
-                    .gap_2()
-                    .child(icon("mic", 20., 0xaeb9ff))
-                    .child(div().flex_1().text_size(px(20.)).font_weight(FontWeight::BOLD).child(title))
-                    .child(control("dismiss-speech", "x", "Dismiss", false).on_click(cx.listener(|v, _, _, cx| {
-                        v.preferences.speech_notice_seen = true;
-                        v.save_local(cx);
-                        cx.notify()
-                    }))),
-            )
-            .child(muted(lead))
-            .child(self.speech_voices_body(cx));
+        let mut body =
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    row()
+                        .items_center()
+                        .gap_2()
+                        .child(icon("mic", 20., 0xaeb9ff))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(20.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(title),
+                        )
+                        .child(control("dismiss-speech", "x", "Dismiss", false).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.preferences.speech_notice_seen = true;
+                                v.save_local(cx);
+                                cx.notify()
+                            }),
+                        )),
+                )
+                .child(muted(lead))
+                .child(self.speech_voices_body(cx));
         if !self.panel.error.is_empty() {
             body = body.child(muted(self.panel.error.clone()).text_color(rgb(0xff9b9b)));
         } else if !self.panel.notice.is_empty() {
@@ -303,33 +314,54 @@ impl Desktop {
                     .flex_col()
                     .p_5()
                     .gap_4()
-                    .child(div().id("speech-prompt-scroll").min_h_0().overflow_y_scroll().child(body))
                     .child(
                         div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(chip("speech-prompt-done", done, true).on_click(cx.listener(|v, _, _, cx| {
+                            .id("speech-prompt-scroll")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .child(div().flex().justify_end().gap_2().child(
+                        chip("speech-prompt-done", done, true).on_click(cx.listener(
+                            |v, _, _, cx| {
                                 v.preferences.speech_notice_seen = true;
                                 v.save_local(cx);
                                 cx.notify()
-                            }))),
-                    ),
+                            },
+                        )),
+                    )),
             )
     }
     pub fn speech_notice(&self, cx: &Context<Self>) -> Div {
         let fa = self.snapshot.me.language.as_deref() == Some("fa-IR");
-        row().px_3().py_2().flex_wrap().bg(rgb(0x282e46))
+        row()
+            .px_3()
+            .py_2()
+            .flex_wrap()
+            .bg(rgb(0x282e46))
             .child(icon("mic", 16., 0xaeb9ff))
-            .child(label(if fa { "صدای گفتار را پیش‌نمایش و انتخاب کنید." } else { "Preview the new voices for your TTS messages." }).flex_1().min_w(px(140.)))
-            .child(chip("choose-speech", self.tr("Choose speech voice"), true).on_click(
-                cx.listener(|v, _, w, cx| v.settings_to("settings-speech", w, cx))))
-            .child(control("dismiss-speech", "x", "Dismiss", false).on_click(
-                cx.listener(|v, _, _, cx| {
-                    v.preferences.speech_notice_seen = true;
-                    v.save_local(cx);
-                    cx.notify()
-                })))
+            .child(
+                label(if fa {
+                    "صدای گفتار را پیش‌نمایش و انتخاب کنید."
+                } else {
+                    "Preview the new voices for your TTS messages."
+                })
+                .flex_1()
+                .min_w(px(140.)),
+            )
+            .child(
+                chip("choose-speech", self.tr("Choose speech voice"), true)
+                    .on_click(cx.listener(|v, _, w, cx| v.settings_to("settings-speech", w, cx))),
+            )
+            .child(
+                control("dismiss-speech", "x", "Dismiss", false).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.preferences.speech_notice_seen = true;
+                        v.save_local(cx);
+                        cx.notify()
+                    },
+                )),
+            )
     }
     fn settings_wide(&self) -> bool {
         self.viewport.width > px(680.)
@@ -337,7 +369,13 @@ impl Desktop {
     fn settings_sections(&self, query: &str) -> Vec<Section> {
         let restricted = self.snapshot.me.guest || self.snapshot.me.must_change_password;
         let mut sections = matching_sections(query, restricted);
-        if query.trim().is_empty() && compact_updates(f32::from(self.settings_height()), self.settings_wide(), restricted) {
+        if query.trim().is_empty()
+            && compact_updates(
+                f32::from(self.settings_height()),
+                self.settings_wide(),
+                restricted,
+            )
+        {
             sections.retain(|entry| entry.1 != "updates");
         }
         sections
@@ -1403,7 +1441,12 @@ mod tests {
             let rows = (PAGES.len() - usize::from(guest)) as f32;
             for h in [365., 465., 471., 560., 665.] {
                 let menu = menu_dimensions(h, true, guest);
-                let visible = rows - if super::compact_updates(h, true, guest) { 1. } else { 0. };
+                let visible = rows
+                    - if super::compact_updates(h, true, guest) {
+                        1.
+                    } else {
+                        0.
+                    };
                 let used = menu.row * visible + if menu.labels { 195. } else { 88. };
                 // On short windows the middle list scrolls. Search and sign out stay pinned.
                 assert!(used <= h || (h < 471. && menu.row == 27.));

@@ -727,7 +727,11 @@ impl Desktop {
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0x8891ad))
-                            .child(if fa { "تنظیمات سرور" } else { "SERVER" }),
+                            .child(if fa {
+                                "تنظیمات سرور"
+                            } else {
+                                "SERVER"
+                            }),
                     );
                     if manage {
                         nav = nav.child(link(
@@ -761,11 +765,22 @@ impl Desktop {
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0x8891ad))
-                            .child(if fa { "اعضا و دسترسی‌ها" } else { "COMMUNITY" }),
+                            .child(if fa {
+                                "اعضا و دسترسی‌ها"
+                            } else {
+                                "COMMUNITY"
+                            }),
                     );
-                    nav = nav.child(link("members", "users", self.tr("Members"), Value::Null, cx));
+                    nav = nav.child(link(
+                        "members",
+                        "users",
+                        self.tr("Members"),
+                        Value::Null,
+                        cx,
+                    ));
                     if manage {
-                        nav = nav.child(link("tags", "tag", self.tr("Voice tags"), Value::Null, cx));
+                        nav =
+                            nav.child(link("tags", "tag", self.tr("Voice tags"), Value::Null, cx));
                     }
                     if can_roles {
                         nav = nav.child(link(
@@ -778,7 +793,13 @@ impl Desktop {
                     }
                     if can_mod {
                         nav = nav
-                            .child(link("bans", "ban", self.tr("Banned users"), Value::Null, cx))
+                            .child(link(
+                                "bans",
+                                "ban",
+                                self.tr("Banned users"),
+                                Value::Null,
+                                cx,
+                            ))
                             .child(link(
                                 "moderation-log",
                                 "rotate-ccw-clock",
@@ -846,11 +867,7 @@ impl Desktop {
                                             }),
                                     )
                                     .child(muted(if fa {
-                                        format!(
-                                            "{} کانال  ·  {} دسته‌بندی",
-                                            chans.len(),
-                                            cats.len()
-                                        )
+                                        format!("{} کانال  ·  {} دسته‌بندی", chans.len(), cats.len())
                                     } else {
                                         format!(
                                             "{} channels  ·  {} categories",
@@ -866,9 +883,9 @@ impl Desktop {
                                         format!("+ {}", self.tr("Create channel")),
                                         true,
                                     )
-                                    .on_click(cx.listener(|v, _, w, cx| {
-                                        v.open_panel("channel", Value::Null, w, cx)
-                                    })),
+                                    .on_click(cx.listener(
+                                        |v, _, w, cx| v.open_panel("channel", Value::Null, w, cx),
+                                    )),
                                 )
                                 .child(
                                     chip(
@@ -876,9 +893,9 @@ impl Desktop {
                                         format!("+ {}", self.tr("Create category")),
                                         false,
                                     )
-                                    .on_click(cx.listener(|v, _, w, cx| {
-                                        v.open_panel("category", Value::Null, w, cx)
-                                    })),
+                                    .on_click(cx.listener(
+                                        |v, _, w, cx| v.open_panel("category", Value::Null, w, cx),
+                                    )),
                                 )
                             }),
                     );
@@ -938,32 +955,56 @@ impl Desktop {
                                         if fa { "ویرایش" } else { "Edit" },
                                         false,
                                     )
-                                    .on_click(cx.listener(move |v, _, w, cx| {
-                                        v.open_panel("channel", target_edit.clone(), w, cx)
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |v, _, w, cx| {
+                                            v.open_panel("channel", target_edit.clone(), w, cx)
+                                        },
+                                    )),
                                 )
                                 .when(!options_for(self.server_role()).is_empty(), |r| {
                                     r.child(
                                         chip(
                                             ("ws-perm", ix),
-                                            if fa { "دسترسی‌ها" } else { "Permissions" },
+                                            if fa {
+                                                "دسترسی‌ها"
+                                            } else {
+                                                "Permissions"
+                                            },
                                             false,
                                         )
-                                        .on_click(cx.listener(move |v, _, w, cx| {
-                                            v.open_panel("permissions", target_perm.clone(), w, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |v, _, w, cx| {
+                                                v.open_panel(
+                                                    "permissions",
+                                                    target_perm.clone(),
+                                                    w,
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
                                     )
                                 })
                                 .when(is_voice, |r| {
                                     r.child(
                                         chip(
                                             ("ws-vp", ix),
-                                            if fa { "قوانین ویس" } else { "Voice access" },
+                                            if fa {
+                                                "قوانین ویس"
+                                            } else {
+                                                "Voice access"
+                                            },
                                             false,
                                         )
-                                        .on_click(cx.listener(move |v, _, w, cx| {
-                                            v.open_panel("voice-policy", target_vp.clone(), w, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |v, _, w, cx| {
+                                                v.open_panel(
+                                                    "voice-policy",
+                                                    target_vp.clone(),
+                                                    w,
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
                                     )
                                 })
                             })
@@ -1007,9 +1048,16 @@ impl Desktop {
                                                 if fa { "ویرایش دسته" } else { "Edit" },
                                                 false,
                                             )
-                                            .on_click(cx.listener(move |v, _, w, cx| {
-                                                v.open_panel("category", cat_target.clone(), w, cx)
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |v, _, w, cx| {
+                                                    v.open_panel(
+                                                        "category",
+                                                        cat_target.clone(),
+                                                        w,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
                                         )
                                     }),
                             );

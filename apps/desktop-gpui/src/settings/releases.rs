@@ -8,15 +8,23 @@ const CURRENT: &[&str] = &[
     "Redesigned Discord-style Audio settings with a live orange/green dB input sensitivity meter and smooth voice gate.",
     "Redesigned grouped Inbox showing direct messages and channel mentions, plus more reliable speaking indicators and gentler Strong noise removal.",
 ];
-const V282: &[&str] = &["Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.", "Attach any file type to a message."];
-const V280: &[&str] = &["Request control while watching a Windows share. The sharer chooses who can help and can stop at any time."];
+const V282: &[&str] = &[
+    "Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.",
+    "Attach any file type to a message.",
+];
+const V280: &[&str] = &[
+    "Request control while watching a Windows share. The sharer chooses who can help and can stop at any time.",
+];
 const V271: &[&str] = &["Speech previews now use a bounded cache and release old audio."];
 const V270: &[&str] = &[
     "Backend-driven speech voices & previews so new voices appear automatically without client updates.",
     "Redesigned Server & Channel settings workspace and reworked one-screen Soundboard with custom icons, clear + Add sound button, and quick dock access.",
 ];
-const POPUP_2611: &[&str] = &["Everyone was reset to Khadijah. Use the popup or Settings → Speech voices to preview and pick your voice."];
-const PREVIEW_2610: &[&str] = &["Preview speech voices before choosing one. Select Khadijah for the original voice."];
+const POPUP_2611: &[&str] = &[
+    "Everyone was reset to Khadijah. Use the popup or Settings → Speech voices to preview and pick your voice.",
+];
+const PREVIEW_2610: &[&str] =
+    &["Preview speech voices before choosing one. Select Khadijah for the original voice."];
 const ORIGINAL_TTS: &[&str] = &[
     "New selectable TTS voices powered by Pocket-TTS ONNX — Female (default), Male, bilingual Khadijah (FA/EN), and Seyed Mohamad (Fake).",
     "English words inside Persian messages are automatically spoken smoothly by Khadijah, retiring Piper.",

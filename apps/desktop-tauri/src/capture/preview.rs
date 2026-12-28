@@ -38,7 +38,12 @@ impl Batch {
         command.arg("previews").arg(std::process::id().to_string());
         for source in sources {
             command.args([
-                if source.kind == Kind::Window { "window" } else { "monitor" }.into(),
+                if source.kind == Kind::Window {
+                    "window"
+                } else {
+                    "monitor"
+                }
+                .into(),
                 source.handle.to_string(),
                 source.pid.to_string(),
             ]);
@@ -50,7 +55,9 @@ impl Batch {
             .stderr(Stdio::null())
             .spawn()?;
         let stdout = child.stdout.take().expect("piped preview output");
-        let latest = Arc::new(Mutex::new((0..sources.len()).map(|_| Slot::default()).collect()));
+        let latest = Arc::new(Mutex::new(
+            (0..sources.len()).map(|_| Slot::default()).collect(),
+        ));
         let output = latest.clone();
         thread::spawn(move || {
             let _ = read_previews(stdout, output);
@@ -66,13 +73,18 @@ impl Batch {
 
     pub fn matches(&self, sources: &[&Source], revision: u64) -> bool {
         self.revision == revision
-            && self.ids.iter().map(String::as_str)
+            && self
+                .ids
+                .iter()
+                .map(String::as_str)
                 .eq(sources.iter().map(|source| source.id.as_str()))
     }
 
     pub fn frames(&self) -> HashMap<String, Option<String>> {
         let mut result = HashMap::new();
-        let Ok(mut latest) = self.latest.lock() else { return result };
+        let Ok(mut latest) = self.latest.lock() else {
+            return result;
+        };
         for (id, slot) in self.ids.iter().zip(latest.iter_mut()) {
             if let Some((frame, width, height)) = slot.frame.as_ref().filter(|_| slot.changed) {
                 result.insert(id.clone(), Some(bitmap_url(&frame[8..], *width, *height)));
@@ -101,8 +113,12 @@ fn read_previews(mut pipe: impl Read, latest: Arc<Mutex<Vec<Slot>>>) -> io::Resu
     loop {
         pipe.read_exact(&mut header)?;
         let frame = read_frame(&mut pipe, &SIZE, false, Vec::new())?;
-        let Ok(mut slots) = latest.lock() else { return Ok(()) };
-        let Some(slot) = slots.get_mut(u32::from_le_bytes(header) as usize) else { return Ok(()) };
+        let Ok(mut slots) = latest.lock() else {
+            return Ok(());
+        };
+        let Some(slot) = slots.get_mut(u32::from_le_bytes(header) as usize) else {
+            return Ok(());
+        };
         if slot.frame.as_ref() != Some(&frame) {
             slot.frame = Some(frame);
             slot.changed = true;

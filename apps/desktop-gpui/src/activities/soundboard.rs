@@ -349,18 +349,16 @@ impl Desktop {
                 .border_color(rgb(0x454d75))
                 .flex_none()
                 .child(
-                    row()
-                        .items_center()
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(if fa {
-                                    format!("مدیریت صداهای سرور ({custom_count}/16)")
-                                } else {
-                                    format!("Server sounds manager ({custom_count}/16)")
-                                }),
-                        ),
+                    row().items_center().child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(if fa {
+                                format!("مدیریت صداهای سرور ({custom_count}/16)")
+                            } else {
+                                format!("Server sounds manager ({custom_count}/16)")
+                            }),
+                    ),
                 );
             for clip in custom {
                 let id = text(clip, "id").to_owned();
@@ -386,20 +384,22 @@ impl Desktop {
                                 },
                                 confirm,
                             )
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if confirm && v.activity_in_room() {
-                                    v.panel_request(
-                                        "act-clip-remove",
-                                        "DELETE",
-                                        path.clone(),
-                                        None,
-                                        cx,
-                                    )
-                                } else {
-                                    v.panel.choices["remove-clip"] = json!(id);
-                                    cx.notify()
-                                }
-                            })),
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    if confirm && v.activity_in_room() {
+                                        v.panel_request(
+                                            "act-clip-remove",
+                                            "DELETE",
+                                            path.clone(),
+                                            None,
+                                            cx,
+                                        )
+                                    } else {
+                                        v.panel.choices["remove-clip"] = json!(id);
+                                        cx.notify()
+                                    }
+                                },
+                            )),
                         ),
                 );
             }
@@ -523,7 +523,11 @@ impl Desktop {
                         "toggle-mutes",
                         format!(
                             "{} ({})",
-                            if fa { "میوت افراد" } else { "Mute people" },
+                            if fa {
+                                "میوت افراد"
+                            } else {
+                                "Mute people"
+                            },
                             prefs.muted_clips.len()
                         ),
                         p.choices["muted"] == true,
@@ -535,13 +539,16 @@ impl Desktop {
                     })),
                 )
                 .when(
-                    self.catalog["grants"].get("soundboardPlus").is_some()
-                        && !manage_open,
+                    self.catalog["grants"].get("soundboardPlus").is_some() && !manage_open,
                     |r| {
                         r.child(
                             chip(
                                 "toggle-submit-sound",
-                                if fa { "+ ارسال صدا" } else { "+ Submit sound" },
+                                if fa {
+                                    "+ ارسال صدا"
+                                } else {
+                                    "+ Submit sound"
+                                },
                                 p.choices["upload"] == true,
                             )
                             .on_click(cx.listener(|v, _, _, cx| {
@@ -572,37 +579,99 @@ impl Desktop {
 }
 fn sound_emoji(pack: &str, label: &str) -> &'static str {
     let l = label.to_ascii_lowercase();
-    if l.contains("coin") { return "🪙"; }
-    if l.contains("extra life") { return "❤️"; }
-    if l.contains("portal") { return "🌀"; }
-    if l.contains("power down") { return "🔋"; }
-    if l.contains("zap") { return "⚡"; }
-    if l.contains("jackpot") { return "🎰"; }
-    if l.contains("level up") { return "⬆️"; }
-    if l.contains("nice play") { return "🔥"; }
-    if l.contains("sparkle") { return "✨"; }
-    if l.contains("victory") { return "🏆"; }
-    if l.contains("boing") { return "🤡"; }
-    if l.contains("slip") { return "🍌"; }
-    if l.contains("violin") { return "🎻"; }
-    if l.contains("wobble") { return "〰️"; }
-    if l.contains("wrong") { return "❌"; }
-    if l.contains("quack") { return "🦆"; }
-    if l.contains("airhorn") { return "📯"; }
-    if l.contains("cricket") { return "🦗"; }
-    if l.contains("clap") { return "👏"; }
-    if l.contains("sad horn") { return "🎺"; }
-    if l.contains("ba dum") || l.contains("drum") { return "🥁"; }
-    if l.contains("doorbell") { return "🔔"; }
-    if l.contains("heartbeat") { return "💓"; }
-    if l.contains("knock") { return "🚪"; }
-    if l.contains("rain") { return "🌧️"; }
-    if l.contains("rimshot") { return "💥"; }
-    if l.contains("yes") || l.contains("ok") || l.contains("nice") { return "👍"; }
-    if l.contains("no") || l.contains("nope") { return "🙅"; }
-    if l.contains("laugh") || l.contains("haha") { return "😂"; }
-    if l.contains("wow") || l.contains("omg") { return "😮"; }
-    if l.contains("gg") { return "🎮"; }
+    if l.contains("coin") {
+        return "🪙";
+    }
+    if l.contains("extra life") {
+        return "❤️";
+    }
+    if l.contains("portal") {
+        return "🌀";
+    }
+    if l.contains("power down") {
+        return "🔋";
+    }
+    if l.contains("zap") {
+        return "⚡";
+    }
+    if l.contains("jackpot") {
+        return "🎰";
+    }
+    if l.contains("level up") {
+        return "⬆️";
+    }
+    if l.contains("nice play") {
+        return "🔥";
+    }
+    if l.contains("sparkle") {
+        return "✨";
+    }
+    if l.contains("victory") {
+        return "🏆";
+    }
+    if l.contains("boing") {
+        return "🤡";
+    }
+    if l.contains("slip") {
+        return "🍌";
+    }
+    if l.contains("violin") {
+        return "🎻";
+    }
+    if l.contains("wobble") {
+        return "〰️";
+    }
+    if l.contains("wrong") {
+        return "❌";
+    }
+    if l.contains("quack") {
+        return "🦆";
+    }
+    if l.contains("airhorn") {
+        return "📯";
+    }
+    if l.contains("cricket") {
+        return "🦗";
+    }
+    if l.contains("clap") {
+        return "👏";
+    }
+    if l.contains("sad horn") {
+        return "🎺";
+    }
+    if l.contains("ba dum") || l.contains("drum") {
+        return "🥁";
+    }
+    if l.contains("doorbell") {
+        return "🔔";
+    }
+    if l.contains("heartbeat") {
+        return "💓";
+    }
+    if l.contains("knock") {
+        return "🚪";
+    }
+    if l.contains("rain") {
+        return "🌧️";
+    }
+    if l.contains("rimshot") {
+        return "💥";
+    }
+    if l.contains("yes") || l.contains("ok") || l.contains("nice") {
+        return "👍";
+    }
+    if l.contains("no") || l.contains("nope") {
+        return "🙅";
+    }
+    if l.contains("laugh") || l.contains("haha") {
+        return "😂";
+    }
+    if l.contains("wow") || l.contains("omg") {
+        return "😮";
+    }
+    if l.contains("gg") {
+        return "🎮";
+    }
     match pack.to_ascii_lowercase().as_str() {
         "arcade" => "🕹️",
         "celebrations" => "🎉",

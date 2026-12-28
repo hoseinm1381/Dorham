@@ -295,7 +295,11 @@ impl Desktop {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(0x9aa4c7))
-                    .child(if fa { "دستگاه‌های ورودی و خروجی" } else { "INPUT & OUTPUT DEVICES" }),
+                    .child(if fa {
+                        "دستگاه‌های ورودی و خروجی"
+                    } else {
+                        "INPUT & OUTPUT DEVICES"
+                    }),
             )
             .child(self.device_choice(true, cx))
             .child(self.level_controls(":local:gain".into(), cx))
@@ -500,7 +504,11 @@ impl Desktop {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(0x9aa4c7))
-                    .child(if fa { "پردازش صدا" } else { "VOICE PROCESSING" }),
+                    .child(if fa {
+                        "پردازش صدا"
+                    } else {
+                        "VOICE PROCESSING"
+                    }),
             )
             .child(modes);
         if s.strong {
@@ -514,10 +522,9 @@ impl Desktop {
             ("echo", "Echo cancellation", s.echo),
             ("auto-level", "Automatic input level", s.automatic),
         ] {
-            processing = processing.child(
-                setting_switch(id, self.tr(title), enabled)
-                    .py_1()
-                    .on_click(cx.listener(move |v, _, _, cx| {
+            processing =
+                processing.child(setting_switch(id, self.tr(title), enabled).py_1().on_click(
+                    cx.listener(move |v, _, _, cx| {
                         let s = &mut v.rt.settings;
                         match id {
                             "echo" => s.echo = !s.echo,
@@ -529,8 +536,8 @@ impl Desktop {
                         v.configure_audio();
                         v.save_local(cx);
                         cx.notify()
-                    })),
-            );
+                    }),
+                ));
         }
 
         // 4. Extra Volume / Boost Card
@@ -544,26 +551,32 @@ impl Desktop {
                 .child(self.tr("Extra volume")),
         );
         for (id, title, enabled) in [
-            ("boost-microphone", "Allow microphone boost up to +45 dB", s.mic_boost),
-            ("boost-speaker", "Allow playback up to 400%", s.playback_boost),
+            (
+                "boost-microphone",
+                "Allow microphone boost up to +45 dB",
+                s.mic_boost,
+            ),
+            (
+                "boost-speaker",
+                "Allow playback up to 400%",
+                s.playback_boost,
+            ),
         ] {
-            boost = boost.child(
-                setting_switch(id, self.tr(title), enabled)
-                    .py_1()
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        let s = &mut v.rt.settings;
-                        if id == "boost-microphone" {
-                            s.mic_boost = !s.mic_boost;
-                        } else {
-                            s.playback_boost = !s.playback_boost;
-                        }
-                        s.normalize();
-                        v.clamp_remembered_levels();
-                        v.configure_audio();
-                        v.save_local(cx);
-                        cx.notify()
-                    })),
-            );
+            boost = boost.child(setting_switch(id, self.tr(title), enabled).py_1().on_click(
+                cx.listener(move |v, _, _, cx| {
+                    let s = &mut v.rt.settings;
+                    if id == "boost-microphone" {
+                        s.mic_boost = !s.mic_boost;
+                    } else {
+                        s.playback_boost = !s.playback_boost;
+                    }
+                    s.normalize();
+                    v.clamp_remembered_levels();
+                    v.configure_audio();
+                    v.save_local(cx);
+                    cx.notify()
+                }),
+            ));
         }
         if s.mic_boost {
             boost = boost.child(

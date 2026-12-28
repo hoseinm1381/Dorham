@@ -215,7 +215,7 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Restart, Instant, Duration};
+    use super::{Duration, Instant, Restart};
     #[test]
     fn safety_interruption_restarts_the_entire_countdown() {
         let mut r = Restart::default();

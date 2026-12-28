@@ -43,7 +43,8 @@ impl Source {
             self.kind == Kind::Window
                 && GetWindowThreadProcessId(window, Some(&mut process)) != 0
                 && process == self.pid
-                && (!IsIconic(window).as_bool() || ShowWindowAsync(window, SW_SHOWNOACTIVATE).as_bool())
+                && (!IsIconic(window).as_bool()
+                    || ShowWindowAsync(window, SW_SHOWNOACTIVATE).as_bool())
         }
     }
 

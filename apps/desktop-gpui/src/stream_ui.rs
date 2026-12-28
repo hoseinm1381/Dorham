@@ -1,7 +1,7 @@
 //! Native screen surfaces, stream controls, audience and the Windows source chooser.
 use super::*;
-mod mini;
 mod assist;
+mod mini;
 mod quality;
 use crate::{
     broadcast::{self, Command as Share, Frame},
@@ -326,8 +326,12 @@ impl Render for Surface {
                 .absolute()
                 .size_full(),
             )
-            .when_some(self.keyboard_indicator(window, cx), |d, badge| d.child(badge))
-            .when(self.point && self.allow && !remote, |d| d.cursor_crosshair())
+            .when_some(self.keyboard_indicator(window, cx), |d, badge| {
+                d.child(badge)
+            })
+            .when(self.point && self.allow && !remote, |d| {
+                d.cursor_crosshair()
+            })
             .when(remote, |d| {
                 d.track_focus(&self.interaction.focus)
                     .cursor_crosshair()
@@ -338,12 +342,16 @@ impl Render for Surface {
                     .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, w, cx| {
                         v.send_position("move", e.position, None, w, cx);
                     }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(|v, e: &MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        v.send_position("right", e.position, None, w, cx);
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                            cx.stop_propagation();
+                            v.send_position("right", e.position, None, w, cx);
+                        }),
+                    )
                     .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| {
-                        if !e.modifiers.modified() && normalized(v.area.get(), e.position).is_some() {
+                        if !e.modifiers.modified() && normalized(v.area.get(), e.position).is_some()
+                        {
                             cx.stop_propagation();
                             v.send_position("scroll", e.position, Some(e.delta), w, cx);
                         }
@@ -928,18 +936,20 @@ impl Desktop {
                     .min_w(px(26.))
                     .flex_1()
                     .gap_1()
-                    .when(self.rt.sending.is_none(), |d| d.child(
-                        label(self.tr(if self.screens.busy {
-                            "Preparing…"
-                        } else if self.rt.sending.is_some() {
-                            "Change"
-                        } else {
-                            "Share screen"
-                        }))
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(0xdadef1)),
-                    )),
+                    .when(self.rt.sending.is_none(), |d| {
+                        d.child(
+                            label(self.tr(if self.screens.busy {
+                                "Preparing…"
+                            } else if self.rt.sending.is_some() {
+                                "Change"
+                            } else {
+                                "Share screen"
+                            }))
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(0xdadef1)),
+                        )
+                    }),
             )
             .when(self.catalog["soundboard"] != false, |d| {
                 d.child(
@@ -960,7 +970,8 @@ impl Desktop {
                 )
             });
         if let Some(state) = &self.rt.sending {
-            d = d.child(self.assist_host_button(state.lease["id"].as_str().unwrap_or_default(),cx));
+            d = d
+                .child(self.assist_host_button(state.lease["id"].as_str().unwrap_or_default(), cx));
             let enabled = self
                 .screens
                 .enabled
@@ -1747,7 +1758,8 @@ impl Desktop {
             let who = id.clone();
             let opt = id.clone();
             let off = id.clone();
-            let allowed = self.screens.enabled.contains(lease) && !self.screens.assist.controlling(lease);
+            let allowed =
+                self.screens.enabled.contains(lease) && !self.screens.assist.controlling(lease);
             let point = surface.read(cx).point;
             let volume_open = self.screens.menu.as_ref() == Some(&id);
             let muted = self.rt.settings.levels.get(&format!("stream:{id}")) == Some(&0);

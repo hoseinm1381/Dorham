@@ -408,11 +408,15 @@ fn loopback_native_screen() {
             })
     };
     two.wait("receive 720p", |p| frame(p, 720));
-    two.live.send(Action::Watch(a.session.account.clone(), false));
-    two.wait("unwatch without leaving voice", |p| p.connected && p.channel==ch);
+    two.live
+        .send(Action::Watch(a.session.account.clone(), false));
+    two.wait("unwatch without leaving voice", |p| {
+        p.connected && p.channel == ch
+    });
     std::thread::sleep(Duration::from_millis(450));
     two.live.frames.drain();
-    two.live.send(Action::Watch(a.session.account.clone(), true));
+    two.live
+        .send(Action::Watch(a.session.account.clone(), true));
     two.wait("reopen without leaving voice", |p| frame(p, 720));
     two.silent();
     one.controls(true, true, false);

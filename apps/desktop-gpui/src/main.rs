@@ -765,7 +765,9 @@ impl Render for Desktop {
             })
             .when(self.panel.active(), |d| d.child(self.render_panel(cx)))
             .when(self.rt.prompt.is_some(), |d| d.child(self.call_prompt(cx)))
-            .when(self.speech_prompt_visible(), |d| d.child(self.speech_prompt_modal(cx)))
+            .when(self.speech_prompt_visible(), |d| {
+                d.child(self.speech_prompt_modal(cx))
+            })
             .when(self.picker_open(), |d| d.child(self.picker(cx)))
             .when(self.files.open, |d| d.child(self.transfers_panel(cx)))
             .when(self.files.viewer.is_some(), |d| {

@@ -145,7 +145,12 @@ impl Processor {
             if !filtered && let Some(model) = &mut self.denoiser {
                 // Help the model detect faint voices before boosting. Keep its input
                 // inside the PCM range and compensate before applying final gain.
-                let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap_or(1).max(1);
+                let peak = pcm
+                    .iter()
+                    .map(|x| x.unsigned_abs())
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
                 let gain = (next.gain as f32 / 100.).max(1.).min(32767. / peak as f32);
                 let input = pcm.map(|x| (x as f32 * gain).clamp(-32768., 32767.));
                 let mut out = [0f32; 480];

@@ -358,18 +358,13 @@ impl Desktop {
                                 .child(msgs.len().to_string()),
                         )
                         .child(
-                            control(
-                                "seen",
-                                "check-check",
-                                self.tr("Mark as read"),
-                                false,
-                            )
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                cx.stop_propagation();
-                                v.clear_marker(&seen_room, cx);
-                                v.mark_read(&seen_room);
-                                cx.notify()
-                            })),
+                            control("seen", "check-check", self.tr("Mark as read"), false)
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    cx.stop_propagation();
+                                    v.clear_marker(&seen_room, cx);
+                                    v.mark_read(&seen_room);
+                                    cx.notify()
+                                })),
                         ),
                 );
             for m in msgs {

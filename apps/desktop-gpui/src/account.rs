@@ -512,7 +512,9 @@ impl Desktop {
             }
             Signal::Online(online) => {
                 let reconnect = online && !self.rt.socket;
-                if !online { self.reset_assist(); }
+                if !online {
+                    self.reset_assist();
+                }
                 self.rt.socket = online;
                 if reconnect {
                     self.rt.since = Some(Instant::now())
