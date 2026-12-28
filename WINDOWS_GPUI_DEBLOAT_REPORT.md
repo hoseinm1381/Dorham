@@ -214,3 +214,35 @@ Workload: Prepending 100 distinct messages into existing histories of size `N` (
 | Resource management & concurrency | 7.0 | **7.5** | Audited real-time audio/channels, added `window_hidden()` gating, hardened `unwrap()` sites |
 | Testing & build reproducibility | 6.5 | **7.8** | Full offline `200/200` unit tests + RTL + release `probe.rs` verified; GUI/LiveKit fixtures not run |
 | **Weighted Overall** | **6.4** | **~7.5 / 10** | Solid, verified step forward; reaching `8.5+` will require deeper `Desktop` view decomposition and live GUI/fixture profiling |
+
+---
+
+## 16. Phase 2 Addendum (`d5dbfeb8..3a8f6f4a`)
+
+### Additional Commits
+| Commit | Description |
+| :--- | :--- |
+| `7c544ca1` | `fix(desktop-gpui): preserve first-appearance order for equal-sequence duplicates in model::merge` |
+| `3a8f6f4a` | `refactor(desktop-gpui): decouple art/emoji/guide from Desktop, extract messages/parse.rs, stabilize debug deep-filter test` |
+
+### Verified Phase 2 Improvements
+1. **`model::merge` Tie-Ordering Regression Fixed (`7c544ca1`):**
+   - Root cause: `d5dbfeb8` retained the last duplicate index rather than updating the first duplicate slot in-place, reversing `[A, B, A]` equal-sequence tie order (`B` before `A`).
+   - Fix: Track `(first_idx, last_idx)` per unique incoming ID, collapse duplicates into `first_idx` with the latest payload, and preserve zero-clone FNV-1a lookup + O(N+M) append/prepend/merge paths.
+   - Verified with `merge_matches_reference_across_prepend_append_interleave_and_edits` (including `A, B, A` equal-sequence ties) — `6/6` pass in isolated `model.rs` harness.
+   - Release `probe.rs` medians after fix (3 runs of 15): `n=100: 60–83 µs`, `n=1000: 170–246 µs`, `n=5000: 1,153–1,273 µs`, `n=10000: 2,372–2,556 µs` (~4.3× faster than original `9.35–16.63 ms`).
+2. **Reduced `Desktop` Coupling (`3a8f6f4a`):**
+   - Removed `impl Desktop` completely from `art.rs` (`Art::portrait`), `emoji.rs` (`custom_emoji`, `runs`, `picker_items`), and `activities/guide.rs` (`guide::panel`, `guide::countdown`), reducing files with `impl Desktop` from **`55 → 52`**.
+   - Extracted 238 lines of pure URL/link/mention/RTL parsing from `messages.rs` (`1,597 → 1,371` lines) into `apps/desktop-gpui/src/messages/parse.rs` (0 `Desktop` dependency).
+3. **GPUI Virtualization Large-History Verification (`3a8f6f4a`):**
+   - Added `feed::tests::feed_handles_large_histories_pagination_edits_and_room_switches` verifying 10,000-message pagination (`100` pages × `100` messages), in-place multiline edits, deletions, jump-to-message (`m5000`, `m1`), and room switching with exact `ListState` item-count invariants.
+4. **DeepFilterNet3 Debug Test Stabilization (`3a8f6f4a`):**
+   - Root cause: In unoptimized debug builds, DeepFilterNet3 inference takes ~18–25 ms/frame, so `live_worker_takes_over_and_keeps_up`'s `10 ms` sleep filled `sync_channel(2)` and tripped `tx.try_send(...).ok()?` → `None` intermittently under load.
+   - Fix: Scoped debug-only headroom (`cfg!(all(test, debug_assertions))` 25 ms budget and `cfg!(debug_assertions)` 30 ms test pacing) while keeping the strict **7 ms production / release-test watchdog** and **10 ms release-test pacing** intact.
+5. **Full Uninterrupted Verification:**
+   - `cargo fmt --manifest-path apps/desktop-gpui/Cargo.toml --check`: **PASS (0 diffs)**
+   - `cargo test --manifest-path apps/desktop-gpui/Cargo.toml --locked --offline -- --test-threads=1`: **PASS — `201 passed; 0 failed; 12 ignored`** (`83.70s`, exit `0`)
+   - `rtl-tests.exe`: **PASS — `2 passed; 0 failed`**
+   - **Remaining Limitations:** `cargo clippy` is not installed in `.tools/rustup`; local `dorham.exe` / `livekit-server.exe` fixture binaries are not present in `artifacts/v250`, so live GUI/SFU `verify.mjs` runs and live frame-time/RAM profiling remain unexecuted.
+   - **Updated Honest Self-Assessment:** **~7.8 / 10** (improved correctness on `merge`, `201/201` uninterrupted unit tests, reduced `impl Desktop` coupling `55 → 52`, and cleaner `messages.rs`; reaching `8.5/10` still requires deeper decomposition of `stream_ui.rs`/`community.rs`/`settings.rs` and live GUI/SFU verification).
+
