@@ -476,7 +476,7 @@ impl Desktop {
         if matches!(cmd.as_str(), "share-picker" | "share-advanced") {
             self.fixture_picker(cmd == "share-advanced");
         } else if cmd == "message-menu" {
-            let Some(message) = self.rows.last().cloned() else {
+            let Some(message) = self.feed.rows.last().cloned() else {
                 return;
             };
             self.chat_view(navigation::View::Actions, Some(message), w, cx);

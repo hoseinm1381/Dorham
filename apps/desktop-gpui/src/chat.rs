@@ -157,7 +157,7 @@ impl Desktop {
             compose_text(&self.composer, text.to_string(), w, cx);
         } else {
             self.drive_outbox(cx);
-            self.feed_scroll_to_bottom()
+            self.feed.scroll_to_bottom()
         }
         cx.notify()
     }
@@ -195,14 +195,13 @@ impl Desktop {
                     .queue
                     .retain(|f| f.download || !p.files.contains(&f.remote));
                 if self.current == p.room {
-                    let prev_rows = self.rows.len();
-                    let prev_header = self.feed_header_count();
-                    merge(&mut self.rows, &p.room, vec![m]);
-                    self.feed_sync_after_merge(prev_rows, prev_header, false);
+                    let has_room = self.has_current_room();
+                    self.feed
+                        .merge_rows(&p.room, vec![m], false, has_room, !self.error.is_empty());
                     self.fetch_invites();
                     self.fetch_thumbs();
                     if p.edit.is_none() {
-                        self.feed_scroll_to_bottom()
+                        self.feed.scroll_to_bottom()
                     }
                 }
                 #[cfg(feature = "loopback-test")]

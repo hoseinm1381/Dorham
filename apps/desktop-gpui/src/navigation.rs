@@ -290,6 +290,7 @@ impl Desktop {
             s.error = "Offline results from this saved conversation.".into();
             let q = norm(&q);
             s.results = self
+                .feed
                 .rows
                 .iter()
                 .rev()
@@ -410,10 +411,14 @@ impl Desktop {
                 if m.deleted {
                     self.chat.browse.pin_ids.remove(&m.id);
                 }
-                let prev_rows = self.rows.len();
-                let prev_header = self.feed_header_count();
-                merge(&mut self.rows, &self.current, vec![m]);
-                self.feed_sync_after_merge(prev_rows, prev_header, false);
+                let has_room = self.has_current_room();
+                self.feed.merge_rows(
+                    &self.current,
+                    vec![m],
+                    false,
+                    has_room,
+                    !self.error.is_empty(),
+                );
                 let _ = self.tx.send(Command::Poll);
             }
         } else if let Some(key) = tag.strip_prefix("chat/pin/")
@@ -446,13 +451,10 @@ impl Desktop {
         if !safe_key(id) {
             return;
         }
-        if let Some(index) = self.rows.iter().position(|m| m.id == id) {
+        let has_room = self.has_current_room();
+        if self.feed.jump_to(id, has_room, !self.error.is_empty()) {
             self.close_chat_view(w, cx);
             self.chat.browse.highlighted = Some((id.to_string(), Instant::now()));
-            self.feed.scroll_to(ListOffset {
-                item_ix: index + self.feed_header_count(),
-                offset_in_item: px(0.),
-            });
         } else {
             self.chat_view(View::Around, None, w, cx);
             self.chat.browse.filter = id.to_owned();
@@ -581,7 +583,7 @@ impl Desktop {
         }
         if !self.chat.synced
             || !w.is_window_active()
-            || self.loading
+            || self.feed.loading
             || self.current.is_empty()
             || self.rt.stage && !self.rt.chat
             || self.panel.active()
@@ -591,7 +593,7 @@ impl Desktop {
             || self.files.viewer.is_some()
             || self.files.review_active()
             || self.files.video.as_ref().is_some_and(|v| v.expanded)
-            || !self.feed_at_bottom()
+            || !self.feed.at_bottom()
             || self
                 .chat
                 .browse
@@ -600,7 +602,7 @@ impl Desktop {
         {
             return;
         }
-        if self.unread(&self.current) > 0 && !self.rows.is_empty() {
+        if self.unread(&self.current) > 0 && !self.feed.rows.is_empty() {
             self.chat.browse.last_read = Some(Instant::now());
             self.mark_read(&self.current.clone());
         }
@@ -1228,7 +1230,7 @@ impl Desktop {
         if self.route != "Local test" {
             return;
         }
-        let Some(m) = self.rows.last().cloned() else {
+        let Some(m) = self.feed.rows.last().cloned() else {
             return;
         };
         if p.text == "سلام از دورهم" {

@@ -19,6 +19,7 @@ mod chat;
 mod community;
 mod connection;
 mod emoji;
+mod feed;
 mod files_ui;
 mod inbox;
 #[cfg(test)]
@@ -80,8 +81,6 @@ struct Desktop {
     exercised: bool,
     event_sender: async_channel::Sender<Event>,
     tx: std::sync::mpsc::Sender<Command>,
-    user: Entity<InputState>,
-    password: Entity<InputState>,
     composer: Entity<TextareaState>,
     route: &'static str,
     error: String,
@@ -89,15 +88,12 @@ struct Desktop {
     me: Option<User>,
     rooms: Vec<Room>,
     current: String,
-    rows: Vec<Message>,
-    more: bool,
+    feed: feed::Feed,
     drafts: HashMap<String, String>,
     chat: chat::Chat,
     panel: panels::Panel,
     navigate_after: Option<serde_json::Value>,
     viewport: Size<Pixels>,
-    feed: ListState,
-    loading: bool,
 }
 
 fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
@@ -133,19 +129,14 @@ fn field(input: &Entity<InputState>, text: String, w: &mut Window, cx: &mut Cont
 }
 impl Desktop {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let user = cx.new(|cx| InputState::new(w, cx).placeholder("Your username"));
-        let password = cx.new(|cx| {
-            InputState::new(w, cx)
-                .placeholder("At least 8 characters")
-                .masked(true)
-        });
+        let access = auth::Access::new(w, cx);
         let composer = cx.new(|cx| {
             TextareaState::new(w, cx)
                 .placeholder("Write a message")
                 .submit_on_enter(true)
                 .auto_grow(1, 6)
         });
-        cx.subscribe_in(&password, w, |this, _, e, w, cx| {
+        cx.subscribe_in(&access.password, w, |this, _, e, w, cx| {
             if matches!(e, InputEvent::PressEnter { .. }) {
                 this.login(w, cx)
             }
@@ -182,7 +173,7 @@ impl Desktop {
             preferences: Default::default(),
             speech: Default::default(),
             catalog: Default::default(),
-            access: auth::Access::new(w, cx),
+            access,
             local: Default::default(),
             rt: Default::default(),
             screens: Default::default(),
@@ -202,8 +193,6 @@ impl Desktop {
             exercised: false,
             tx,
             event_sender,
-            user,
-            password,
             composer,
             route: "Connecting…",
             busy: true,
@@ -211,93 +200,39 @@ impl Desktop {
             me: None,
             rooms: vec![],
             current: String::new(),
-            rows: vec![],
-            more: false,
+            feed: feed::Feed::new(),
             drafts: HashMap::new(),
             chat: Default::default(),
             panel: Default::default(),
             navigate_after: None,
             viewport: Default::default(),
-            feed: ListState::new(0, ListAlignment::Bottom, px(400.)),
-            loading: false,
         }
     }
-    pub(crate) fn feed_header_count(&self) -> usize {
-        let has_room = self.rooms.iter().any(|r| r.id == self.current);
-        usize::from(
-            self.more
-                || (!self.loading && self.error.is_empty() && has_room)
-                || (self.rows.is_empty() && (!has_room || self.loading)),
-        )
-    }
-    pub(crate) fn feed_item_count(&self) -> usize {
-        self.feed_header_count() + self.rows.len()
-    }
-    pub(crate) fn feed_at_bottom(&self) -> bool {
-        let count = self.feed.item_count();
-        if count == 0 {
-            return true;
-        }
-        self.feed.is_scrolled_to_end().unwrap_or_else(|| {
-            self.feed
-                .item_is_below_viewport(count - 1)
-                .map_or(true, |below| !below)
-        })
-    }
-    pub(crate) fn feed_scroll_to_bottom(&self) {
-        self.feed.scroll_to_end();
-    }
-    pub(crate) fn feed_reset(&mut self) {
-        self.feed = ListState::new(self.feed_item_count(), ListAlignment::Bottom, px(400.));
-        self.feed.scroll_to_end();
-    }
-    pub(crate) fn feed_sync_after_merge(
-        &mut self,
-        prev_rows: usize,
-        prev_header: usize,
-        older: bool,
-    ) {
-        let new_header = self.feed_header_count();
-        let new_total = new_header + self.rows.len();
-        let old_total = self.feed.item_count();
-        if older {
-            let added = self.rows.len().saturating_sub(prev_rows);
-            if added > 0 && old_total == prev_header + prev_rows {
-                self.feed.splice(0..prev_header, new_header + added);
-            } else {
-                self.feed.reset(new_total);
-            }
-        } else if prev_header == new_header && old_total == prev_header + prev_rows {
-            if self.rows.len() > prev_rows {
-                self.feed
-                    .splice(old_total..old_total, self.rows.len() - prev_rows);
-            } else {
-                self.feed.remeasure();
-            }
-        } else {
-            self.feed.reset(new_total);
-        }
+    pub(crate) fn has_current_room(&self) -> bool {
+        self.rooms.iter().any(|r| r.id == self.current)
     }
     fn render_feed_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let room = self.rooms.iter().find(|r| r.id == self.current);
-        let header = self.feed_header_count();
+        let header = self
+            .feed
+            .header_count(room.is_some(), !self.error.is_empty());
         if header == 1 && ix == 0 {
-            if self.more {
+            if self.feed.more {
                 return button("older", self.tr("Earlier messages"), false)
                     .on_click(cx.listener(|this, _, _, _| {
-                        if let Some(first) = this.rows.first() {
+                        if let Some(first) = this.feed.rows.first() {
                             let _ = this.tx.send(Command::Older(first.sequence));
                         }
                     }))
                     .into_any_element();
             }
-            if !self.loading
+            if !self.feed.loading
                 && self.error.is_empty()
                 && let Some(r) = room
             {
                 return self.intro(r).into_any_element();
             }
-            return muted(self.tr(if self.loading {
+            return muted(self.tr(if self.feed.loading {
                 "Loading messages…"
             } else {
                 "Create a server, join with an invite, or start a conversation."
@@ -306,10 +241,10 @@ impl Desktop {
             .into_any_element();
         }
         let row_idx = ix.saturating_sub(header);
-        let Some(row) = self.rows.get(row_idx) else {
+        let Some(row) = self.feed.rows.get(row_idx) else {
             return div().into_any_element();
         };
-        let previous = row_idx.checked_sub(1).and_then(|n| self.rows.get(n));
+        let previous = row_idx.checked_sub(1).and_then(|n| self.feed.rows.get(n));
         let grouped = previous.is_some_and(|p| messages::group_messages(p, row));
         self.message_row(row, grouped, cx).into_any_element()
     }
@@ -370,11 +305,9 @@ impl Desktop {
                 let _ = self.tx.send(Command::Members(self.server.clone()));
             }
         }
-        self.rows.clear();
-        self.more = false;
         self.error.clear();
-        self.loading = !id.is_empty();
-        self.feed_reset();
+        let has_room = self.has_current_room();
+        self.feed.clear(!id.is_empty(), has_room, false);
         self.restore_rows(&id);
         self.fetch_thumbs();
         self.save_local(cx);
@@ -426,7 +359,7 @@ impl Desktop {
                 self.origin = origin;
                 self.local.restoring = restoring;
                 if !username.is_empty() {
-                    field(&self.user, username, w, cx);
+                    field(&self.access.user, username, w, cx);
                 }
             }
             Event::Codes(codes) => {
@@ -466,9 +399,9 @@ impl Desktop {
                 self.error.clear();
                 #[cfg(feature = "loopback-test")]
                 if name == "Local test" && !restoring && self.me.is_none() {
-                    field(&self.user, "preview_test".into(), w, cx);
+                    field(&self.access.user, "preview_test".into(), w, cx);
                     field(
-                        &self.password,
+                        &self.access.password,
                         std::env::var("DORHAM_FIXTURE_PASSWORD").unwrap_or_default(),
                         w,
                         cx,
@@ -488,7 +421,7 @@ impl Desktop {
                         .me
                         .as_ref()
                         .is_some_and(|u| u.username == "preview_test")
-                    && self.rows.iter().any(|r| r.content == "سلام از دورهم")
+                    && self.feed.rows.iter().any(|r| r.content == "سلام از دورهم")
                     && self.composer.read(cx).value().as_ref() == "saved offline draft"
                 {
                     if let Some(p) = std::env::var_os("DORHAM_FIXTURE_PROFILE") {
@@ -513,11 +446,13 @@ impl Desktop {
                 self.error = e
             }
             Event::ReadError(id, e, denied) if id == self.current => {
-                self.loading = false;
+                self.feed.loading = false;
                 self.error = e;
+                let has_room = self.has_current_room();
                 if denied {
-                    self.rows.clear();
-                    self.feed_reset();
+                    self.feed.clear(false, has_room, !self.error.is_empty());
+                } else {
+                    self.feed.ensure_synced(has_room, !self.error.is_empty());
                 }
             }
             Event::SignedIn(s, online, landing) => {
@@ -574,10 +509,9 @@ impl Desktop {
                 self.catalog = Default::default();
                 self.snapshot = Default::default();
                 self.rooms.clear();
-                self.rows.clear();
-                self.feed_reset();
                 self.error.clear();
                 self.current.clear();
+                self.feed.clear(false, false, false);
                 self.drafts.clear();
                 self.chat = Default::default();
                 self.panel = Default::default();
@@ -599,29 +533,31 @@ impl Desktop {
                         );
                     self.snapshot.unread[&id]["sequence"] = serde_json::json!(seq);
                 }
-                let prev_rows = self.rows.len();
-                let prev_header = self.feed_header_count();
+                let has_room = self.has_current_room();
+                let prev_rows = self.feed.rows.len();
+                let prev_header = self.feed.header_count(has_room, !self.error.is_empty());
                 if replace {
-                    self.rows.clear();
+                    self.feed.rows.clear();
                 }
-                let tail = self.rows.is_empty() || self.feed_at_bottom();
-                if self.rows.is_empty() || older {
-                    self.more = h.has_more;
+                let tail = self.feed.rows.is_empty() || self.feed.at_bottom();
+                if self.feed.rows.is_empty() || older {
+                    self.feed.more = h.has_more;
                 }
-                self.loading = false;
+                self.feed.loading = false;
                 self.error.clear();
-                merge(&mut self.rows, &id, h.messages);
+                merge(&mut self.feed.rows, &id, h.messages);
                 if replace {
-                    self.feed_reset();
+                    self.feed.reset(has_room, false);
                 } else {
-                    self.feed_sync_after_merge(prev_rows, prev_header, older);
+                    self.feed
+                        .sync_after_merge(prev_rows, prev_header, older, has_room, false);
                 }
                 self.fetch_invites();
                 self.fetch_thumbs();
                 #[cfg(feature = "loopback-test")]
                 if replace
                     && !self.exercised
-                    && self.rows.is_empty()
+                    && self.feed.rows.is_empty()
                     && self.chat.queue.is_empty()
                     && self.route == "Local test"
                     && self.rooms.len() > 1
@@ -636,7 +572,7 @@ impl Desktop {
                     self.send(w, cx);
                 }
                 if tail && !older {
-                    self.feed_scroll_to_bottom()
+                    self.feed.scroll_to_bottom()
                 }
             }
             Event::Sent(p, response, status) => self.receipt(p, response, status, w, cx),
@@ -714,10 +650,10 @@ impl Render for Desktop {
             .child(self.error.clone());
         let width = window.viewport_size().width;
         if self.viewport != window.viewport_size() {
-            let at_bottom = self.feed_at_bottom();
+            let at_bottom = self.feed.at_bottom();
             self.feed.remeasure();
             if at_bottom {
-                self.feed_scroll_to_bottom()
+                self.feed.scroll_to_bottom()
             }
             self.viewport = window.viewport_size();
         }
@@ -740,12 +676,10 @@ impl Render for Desktop {
         }
         let room = self.rooms.iter().find(|r| r.id == self.current);
         let side = self.channels(me, room, cx, width < px(860.));
-        let expected_items = self.feed_item_count();
-        if self.feed.item_count() != expected_items {
-            self.feed.reset(expected_items);
-        }
+        self.feed
+            .ensure_synced(room.is_some(), !self.error.is_empty());
         let view = cx.entity().clone();
-        let feed = list(self.feed.clone(), move |ix, _w, cx| {
+        let feed = list(self.feed.list.clone(), move |ix, _w, cx| {
             view.update(cx, |this, cx| this.render_feed_item(ix, cx))
         })
         .flex_1()

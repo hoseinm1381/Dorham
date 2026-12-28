@@ -422,6 +422,7 @@ impl Desktop {
         }
         let Some(current) = &mut self.files.video else {
             let Some(id) = self
+                .feed
                 .rows
                 .iter()
                 .flat_map(|m| &m.attachments)
@@ -454,6 +455,7 @@ impl Desktop {
             && !self.screens.expanded
             && (!self.rt.stage || self.rt.chat)
             && self
+                .feed
                 .rows
                 .iter()
                 .chain(self.chat.browse.results.iter())

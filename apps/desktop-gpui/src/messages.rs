@@ -673,7 +673,8 @@ impl Desktop {
         {
             return None;
         }
-        self.rows
+        self.feed
+            .rows
             .iter()
             .find(|m| !m.deleted && m.id == id && m.conversation_id == self.current)
     }
@@ -732,7 +733,7 @@ impl Desktop {
             .when(grouped, |d| d.py(px(1.)))
             .when(!grouped, |d| d.pt_2().pb_1());
         if let Some(target) = m.reply_to.as_ref().filter(|_| !m.deleted) {
-            let found = self.rows.iter().find(|r| &r.id == target);
+            let found = self.feed.rows.iter().find(|r| &r.id == target);
             let id = target.clone();
             msg = msg.child(
                 row()
@@ -1159,7 +1160,7 @@ impl Desktop {
         if editing || reply.is_some() {
             let status = if editing {
                 self.tr("Editing your message").into()
-            } else if let Some(m) = self.rows.iter().find(|r| Some(&r.id) == reply) {
+            } else if let Some(m) = self.feed.rows.iter().find(|r| Some(&r.id) == reply) {
                 format!(
                     "{}   ·   {}",
                     self.tr("Replying to {name}")
@@ -1506,7 +1507,7 @@ impl Desktop {
         self.chat
             .invites
             .retain(|_, (when, _)| when.elapsed().as_secs() < 180);
-        for m in self.rows.iter().rev().filter(|m| !m.deleted).take(100) {
+        for m in self.feed.rows.iter().rev().filter(|m| !m.deleted).take(100) {
             for code in invitations(&m.content, &self.origin) {
                 if budget == 0 || self.chat.invites.len() >= 32 {
                     return;

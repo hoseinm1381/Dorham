@@ -15,6 +15,8 @@ pub enum Page {
 pub struct Access {
     pub recovery: Reminder,
     language: &'static str,
+    pub user: Entity<InputState>,
+    pub password: Entity<InputState>,
     pub display: Entity<InputState>,
     pub invite: Entity<InputState>,
     pub code: Entity<InputState>,
@@ -35,6 +37,12 @@ impl Access {
         Self {
             recovery: Reminder::Unchecked,
             language: system_language(),
+            user: cx.new(|cx| InputState::new(w, cx).placeholder("Your username")),
+            password: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder("At least 8 characters")
+                    .masked(true)
+            }),
             display: cx.new(|cx| InputState::new(w, cx).placeholder("What should we call you?")),
             invite: cx.new(|cx| InputState::new(w, cx).placeholder("Invite link or code")),
             code: cx.new(|cx| {
@@ -167,8 +175,8 @@ impl Desktop {
             &self.access.invite,
             &self.access.display,
             &self.access.code,
-            &self.password,
-            &self.user,
+            &self.access.password,
+            &self.access.user,
         ] {
             field(input, String::new(), w, cx);
         }
@@ -223,8 +231,8 @@ impl Desktop {
         }
         self.error.clear();
         self.access.message.clear();
-        let name = self.user.read(cx).value().trim().to_owned();
-        let password = self.password.read(cx).value().to_string();
+        let name = self.access.user.read(cx).value().trim().to_owned();
+        let password = self.access.password.read(cx).value().to_string();
         let display = self.access.display.read(cx).value().trim().to_owned();
         let code = self.access.code.read(cx).value().trim().to_owned();
         let invite = invite_code(&self.access.invite.read(cx).value());
@@ -283,7 +291,7 @@ impl Desktop {
                 _ => return,
             };
             self.busy = true;
-            field(&self.password, String::new(), w, cx);
+            field(&self.access.password, String::new(), w, cx);
             field(&self.access.code, String::new(), w, cx);
             let _ = self.tx.send(Command::Authenticate(action, body));
         }
@@ -312,7 +320,7 @@ impl Desktop {
                 v.error.clear();
                 v.access.message.clear();
                 field(&v.access.code, String::new(), w, cx);
-                field(&v.password, String::new(), w, cx);
+                field(&v.access.password, String::new(), w, cx);
                 if page == Page::Server {
                     field(&v.access.host, v.origin.clone(), w, cx)
                 }
@@ -391,7 +399,7 @@ impl Desktop {
                     .child(entry("Display name", &self.access.display))
             }
             if matches!(page, Login | Register | Recover) {
-                form = form.child(entry("Username", &self.user))
+                form = form.child(entry("Username", &self.access.user))
             }
             if page == Recover {
                 form = form.child(entry("Recovery code", &self.access.code))
@@ -405,7 +413,7 @@ impl Desktop {
                     } else {
                         "Password"
                     },
-                    &self.password,
+                    &self.access.password,
                 )),
             };
         }

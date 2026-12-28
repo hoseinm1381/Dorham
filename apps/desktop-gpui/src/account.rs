@@ -208,10 +208,8 @@ impl Desktop {
             && session.account == me.id
             && let Some(h) = v.get_history(&session, id)
         {
-            self.rows = h.messages;
-            self.more = h.has_more;
-            self.loading = false;
-            self.feed_reset();
+            self.feed
+                .restore(h.messages, h.has_more, true, !self.error.is_empty());
         }
     }
     pub fn composing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -266,8 +264,7 @@ impl Desktop {
             self.server.clear();
             self.members.clear();
             self.current.clear();
-            self.rows.clear();
-            self.feed_reset();
+            self.feed.clear(false, false, !self.error.is_empty());
             self.drafts.clear();
             self.chat = Default::default();
             self.local.profile_issue = None;
@@ -652,16 +649,20 @@ impl Desktop {
                             && let Ok(m) =
                                 serde_json::from_value::<Message>(data["payload"].clone())
                         {
-                            let tail = self.feed_at_bottom();
-                            let prev_rows = self.rows.len();
-                            let prev_header = self.feed_header_count();
+                            let tail = self.feed.at_bottom();
                             self.rt.typing.remove(&m.author.id);
-                            merge(&mut self.rows, &self.current, vec![m]);
-                            self.feed_sync_after_merge(prev_rows, prev_header, false);
+                            let has_room = self.has_current_room();
+                            self.feed.merge_rows(
+                                &self.current,
+                                vec![m],
+                                false,
+                                has_room,
+                                !self.error.is_empty(),
+                            );
                             self.fetch_invites();
                             self.fetch_thumbs();
                             if tail {
-                                self.feed_scroll_to_bottom()
+                                self.feed.scroll_to_bottom()
                             }
                         }
                         let _ = self.tx.send(Command::Poll);

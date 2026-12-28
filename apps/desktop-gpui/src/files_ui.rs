@@ -505,6 +505,7 @@ impl Desktop {
             .as_ref()
             .filter(|_| self.route != "Offline");
         let ids = self
+            .feed
             .rows
             .iter()
             .rev()
@@ -583,6 +584,7 @@ impl Desktop {
     pub fn picture_view(&self, cx: &Context<Self>) -> Stateful<Div> {
         let (id, name, image) = self.files.viewer.as_ref().unwrap();
         let file = self
+            .feed
             .rows
             .iter()
             .chain(self.chat.browse.results.iter())
