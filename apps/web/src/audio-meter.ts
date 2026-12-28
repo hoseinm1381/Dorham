@@ -172,7 +172,6 @@ export function createMicrophoneMeter(
       activeTrack = track;
       activeTrackId = track.id;
       track.addEventListener?.('ended', handleTrackEnded, { once: true });
-      resetBackoff();
     } catch {
       teardownAudio();
       recordFailure(track);
@@ -204,6 +203,7 @@ export function createMicrophoneMeter(
       emitDb(METER_SILENCE_DB);
       return;
     }
+    resetBackoff();
     let sum = 0;
     for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
     const rms = Math.sqrt(sum / buf.length);

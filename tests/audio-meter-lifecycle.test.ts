@@ -450,4 +450,213 @@ describe('AudioSettings microphone meter lifecycle', () => {
       vi.useRealTimers();
     }
   });
+
+  it('16: preserves exponential backoff across 100 samples at 65ms when getFloatTimeDomainData() persistently throws', () => {
+    vi.useFakeTimers();
+    try {
+      const track = new FakeTrack('mic-read-fail');
+      let creates = 0;
+      let closes = 0;
+      const meter = createMicrophoneMeter(makeTransport(() => track), () => {}, {
+        intervalMs: 65,
+        createAudioContext: () => {
+          creates++;
+          return {
+            createMediaStreamSource: () => ({ connect() {}, disconnect() {} }),
+            createAnalyser: () => ({
+              fftSize: 512,
+              disconnect() {},
+              getFloatTimeDomainData() {
+                throw new Error('analyser read failed');
+              },
+            }),
+            close: async () => {
+              closes++;
+            },
+          };
+        },
+      });
+
+      // 1 initial sample + 99 interval ticks = 100 samples across 6,435ms.
+      // Exponential backoff (250, 500, 1000, 2000, 4000ms) allows exactly 5 attempts, not 25.
+      for (let i = 0; i < 99; i++) {
+        vi.advanceTimersByTime(65);
+      }
+      meter.stop();
+
+      expect(creates).toBe(5);
+      expect(closes).toBe(5);
+      expect(track.stopCalls).toBe(0);
+      expect(track.listenerCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('17: backs off across multiple read failures, resets only after a successful sample, then restarts backoff on a later failure', () => {
+    vi.useFakeTimers();
+    try {
+      const track = new FakeTrack('mic-flaky-read');
+      let creates = 0;
+      let closes = 0;
+      let shouldThrow = true;
+      const values: number[] = [];
+
+      const meter = createMicrophoneMeter(makeTransport(() => track), db => values.push(db), {
+        intervalMs: 65,
+        createAudioContext: () => {
+          creates++;
+          return {
+            createMediaStreamSource: () => ({ connect() {}, disconnect() {} }),
+            createAnalyser: () => ({
+              fftSize: 512,
+              disconnect() {},
+              getFloatTimeDomainData(buf: Float32Array<ArrayBuffer>) {
+                if (shouldThrow) throw new Error('transient read error');
+                buf.fill(0.25);
+              },
+            }),
+            close: async () => {
+              closes++;
+            },
+          };
+        },
+      });
+
+      // Attempt 1 failed at t=0 -> nextRetryAt = 250ms.
+      expect(creates).toBe(1);
+      expect(closes).toBe(1);
+
+      // Advance 260ms (4 * 65ms): Attempt 2 fails -> nextRetryAt = 260 + 500 = 760ms.
+      vi.advanceTimersByTime(260);
+      expect(creates).toBe(2);
+      expect(closes).toBe(2);
+
+      // Advance 390ms (to t=650ms): still inside 500ms backoff window -> no retry yet.
+      vi.advanceTimersByTime(390);
+      expect(creates).toBe(2);
+
+      // Allow reads to succeed and advance 130ms (to t=780ms >= 760ms): Attempt 3 succeeds!
+      shouldThrow = false;
+      vi.advanceTimersByTime(130);
+      expect(creates).toBe(3);
+      expect(closes).toBe(2);
+      expect(values.at(-1)).toBeGreaterThan(METER_SILENCE_DB);
+
+      // Now fail again: because backoff reset after the successful sample, delay starts at 250ms (not 1000ms).
+      shouldThrow = true;
+      vi.advanceTimersByTime(65); // fails at t=845ms -> nextRetryAt = 1095ms
+      expect(closes).toBe(3);
+      vi.advanceTimersByTime(260); // t=1105ms >= 1095ms -> retries immediately at 250ms base delay
+      expect(creates).toBe(4);
+      expect(closes).toBe(4);
+
+      meter.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('18: recovers immediately on track replacement during backoff and cleans up cleanly if stopped during backoff', () => {
+    vi.useFakeTimers();
+    try {
+      let currentTrack: FakeTrack = new FakeTrack('mic-broken');
+      let creates = 0;
+      let closes = 0;
+      const values: number[] = [];
+
+      const meter = createMicrophoneMeter(makeTransport(() => currentTrack), db => values.push(db), {
+        intervalMs: 65,
+        createAudioContext: () => {
+          creates++;
+          const broken = currentTrack.id === 'mic-broken';
+          return {
+            createMediaStreamSource: () => ({ connect() {}, disconnect() {} }),
+            createAnalyser: () => ({
+              fftSize: 512,
+              disconnect() {},
+              getFloatTimeDomainData(buf: Float32Array<ArrayBuffer>) {
+                if (broken) throw new Error('broken track');
+                buf.fill(0.35);
+              },
+            }),
+            close: async () => {
+              closes++;
+            },
+          };
+        },
+      });
+
+      // Broken track is now in 250ms backoff.
+      expect(creates).toBe(1);
+      expect(closes).toBe(1);
+
+      // Replace with healthy track after only 65ms (well inside backoff) -> attaches immediately.
+      currentTrack = new FakeTrack('mic-replaced');
+      vi.advanceTimersByTime(65);
+      expect(creates).toBe(2);
+      expect(closes).toBe(1);
+      expect(values.at(-1)).toBeGreaterThan(METER_SILENCE_DB);
+
+      // Switch back to broken track -> enters backoff, then stop() while in backoff.
+      currentTrack = new FakeTrack('mic-broken');
+      vi.advanceTimersByTime(65);
+      expect(creates).toBe(3);
+      expect(closes).toBe(3);
+      meter.stop();
+
+      // Advancing time after stop() must never create another context.
+      vi.advanceTimersByTime(5000);
+      expect(creates).toBe(3);
+      expect(closes).toBe(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('19: maintains backoff across interleaved initialization and reading failures', () => {
+    vi.useFakeTimers();
+    try {
+      const track = new FakeTrack('mic-interleaved');
+      let creates = 0;
+      let closes = 0;
+      const meter = createMicrophoneMeter(makeTransport(() => track), () => {}, {
+        intervalMs: 65,
+        createAudioContext: () => {
+          creates++;
+          const initFail = creates % 2 === 1;
+          return {
+            createMediaStreamSource: () => {
+              if (initFail) throw new Error('init fail');
+              return { connect() {}, disconnect() {} };
+            },
+            createAnalyser: () => ({
+              fftSize: 512,
+              disconnect() {},
+              getFloatTimeDomainData() {
+                throw new Error('read fail');
+              },
+            }),
+            close: async () => {
+              closes++;
+            },
+          };
+        },
+      });
+
+      for (let i = 0; i < 99; i++) {
+        vi.advanceTimersByTime(65);
+      }
+      meter.stop();
+
+      expect(creates).toBe(5);
+      expect(closes).toBe(5);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
