@@ -235,17 +235,21 @@ fn loopback_bidirectional_voice() {
     let conversation = a.snapshot().unwrap().dms[0].id.clone();
     assert!(dm.is_object());
     std::thread::sleep(Duration::from_millis(550));
-    one.live.rpc(
-        "dm",
-        "dm:call",
-        json!({"action":"start","conversationId":conversation}),
-    );
+    one.live
+        .rpc(
+            "dm",
+            "dm:call",
+            json!({"action":"start","conversationId":conversation}),
+        )
+        .unwrap();
     two.wait("incoming call", |p| p.dm["phase"] == "incoming");
-    two.live.rpc(
-        "dm",
-        "dm:call",
-        json!({"action":"accept","id":two.dm["id"]}),
-    );
+    two.live
+        .rpc(
+            "dm",
+            "dm:call",
+            json!({"action":"accept","id":two.dm["id"]}),
+        )
+        .unwrap();
     one.wait("direct call caller", |p| p.connected);
     two.wait("direct call recipient", |p| p.connected);
     one.receives();
@@ -436,31 +440,38 @@ fn loopback_native_screen() {
     one.controls(false, false, false);
     one.wait("publisher unmuted", |p| !p.muted);
     two.live
-        .rpc("preview", "share:preview:get", json!({"leaseId":lease}));
+        .rpc("preview", "share:preview:get", json!({"leaseId":lease}))
+        .unwrap();
     two.wait("blurred preview", |p| {
         p.received["preview"]["image"]
             .as_str()
             .is_some_and(|s| s.len() > 50)
     });
     two.live
-        .rpc("watch", "share:audience", json!({"watching":[lease]}));
+        .rpc("watch", "share:audience", json!({"watching":[lease]}))
+        .unwrap();
     two.wait("view recorded", |p| p.received["watch"].is_object());
     one.live
-        .rpc("aud", "share:audience", json!({"watching":[]}));
+        .rpc("aud", "share:audience", json!({"watching":[]}))
+        .unwrap();
     one.wait("audience", |p| {
         p.received["aud"]["viewers"][0] == b.session.account
     });
-    one.live.rpc(
-        "allow",
-        "share:pointer-policy",
-        json!({"leaseId":lease,"enabled":true}),
-    );
+    one.live
+        .rpc(
+            "allow",
+            "share:pointer-policy",
+            json!({"leaseId":lease,"enabled":true}),
+        )
+        .unwrap();
     one.wait("allow pointer", |p| p.received["allow"]["enabled"] == true);
-    two.live.rpc(
-        "point",
-        "share:pointer",
-        json!({"leaseId":lease,"x":3300,"y":8400}),
-    );
+    two.live
+        .rpc(
+            "point",
+            "share:pointer",
+            json!({"leaseId":lease,"x":3300,"y":8400}),
+        )
+        .unwrap();
     two.wait("live pointer", |p| p.received["point"]["x"] == 3300);
     opt.quality = Settings::quality(480, 15);
     one.live.send(Action::Share(Command::Change(opt.clone())));
@@ -484,7 +495,8 @@ fn loopback_native_screen() {
     one.live.send(Action::Share(Command::Still(false)));
     std::thread::sleep(Duration::from_millis(650));
     two.live
-        .rpc("cleared", "share:preview:get", json!({"leaseId":lease}));
+        .rpc("cleared", "share:preview:get", json!({"leaseId":lease}))
+        .unwrap();
     two.wait("clear preview", |p| p.received["cleared"]["image"] == "");
     one.live.send(Action::Share(Command::Stop));
     one.wait("stop share", |p| p.lease.is_null());
@@ -963,7 +975,8 @@ fn loopback_resume_transfer_moderation_and_ptt() {
     let initial = first.epoch.clone();
     first
         .live
-        .rpc("transport", "fixture:drop-local-transport", json!({}));
+        .rpc("transport", "fixture:drop-local-transport", json!({}))
+        .unwrap();
     first.wait("offline transition", |p| p.downs > 0);
     first.wait("resume signaling", |p| p.online && p.connected);
     first.receives();

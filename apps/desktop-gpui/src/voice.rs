@@ -326,7 +326,15 @@ impl CommandQueue {
         Ok(())
     }
 
+    fn is_closed(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed
+    }
+
     fn try_pop(&self) -> Option<Option<(Action, u64)>> {
+        self.try_pop_filtered(true)
+    }
+
+    fn try_pop_filtered(&self, allow_normal: bool) -> Option<Option<(Action, u64)>> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.stop {
             return Some(None);
@@ -356,7 +364,7 @@ impl CommandQueue {
         if let Some((settings, epoch)) = s.configure.take() {
             return Some(Some((Action::Configure(settings), epoch)));
         }
-        if let Some(item) = s.normal.pop_front() {
+        if allow_normal && let Some(item) = s.normal.pop_front() {
             return Some(Some(item));
         }
         if let Some((tag, epoch)) = s.audio_stats.take() {
@@ -368,18 +376,18 @@ impl CommandQueue {
         None
     }
 
-    async fn recv(&self) -> Option<(Action, u64)> {
+    async fn recv_filtered(&self, allow_normal: bool) -> Option<(Action, u64)> {
         loop {
             let notified = self.notify.notified();
-            if let Some(item) = self.try_pop() {
+            if let Some(item) = self.try_pop_filtered(allow_normal) {
                 return item;
             }
             notified.await;
         }
     }
 
-    fn close(&self) {
-        {
+    fn close(&self) -> Vec<Action> {
+        let dropped = {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.closed = true;
             if s.safety_mute.take().is_some() {
@@ -397,9 +405,10 @@ impl CommandQueue {
             s.join = None;
             s.configure = None;
             s.audio_stats = None;
-            s.normal.clear();
-        }
+            s.normal.drain(..).map(|(c, _)| c).collect()
+        };
         self.notify.notify_waiters();
+        dropped
     }
 }
 
@@ -415,23 +424,32 @@ impl Live {
     pub fn in_call(&self) -> bool {
         self.in_call.load(Ordering::Acquire)
     }
+    pub fn try_send(&self, c: Action) -> Result<(), Action> {
+        self.queue.push(c, broadcast::capture_epoch())
+    }
     pub fn send(&self, c: Action) {
-        let _ = self.queue.push(c, broadcast::capture_epoch());
+        let _ = self.try_send(c);
     }
     pub fn stop(&self) {
         self.auth.send_replace(String::new());
         self.stop.send_replace(true);
         let _ = self.queue.push(Action::Stop, broadcast::capture_epoch());
     }
-    pub fn rpc(&self, tag: &str, name: &str, body: Value) {
-        self.send(Action::Rpc(tag.into(), name.into(), body));
+    pub fn rpc(&self, tag: &str, name: &str, body: Value) -> Result<(), &'static str> {
+        match self.try_send(Action::Rpc(tag.into(), name.into(), body)) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(if self.queue.is_closed() {
+                "Dorham disconnected. Try again."
+            } else {
+                "Connection busy. Try again."
+            }),
+        }
     }
 }
 
 struct OutState {
     closed: bool,
     in_flight: bool,
-    resync: bool,
     pending: std::collections::VecDeque<Signal>,
     latest_online: Option<bool>,
     latest_call: Option<Call>,
@@ -445,7 +463,6 @@ impl Default for OutState {
         Self {
             closed: false,
             in_flight: false,
-            resync: false,
             pending: std::collections::VecDeque::new(),
             latest_online: None,
             latest_call: None,
@@ -469,9 +486,6 @@ impl Outbox {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let next = if let Some(sig) = s.pending.pop_front() {
             Some(sig)
-        } else if s.resync {
-            s.resync = false;
-            Some(Signal::Refresh)
         } else if let Some(b) = s.latest_online.take() {
             Some(Signal::Online(b))
         } else if let Some(c) = s.latest_call.take() {
@@ -506,7 +520,6 @@ impl Outbox {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.closed = true;
             s.in_flight = false;
-            s.resync = false;
             s.pending.clear();
             s.latest_online = None;
             s.latest_call = None;
@@ -587,7 +600,7 @@ impl Out {
     async fn emit(&self, mut s: Signal) {
         loop {
             let notified = self.box_.space.notified();
-            match self.try_enqueue(s, false) {
+            match self.try_enqueue(s) {
                 Ok(()) => return,
                 Err(back) => {
                     s = back;
@@ -597,14 +610,13 @@ impl Out {
         }
     }
 
-    /// Non-blocking send for O(1) coalescable signals and synchronous callers.
-    /// Never bypasses an in-flight or pending FIFO signal, and marks explicit
-    /// resync (`Signal::Refresh`) if a synchronous FIFO burst exceeds capacity.
+    /// Non-blocking send for O(1) coalescable signals and rare synchronous errors.
+    /// Never bypasses an in-flight or pending FIFO signal.
     fn send(&self, s: Signal) {
-        let _ = self.try_enqueue(s, true);
+        let _ = self.try_enqueue(s);
     }
 
-    fn try_enqueue(&self, s: Signal, allow_resync: bool) -> Result<(), Signal> {
+    fn try_enqueue(&self, s: Signal) -> Result<(), Signal> {
         if let Signal::Call(call) = &s {
             self.in_call.store(
                 call.active() || call.connecting || call.dm.is_object(),
@@ -619,7 +631,7 @@ impl Out {
             }
             // Only touch `pipe.try_send` directly when NO item is in flight in the
             // drainer and `pending` is empty. This guarantees strict FIFO order.
-            let can_direct = !st.in_flight && st.pending.is_empty() && !st.resync;
+            let can_direct = !st.in_flight && st.pending.is_empty();
             match s {
                 Signal::Meter(v) => {
                     if !can_direct
@@ -691,11 +703,7 @@ impl Out {
                             }
                         }
                     } else if st.pending.len() >= OUT_PENDING_CAP {
-                        if !allow_resync {
-                            return Err(fifo);
-                        }
-                        st.resync = true;
-                        wake = true;
+                        return Err(fifo);
                     } else {
                         st.pending.push_back(fifo);
                         wake = true;
@@ -707,6 +715,22 @@ impl Out {
             self.box_.notify.notify_one();
         }
         Ok(())
+    }
+
+    fn fail_queued_rpcs(&self, dropped: Vec<Action>) {
+        if self.box_.pipe.is_closed() {
+            return;
+        }
+        for cmd in dropped {
+            if let Action::Rpc(tag, _, _) = cmd
+                && !tag.is_empty()
+            {
+                let _ = self.box_.pipe.try_send(Event::Realtime(
+                    self.box_.generation,
+                    Signal::Reply(tag, Err("Dorham disconnected. Try again.".into())),
+                ));
+            }
+        }
     }
 
     fn close(&self) {
@@ -772,7 +796,8 @@ pub fn start(
             };
             s.render();
             s.run(actor_queue.clone(), events, stop_rx).await;
-            actor_queue.close();
+            let dropped = actor_queue.close();
+            s.out.fail_queued_rpcs(dropped);
             s.out.close();
             drainer.abort();
         });
@@ -854,9 +879,9 @@ impl Actor {
                 Err(e) => Err(e),
             };
             if !tag.is_empty() {
-                out.send(Signal::Reply(tag, r))
+                out.emit(Signal::Reply(tag, r)).await;
             } else if let Err(e) = r {
-                out.send(Signal::Error(e))
+                out.emit(Signal::Error(e)).await;
             }
         });
     }
@@ -889,7 +914,8 @@ impl Actor {
             loop {
                 tick.tick().await;
                 if let Err(e) = w.call("voice:heartbeat", json!({"eligible":true})).await {
-                    out.send(Signal::Reply(format!("heartbeat/{epoch}"), Err(e)));
+                    out.emit(Signal::Reply(format!("heartbeat/{epoch}"), Err(e)))
+                        .await;
                 }
             }
         }));
@@ -1141,7 +1167,8 @@ impl Actor {
                     let out = self.out.clone();
                     tokio::task::spawn_local(async move {
                         let loss = crate::connection::voice_loss(room).await;
-                        out.send(Signal::Reply(format!("loss/{id}"), Ok(loss)));
+                        out.emit(Signal::Reply(format!("loss/{id}"), Ok(loss)))
+                            .await;
                     });
                 }
             }
@@ -1325,7 +1352,8 @@ impl Actor {
                     {
                         for &cue in participant_change(&self.call.room, &data, &self.me) {
                             self.out
-                                .send(Signal::MemberCue(self.call.epoch.clone(), cue));
+                                .emit(Signal::MemberCue(self.call.epoch.clone(), cue))
+                                .await;
                         }
                     }
                     self.call.update(data, &self.me);
@@ -1424,7 +1452,7 @@ impl Actor {
                         break;
                     }
                 }
-                c = cmds.recv() => match c {
+                c = cmds.recv_filtered(!self.out.is_saturated()) => match c {
                     None | Some((Action::Stop, _)) => break,
                     Some((c, epoch)) => {
                         let cut = c.cuts_microphone();
@@ -1712,6 +1740,140 @@ mod tests {
             assert_eq!(received, 5024);
             out.close();
             let _ = timeout(Duration::from_secs(1), drainer).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn outbox_async_reply_backpressure_delivers_all_5024_replies_with_zero_loss_and_no_refresh()
+     {
+        for _ in 0..10 {
+            let (pipe, rx) = async_channel::bounded(1024);
+            let (out, drainer) = Out::spawn(
+                pipe,
+                1,
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            );
+            let tasks_before = tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks();
+            let producer_out = out.clone();
+            let producer = tokio::spawn(async move {
+                for i in 0..5024u32 {
+                    producer_out
+                        .emit(Signal::Reply(format!("r{i}"), Ok(json!(i))))
+                        .await;
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let tasks_mid = tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks();
+            assert!(
+                tasks_mid <= tasks_before + 1,
+                "no per-reply task spawning (before={tasks_before}, mid={tasks_mid})"
+            );
+            assert!(
+                out.box_.state.lock().unwrap().pending.len() <= OUT_PENDING_CAP,
+                "pending buffer must stay strictly bounded"
+            );
+            let mut received = 0u32;
+            let mut refresh = 0u32;
+            for expected in 0..5024u32 {
+                let Event::Realtime(_, sig) = timeout(Duration::from_secs(2), rx.recv())
+                    .await
+                    .expect("must receive every backpressured reply")
+                    .unwrap()
+                else {
+                    panic!("unexpected event");
+                };
+                match sig {
+                    Signal::Reply(tag, Ok(v)) => {
+                        assert_eq!(tag, format!("r{expected}"));
+                        assert_eq!(v.as_u64().unwrap() as u32, expected);
+                        received += 1;
+                    }
+                    Signal::Refresh => refresh += 1,
+                    _ => panic!("unexpected signal"),
+                }
+            }
+            producer.await.unwrap();
+            assert_eq!(received, 5024);
+            assert_eq!(refresh, 0);
+            out.close();
+            let _ = timeout(Duration::from_secs(1), drainer).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn live_rpc_reports_saturation_and_shutdown_explicitly_without_losing_safety_controls() {
+        for _ in 0..10 {
+            let cutoff = crate::sound::Cutoff::default();
+            let queue = CommandQueue::new(cutoff.clone());
+            let (auth, _) = watch::channel(String::new());
+            let (stop, _) = watch::channel(false);
+            let live = Live {
+                in_call: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                auth,
+                stop,
+                frames: Frames::default(),
+                queue: queue.clone(),
+            };
+            for i in 0..NORMAL_CMD_CAP {
+                assert_eq!(live.rpc(&format!("r{i}"), "ping", json!(i)), Ok(()));
+            }
+            // 257th RPC must fail explicitly instead of being silently dropped.
+            assert_eq!(
+                live.rpc("overflow", "ping", json!(NORMAL_CMD_CAP)),
+                Err("Connection busy. Try again.")
+            );
+            // Critical safety controls must still succeed and preempt normal RPCs even
+            // while normal dequeue is paused for output saturation (`allow_normal = false`).
+            assert!(live.try_send(Action::SafetyMute).is_ok());
+            assert!(live.try_send(Action::Leave).is_ok());
+            assert!(cutoff.active());
+            assert!(matches!(
+                queue.try_pop_filtered(false),
+                Some(Some((Action::SafetyMute, _)))
+            ));
+            cutoff.release();
+            assert!(matches!(
+                queue.try_pop_filtered(false),
+                Some(Some((Action::Leave, _)))
+            ));
+            cutoff.release();
+            assert!(!cutoff.active());
+            // While `allow_normal` is false, queued RPCs wait intact.
+            assert!(queue.try_pop_filtered(false).is_none());
+
+            // Closing the queue returns queued RPCs so shutdown can fail them explicitly.
+            let (pipe, rx) = async_channel::bounded(1024);
+            let (out, drainer) = Out::spawn(
+                pipe,
+                7,
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            );
+            let dropped = queue.close();
+            assert_eq!(dropped.len(), NORMAL_CMD_CAP);
+            out.fail_queued_rpcs(dropped);
+            out.close();
+            let _ = timeout(Duration::from_secs(1), drainer).await;
+
+            for i in 0..NORMAL_CMD_CAP {
+                let Event::Realtime(generation, Signal::Reply(tag, res)) = rx
+                    .try_recv()
+                    .expect("queued RPC must receive shutdown error")
+                else {
+                    panic!("expected Signal::Reply");
+                };
+                assert_eq!(generation, 7);
+                assert_eq!(tag, format!("r{i}"));
+                assert_eq!(res, Err("Dorham disconnected. Try again.".into()));
+            }
+            assert_eq!(
+                live.rpc("after-close", "ping", json!({})),
+                Err("Dorham disconnected. Try again.")
+            );
+            assert!(!cutoff.active());
         }
     }
 }

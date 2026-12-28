@@ -82,7 +82,7 @@ impl Probe {
         self.music = call.room["musicAvailable"] == true;
     }
     fn rpc(&self, name: &str, body: Value) -> Result<Value, String> {
-        self.live.rpc(name, name, body);
+        self.live.rpc(name, name, body).map_err(str::to_string)?;
         let Signal::Reply(_, r) =
             self.receive(name, |s| matches!(s,Signal::Reply(tag,_) if tag==name))
         else {

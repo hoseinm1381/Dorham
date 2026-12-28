@@ -420,8 +420,17 @@ impl Desktop {
         self.action(Action::Configure(self.rt.settings.clone()))
     }
     pub fn rpc(&self, tag: &str, name: &str, body: Value) {
-        if let Some(h) = &self.rt.live {
-            h.rpc(tag, name, body);
+        let err = match &self.rt.live {
+            Some(h) => h.rpc(tag, name, body).err(),
+            None => Some("Dorham disconnected. Try again."),
+        };
+        if let Some(e) = err {
+            let sig = if !tag.is_empty() {
+                Signal::Reply(tag.into(), Err(e.into()))
+            } else {
+                Signal::Error(e.into())
+            };
+            let _ = self.event_sender.try_send(Event::Realtime(self.rt.id, sig));
         }
     }
     pub fn result(&mut self, tag: &str, r: wire::Reply, _w: &mut Window, _cx: &mut Context<Self>) {

@@ -390,6 +390,45 @@ Workload: Prepending 100 distinct messages into existing histories of size `N` (
 - **Full Release `verify.mjs` (`--include-ignored` against local `artifacts/v250/dorham.exe`):**
   - **PASS — `215 passed; 0 failed; 0 ignored; 3 filtered out`** (`21.33 s`, exit `0`).
 
+---
+
+## 21. Final Stabilization Pass — Zero Reply Loss & Explicit RPC Rejection (`a1cc5dbb..HEAD`)
+
+### Root Causes & Fixes
+1. **BUG 1 — `Signal::Reply` Loss Under Saturation (`3,744/5,024` lost + spurious `Signal::Refresh`):**
+   - Root cause: Async FIFO producers in `apps/desktop-gpui/src/voice.rs` (`Actor::rpc`, `Actor::pulse`, `Actor::command(GetAudioStats)`, `Actor::incoming(MemberCue)`) still called synchronous `out.send(...)`, which dropped overflowing FIFO signals and set `st.resync = true` -> `Signal::Refresh` (which maps to `Command::Renew` token renewal in `account.rs`, not reply recovery).
+   - Fix (`apps/desktop-gpui/src/voice.rs`):
+     - Switched all async `Signal::Reply`, `Signal::Error` (in `Actor::rpc`), and `Signal::MemberCue` producers to async `out.emit(...).await` so replies apply bounded async backpressure with **0 lost replies, 0 inversions, and 1 drainer task**.
+     - Removed the spurious `st.resync -> Signal::Refresh` path from `Outbox` so `Signal::Refresh` exclusively represents `Incoming::Reauth`.
+     - Updated `Actor::run` to dequeue via `cmds.recv_filtered(!self.out.is_saturated())`, pausing only `normal` commands (`Action::Rpc`, etc.) during output saturation while keeping `Stop`, `SafetyMute`, `Leave`, `Controls`, `MicMode`, `Join`, `Configure`, and `GetAudioStats` strictly non-blocking and immediate.
+2. **BUG 2 — Silent RPC Rejection & Unresolved Requests on Saturation/Shutdown:**
+   - Root cause: `Live::rpc` delegated to `Live::send`, which discarded `Err(action)` from `CommandQueue::push`; `Desktop::rpc` also silently ignored calls when `self.rt.live` was `None`; and `CommandQueue::close()` cleared queued `Action::Rpc` items without failing them.
+   - Fix (`apps/desktop-gpui/src/voice.rs`, `account.rs`, `activities/fixtures.rs`, `live_test.rs`):
+     - Added `Live::try_send(&self, c: Action) -> Result<(), Action>` and updated `Live::rpc(...) -> Result<(), &'static str>` to return explicit `"Connection busy. Try again."` (saturated) or `"Dorham disconnected. Try again."` (closed).
+     - Updated `Desktop::rpc` (`apps/desktop-gpui/src/account.rs`) so rejected or disconnected RPCs non-blockingly post `Event::Realtime(self.rt.id, Signal::Reply(tag, Err(reason)))` (or `Signal::Error(reason)` for untagged calls) to `event_sender`, ensuring UI callers always receive an explicit failure through `Desktop::result`.
+     - Updated `CommandQueue::close() -> Vec<Action>` and `Out::fail_queued_rpcs(...)` so any queued `Action::Rpc` items remaining on shutdown receive non-blocking `Signal::Reply(tag, Err("Dorham disconnected. Try again."))` before `out.close()`.
+     - Updated `activities/fixtures.rs` and `live_test.rs` to propagate/assert `Live::rpc` results instead of ignoring them.
+
+### Before-and-After Stress Results
+| Scenario | Before (`a1cc5dbb`) | After (`HEAD`) |
+| :--- | :---: | :---: |
+| `5,024` `Signal::Reply` into stalled `1,024` pipe (`10` runs) | `1,280` delivered, **`3,744` lost**, `1` spurious `Signal::Refresh` | **`5,024/5,024` delivered**, **`0` lost**, **`0` `Signal::Refresh`**, `1` drainer task |
+| `257` `Live::rpc` into saturated `256`-cap queue (`10` runs) | `256` queued, 257th **silently dropped** (`()`) | `256` queued, 257th returns **`Err("Connection busy. Try again.")`**, `Desktop::rpc` posts explicit `Signal::Reply(tag, Err(...))` |
+| Queued RPCs on shutdown (`CommandQueue::close()`) | Silently cleared | All `256` receive explicit `Signal::Reply(tag, Err("Dorham disconnected. Try again."))`; post-close `Live::rpc` returns `Err("Dorham disconnected. Try again.")` |
+| `SafetyMute` & `Leave` under saturation (`allow_normal = false`) | — | **10/10 delivered immediately**, `Cutoff` balanced (`!cutoff.active()`) |
+| `pause=false` / `pause=true` FIFO (`1,000` runs each) | `1,000/1,000` each | **`1,000/1,000` each** (`0` inversions) |
+| `5,024` `Signal::Push` async backpressure (`10` runs) | `5,024/5,024` | **`5,024/5,024`**, `0` lost, `1` drainer task |
+
+### Final Verified Quality Gates
+- `cargo fmt --manifest-path apps/desktop-gpui/Cargo.toml --check`: **PASS (`0` diffs)**
+- `cargo test --manifest-path apps/desktop-gpui/Cargo.toml --locked --offline voice::tests`: **PASS (`8/8`, `16.79 s`, `0` first-party warnings)**
+- **Full Release `verify.mjs` against local `artifacts/v250/dorham.exe`:**
+  - **PASS — `217 passed; 0 failed; 0 ignored; 3 filtered out`** (`34.26 s`, exit `0`).
+- **Remaining Limitations / Unverified Boundaries:**
+  - `cargo clippy` is not installed in the offline `.tools/rustup` toolchain (`1.100.0-x86_64-pc-windows-msvc`), so Clippy could not be executed.
+  - Interactive live GUI rendering (GPU frame-time, real webcam/mic/WASAPI hardware, and external LiveKit SFU load) is outside headless unit/fixture verification.
+
+
 
 
 
