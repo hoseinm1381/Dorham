@@ -17,12 +17,42 @@ export function PasswordResetGuide() {
     <li>{t('Sign in with the new password. The used code stops working and other devices are signed out.')}</li>
   </ol><p>{t('Keep recovery codes in a password manager or a private offline file. Anyone with a code can reset your password. Dorham cannot show old codes again.')}</p><p>{t('Without a saved code, contact your instance administrator for a temporary password. Security questions alone cannot reset your account.')}</p></details>;
 }
-export function RecoverySetup({ account, username, error }: { account: string; username: string; error: (e: unknown) => void }) {
+export function RecoverySetup({
+  account,
+  username,
+  error,
+  onDone,
+}: {
+  account: string;
+  username: string;
+  error: (e: unknown) => void;
+  onDone?: () => void;
+}) {
   const [open, setOpen] = useState(false), [codes, setCodes] = useState(() => issued?.account === account && issued.origin === serverUrl() ? issued.codes : []);
   const [password, setPassword] = useState(''), [busy, setBusy] = useState(false), [hasCodes, setHasCodes] = useState(false), [saved, setSaved] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { let live = true; void request('/auth/recovery').then(value => { if (live) { setHasCodes(value.codesRemaining > 0); setOpen(Boolean(value.prompt || codes.length)); } }).catch(error); return () => { live = false; issued = null; }; }, [account]);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+  useEffect(() => {
+    let live = true;
+    void request('/auth/recovery')
+      .then(value => {
+        if (!live) return;
+        const shouldOpen = Boolean(value.prompt || codes.length);
+        setHasCodes(value.codesRemaining > 0);
+        setOpen(shouldOpen);
+        if (!shouldOpen) onDoneRef.current?.();
+      })
+      .catch(cause => {
+        error(cause);
+        if (live) onDoneRef.current?.();
+      });
+    return () => {
+      live = false;
+      issued = null;
+    };
+  }, [account]);
   useEffect(() => { if (!open) return; const node = dialog.current!, previous = document.activeElement as HTMLElement | null; node.showModal(); return () => { node.close(); if (previous?.isConnected) previous.focus(); }; }, [open]);
   useEffect(() => {
     if (!dismissed) return;
@@ -50,6 +80,7 @@ export function RecoverySetup({ account, username, error }: { account: string; u
     setPassword('');
     setOpen(false);
     setDismissed(true);
+    onDoneRef.current?.();
   }
   if (!open) return null;
   return (

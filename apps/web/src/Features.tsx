@@ -44,6 +44,7 @@ export const FeatureContext = createContext(initial);
 export const useFeatures = () => useContext(FeatureContext);
 export function useFeatureState(socket: RefObject<Socket | null>, uid: string | undefined) {
   const [entry, setEntry] = useState<{ uid: string; origin: string; data: FeatureState }>();
+  const [settledKey, setSettledKey] = useState('');
   const current = useRef(entry);
   const origin = serverUrl();
   const [revision, setRevision] = useState(0);
@@ -68,6 +69,7 @@ export function useFeatureState(socket: RefObject<Socket | null>, uid: string | 
       } catch { /* Bundled defaults also support older Dorham servers. */ }
       finally {
         running = false;
+        if (!controller.signal.aborted) setSettledKey(`${uid}:${origin}`);
         if (again && !controller.signal.aborted) { again = false; void load(); }
       }
     };
@@ -94,7 +96,8 @@ export function useFeatureState(socket: RefObject<Socket | null>, uid: string | 
   }, [state, refresh]);
   const byId = useMemo(() => new Map(state.catalog.map(item => [item.id, item])), [state.catalog]);
   const shortcodes = useMemo(() => catalogEmojiShortcodes(state.catalog), [state.catalog]);
-  return useMemo(() => ({ ...state, refresh, byId, shortcodes }), [state, refresh, byId, shortcodes]);
+  const featuresReady = Boolean(uid && settledKey === `${uid}:${origin}`);
+  return useMemo(() => ({ ...state, refresh, byId, shortcodes, featuresReady }), [state, refresh, byId, shortcodes, featuresReady]);
 }
 
 const ranks = {

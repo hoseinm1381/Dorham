@@ -158,26 +158,19 @@ function readSpeechPromptSeen(accountId: string): boolean {
 }
 
 export function useSpeechVoicePrompt(ready: boolean, accountId: string | undefined, speechVoices?: SpeechVoiceOption[]) {
-  const [open, setOpen] = useState(false);
+  const [dismissedFor, setDismissedFor] = useState('');
   const loaded = Boolean(speechVoices?.length);
-
-  useEffect(() => {
-    if (!ready || !accountId || !loaded) {
-      setOpen(false);
-      return;
-    }
-    setOpen(!readSpeechPromptSeen(accountId));
-  }, [ready, accountId, loaded]);
+  const open = Boolean(ready && accountId && loaded && dismissedFor !== accountId && !readSpeechPromptSeen(accountId));
 
   function close() {
     if (accountId) {
       seenSpeechPrompts.add(accountId);
       try { localStorage.setItem(speechPromptSeenKey(accountId), '1'); } catch { /* in-memory fallback */ }
+      setDismissedFor(accountId);
     }
-    setOpen(false);
   }
 
-  return { open: Boolean(open && ready && accountId && loaded), close };
+  return { open, close };
 }
 
 export function SpeechVoicePrompt({ close, error }: { close: () => void; error: (cause: unknown) => void }) {

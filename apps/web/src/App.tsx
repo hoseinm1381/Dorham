@@ -359,13 +359,21 @@ export function App() {
   });
   shareSetupFlagRef.current = voice.shareSetup;
 
+  const [recoveryDoneAccount, setRecoveryDoneAccount] = useState('');
   const releasePlatform = android ? 'Android' : window.desktop ? 'Windows' : 'Web';
-  const updateNotice = useUpdateNotice(Boolean(authReady && !loading && snapshot && !snapshot.me.mustChangePassword), releasePlatform);
+  const recoveryPending = Boolean(snapshot && !snapshot.me.guest && recoveryDoneAccount !== snapshot.me.id);
   const features = useFeatureState(socket, userId);
+  const onboardingReady = Boolean(authReady && !loading && snapshot && !snapshot.me.mustChangePassword && !recoveryPending);
+  const uiPromptActive = Boolean(showUiPrompt && !recoveryPending);
   const speechPrompt = useSpeechVoicePrompt(
-    Boolean(authReady && !loading && snapshot && !snapshot.me.guest && !snapshot.me.mustChangePassword),
+    Boolean(onboardingReady && !snapshot?.me.guest && !uiPromptActive),
     userId,
     features.speechVoices,
+  );
+  const speechPending = Boolean(snapshot && !snapshot.me.guest && (!features.featuresReady || speechPrompt.open));
+  const updateNotice = useUpdateNotice(
+    Boolean(onboardingReady && !uiPromptActive && !speechPending),
+    releasePlatform,
   );
   const selfDeafenedByServer = Boolean(room?.members.find(member => member.user.id === userId)?.serverDeafened);
   const soundboard = useSoundboard(socket, room, userId, deafened || audioTesting || !features.soundboard || selfDeafenedByServer);
@@ -630,7 +638,10 @@ export function App() {
     >
       <FeatureContext.Provider value={features}>
         <GamesProvider gameAudioSilenced={deafened || audioTesting || Boolean(self?.serverDeafened)} me={snapshot.me} room={room} serverId={voiceChannel?.serverId || null} socket={socket.current}>
-          <div className={`app ${isDiscord ? 'discord-ui' : 'legacy-ui'} ${layoutClass} ${mobileNav ? 'nav-open' : ''} ${membersCollapsed ? 'members-collapsed' : ''}`}>
+          <div
+            className={`app ${isDiscord ? 'discord-ui' : 'legacy-ui'} ${layoutClass} ${mobileNav ? 'nav-open' : ''} ${membersCollapsed ? 'members-collapsed' : ''}`}
+            data-onboarding={recoveryPending || (!snapshot.me.guest && !features.featuresReady) ? 'pending' : 'ready'}
+          >
             <AppNavigation
               snapshot={snapshot} isDiscord={isDiscord} android={android} compact={compact} compactWeb={compactWeb}
               mobileNav={mobileNav} connected={connected} serverId={serverId} conversationId={conversationId}
@@ -962,7 +973,7 @@ export function App() {
               </Modal>
             )}
 
-            {updateNotice.open && !showUiPrompt && !speechPrompt.open && (
+            {updateNotice.open && !recoveryPending && !uiPromptActive && !speechPrompt.open && (
               <Modal title={tr('What’s new') + ' · ' + updateNotice.version} close={updateNotice.close}>
                 {showUpdateHistory ? <Suspense fallback={<p role="status">{tr('Please wait…')}</p>}><WhatsNew initial={releasePlatform} /></Suspense> : (
                   <>
@@ -977,12 +988,20 @@ export function App() {
               </Modal>
             )}
 
-            {speechPrompt.open && !showUiPrompt && <SpeechVoicePrompt close={speechPrompt.close} error={error} />}
-            {showUiPrompt && <Suspense fallback={null}><UiModePrompt open={showUiPrompt} /></Suspense>}
+            {speechPrompt.open && !recoveryPending && !uiPromptActive && <SpeechVoicePrompt close={speechPrompt.close} error={error} />}
+            {uiPromptActive && <Suspense fallback={null}><UiModePrompt open={uiPromptActive} /></Suspense>}
             {moderation.menu}
             {window.desktop && <WindowsOverlayBridge streamViewers={voice.ownShare ? voice.streamTools.viewersFor(voice.ownShare.id) : undefined} musicMuted={!voice.musicListening.level} room={userId ? room : null} name={voiceChannel?.name || tr('Voice channel')} language={language} />}
             {toastView}
-            {!snapshot.me.guest && <RecoverySetup key={snapshot.me.id} account={snapshot.me.id} username={snapshot.me.username} error={error} />}
+            {!snapshot.me.guest && (
+              <RecoverySetup
+                key={snapshot.me.id}
+                account={snapshot.me.id}
+                username={snapshot.me.username}
+                error={error}
+                onDone={() => setRecoveryDoneAccount(snapshot.me.id)}
+              />
+            )}
           </div>
         </GamesProvider>
       </FeatureContext.Provider>

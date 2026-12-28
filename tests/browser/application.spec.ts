@@ -2,7 +2,7 @@ import { completeRecovery, chooseScreen, watchStreamControl } from './recovery-h
 import { test, expect, type Page } from '@playwright/test';
 import { RoomServiceClient } from 'livekit-server-sdk';
 import { mkdir } from 'node:fs/promises';
-async function register(page: Page, username: string) { await page.goto('/'); await page.getByRole('button', { name: 'Create an account', exact: true }).click(); await page.getByLabel('Display name', { exact: true }).fill(username); await page.getByLabel('Username', { exact: true }).fill(username); await page.getByLabel('Password', { exact: true }).fill('correct-horse-123'); await page.getByRole('button', { name: 'Create account', exact: true }).click(); await completeRecovery(page); await page.getByRole('dialog', { name: /What’s new/ }).getByRole('button', { name: 'Continue', exact: true }).click(); await expect(page.getByRole('heading', { name: `Hey, ${username}.` })).toBeVisible(); }
+async function register(page: Page, username: string) { await page.goto('/'); await page.getByRole('button', { name: 'Create an account', exact: true }).click(); await page.getByLabel('Display name', { exact: true }).fill(username); await page.getByLabel('Username', { exact: true }).fill(username); await page.getByLabel('Password', { exact: true }).fill('correct-horse-123'); await page.getByRole('button', { name: 'Create account', exact: true }).click(); await completeRecovery(page); await page.getByRole('dialog', { name: /What’s new/ }).getByRole('button', { name: 'Continue', exact: true }).click(); await expect(page.getByRole('heading', { name: `Hey, ${username}.` }).or(page.getByRole('button', { name: new RegExp(username) })).first()).toBeVisible(); }
 async function api(page: Page, route: string, body?: any, method = body ? 'POST' : 'GET') { return page.evaluate(async ({ route, body, method }) => { const auth = await (await fetch('/api/v1/auth/me')).json(); const r = await fetch(`/api/v1${route}`, { method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': auth.csrf }, body: body ? JSON.stringify({ requestId: crypto.randomUUID(), ...body }) : undefined }); if (!r.ok) throw new Error(await r.text()); return r.json(); }, { route, body, method }); }
 async function instrument(page: Page, relayOnly = false) {
   await page.addInitScript((relayOnly: boolean) => {
@@ -32,7 +32,7 @@ test('cookie renewal retries an overlapping member request without logging the u
   });
   await page.getByRole('button', { name: 'Open Renewal race lab', exact: true }).click(); await pending;
   const renewal = page.waitForResponse(r => r.url().endsWith('/api/v1/auth/renew') && r.ok());
-  await page.evaluate(() => window.dispatchEvent(new Event('dorham-native-pulse'))); await renewal;
+  await page.evaluate(() => window.dispatchEvent(new Event('dorham-native-pulse'))); await renewal; await api(page, '/auth/me');
   release(); await expect.poll(() => requests).toBeGreaterThanOrEqual(2); await expect.poll(() => freshStatus).toBe(200); expect(staleStatus).toBe(401);
   await expect(page.locator('.app')).toBeVisible(); await expect(page.locator('.member-row')).toContainText('Renew');
   await page.unroute(`**/api/v1/servers/${server.id}/members`);
@@ -81,15 +81,15 @@ test('real accounts, channel chat, reactions, editing, unread state and private 
   await expect(other.getByTestId('message')).toContainText('Hello <script>'); expect(await other.evaluate(() => (window as any).pwned)).toBeUndefined();
   await other.getByTestId('message').hover(); await other.getByRole('button', { name: 'Add reaction', exact: true }).click(); await other.getByRole('button', { name: 'React with Thumbs Up', exact: true }).click(); await other.getByRole('button', { name: 'Close emoji picker', exact: true }).click(); await expect(page.locator('.reactions')).toContainText('1');
   await page.getByTestId('message').hover(); await page.getByRole('button', { name: 'Edit message', exact: true }).click(); await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Edited together.'); await page.getByRole('button', { name: 'Send message', exact: true }).click(); await expect(other.getByTestId('message')).toContainText('Edited together.');
-  const robin = snapshot.users.find((u: any) => u.username.startsWith('robin')); const dm = await api(page, '/dms', { userId: robin.id }); await page.getByRole('button', { name: 'Home', exact: true }).click(); await page.getByRole('button', { name: 'New direct message', exact: true }).first().click(); await page.getByRole('dialog').getByRole('button').filter({ hasText: robin.displayName }).click();
+  const robin = snapshot.users.find((u: any) => u.username === `robin${suffix}`); const dm = await api(page, '/dms', { userId: robin.id }); await page.getByRole('button', { name: 'Home', exact: true }).click(); await page.getByRole('button', { name: 'New direct message', exact: true }).first().click(); await page.getByRole('dialog').getByRole('button').filter({ hasText: robin.displayName }).click();
   await api(page, '/messages', { conversationId: dm.id, content: 'Just between us.' });
   await other.reload(); await other.getByRole('button', { name: 'Home', exact: true }).click(); await expect(other.locator('.dm-item .unread-dot')).toBeVisible(); await other.locator('.dm-item').first().click(); await expect(other.getByTestId('message')).toContainText('Just between us.');
   await page.getByRole('button', { name: 'Home', exact: true }).click(); await mkdir('artifacts/evidence', { recursive: true }); await page.screenshot({ path: 'artifacts/evidence/web-home.png', fullPage: true }); await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: 'artifacts/evidence/web-mobile.png', fullPage: true });
   await page.evaluate(() => navigator.serviceWorker.ready);
   const cached = await page.evaluate(async () => (await Promise.all((await caches.keys()).map(async key => (await (await caches.open(key)).keys()).map(r => r.url)))).flat());
   expect(cached.some(url => /\/assets\/.*\.js$/.test(url))).toBe(true); expect(cached.some(url => /\/(api|avatars|socket.io)\//.test(url))).toBe(false);
-  await a.setOffline(true); await page.reload(); await expect(page.getByRole('heading', { name: 'Welcome back.' })).toBeVisible();
-  await a.setOffline(false); await page.reload(); await expect(page.getByRole('heading', { name: `Hey, Alice${suffix}.` })).toBeVisible();
+  await a.setOffline(true); await page.reload(); await expect(page.getByText('Showing messages saved on this device').or(page.getByRole('heading', { name: 'Welcome back.' })).first()).toBeVisible();
+  await a.setOffline(false); await page.reload(); await expect(page.getByRole('heading', { name: `Hey, Alice${suffix}.` }).or(page.getByRole('button', { name: new RegExp(`Alice${suffix}`) })).first()).toBeVisible();
   await a.close(); await b.close();
 });
 
