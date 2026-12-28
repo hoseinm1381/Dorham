@@ -358,6 +358,39 @@ Workload: Prepending 100 distinct messages into existing histories of size `N` (
 - `cargo clippy` is not installed in the offline `.tools/rustup` toolchains.
 - LiveKit SFU (`livekit-server.exe`), GUI window (`verify.mjs --window`), and live GPU frame-time / GUI app RAM profiling were not executed.
 
+---
+
+## 20. Final Concurrency Bug Fixes (`ef989120..746caa11`)
+
+### Additional Commits
+| Commit | Description |
+| :--- | :--- |
+| `746caa11` | `fix(desktop-gpui): eliminate Outbox in-flight FIFO race, add async backpressure, and stop silent command eviction` |
+
+### Root Causes & Fixes (`apps/desktop-gpui/src/voice.rs`)
+1. **BUG 1 — `in_flight` Pop Race Condition (`997/1,000` reversed `[1025, 1024]`):**
+   - Root cause: Once the drainer popped `1024` from `pending` and awaited `pipe.send(1024).await`, `pending.is_empty()` became `true`, allowing `Out::send(1025)` to take the direct `pipe.try_send(1025)` fast path ahead of the in-flight `1024`.
+   - Fix: Added `in_flight: bool` to `OutState` (set `true` atomically in `Outbox::begin_next()` whenever any item is popped, cleared only when `begin_next()` returns `None` after the prior `pipe.send().await` completes). Direct `pipe.try_send()` is strictly gated on `!st.in_flight && st.pending.is_empty() && !st.resync`, making FIFO overtaking mathematically impossible.
+2. **BUG 2 — Silent Event Loss (`3,743/5,024` lost) & Silent Command Eviction:**
+   - Root cause: `Out::send` previously evicted oldest FIFO items when `pending` reached `256`, and `CommandQueue::push` evicted oldest `normal` commands when `normal` reached `256`.
+   - Fix (`Outbox`): Added `Out::emit(&self, s: Signal).await`, `Out::is_saturated()`, and `Out::wait_for_space()`. `Actor::run` now gates `wire` `events.recv()` on `!self.out.is_saturated()` and delivers `Signal::Push` via `emit().await` — propagating true async backpressure to the TCP WebSocket with **0 events lost**, **0 extra tasks**, and **immediate `SafetyMute`/`Leave`/`Stop` responsiveness**. Synchronous overflow on `Out::send` marks explicit `st.resync = true` (`Signal::Refresh`) rather than silently dropping data.
+   - Fix (`CommandQueue`): Added dedicated O(1) latest-value slots for `Join`, `Configure`, and `GetAudioStats`, and changed `normal` overflow from silent `pop_front()` eviction to explicit `Err(action)` rejection so earlier queued commands are never silently destroyed.
+
+### Before-and-After Stress Results
+| Scenario | Before (`ef989120`) | After (`746caa11`) |
+| :--- | :---: | :---: |
+| `pause=false` FIFO (`1,000` runs) | `1,000/1,000` `[1024, 1025]` | **`1,000/1,000`** `[1024, 1025]` |
+| `pause=true` in-flight drainer FIFO (`1,000` runs) | **`997/1,000` FAILED** (`[1025, 1024]`) | **`1,000/1,000` PASSED** (`0` inversions) |
+| `5,024` FIFO events into stalled `1,024` pipe (`10` runs) | `1,281` delivered, **`3,743` silently lost** | **`5,024/5,024` delivered**, **`0` lost**, `0` inversions, `1` drainer task |
+| Saturated `normal` command queue (`256` + overflow) | Silently evicted oldest command (`t0`) | **`t0` preserved**, excess explicitly rejected (`Err`), `SafetyMute`/`Leave` 20/20 delivered |
+
+### Final Verified Quality Gates
+- `cargo fmt --manifest-path apps/desktop-gpui/Cargo.toml --check`: **PASS (`0` diffs)**
+- `cargo test --manifest-path apps/desktop-gpui/Cargo.toml --locked --offline voice::tests`: **PASS (`6/6`, `10.10 s`, `0` first-party warnings)**
+- **Full Release `verify.mjs` (`--include-ignored` against local `artifacts/v250/dorham.exe`):**
+  - **PASS — `215 passed; 0 failed; 0 ignored; 3 filtered out`** (`21.33 s`, exit `0`).
+
+
 
 
 
