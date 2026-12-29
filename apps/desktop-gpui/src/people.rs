@@ -484,8 +484,13 @@ impl Desktop {
                         let uid = id.to_string();
                         let channel = ch.to_owned();
                         controls = controls.child(
-                            chip(action, if state { positive } else { negative }, false).on_click(
-                                cx.listener(move |v, _, _, cx| {
+                            chip(
+                                format!("voice-{action}"),
+                                if state { positive } else { negative },
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
                                     v.panel_request(
                                         "close",
                                         "POST",
@@ -493,8 +498,8 @@ impl Desktop {
                                         Some(json!({"userId":uid,"action":action})),
                                         cx,
                                     )
-                                }),
-                            ),
+                                },
+                            )),
                         );
                     }
                     d = d.child(controls)

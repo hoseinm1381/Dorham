@@ -4,7 +4,9 @@ const WEB: u8 = 1;
 const ANDROID: u8 = 2;
 const WINDOWS: u8 = 4;
 const ALL: u8 = WEB | ANDROID | WINDOWS;
-const CURRENT: &[&str] = &[
+const CURRENT: &[&str] =
+    &["Remove from server and Disconnect now work independently in Manage member."];
+const V303: &[&str] = &[
     "Screen sharing can resume after a brief connection loss. Frozen video retries automatically.",
     "Music is available again in voice channels.",
 ];
@@ -205,6 +207,7 @@ mod tests {
 
 // Windows releases followed by the shared platform history from apps/web/src/WhatsNew.tsx.
 const HISTORY: &[(u8, &str, &[&str])] = &[
+    (WINDOWS, "3.0.3", V303),
     (WINDOWS, "3.0.2", V302),
     (WINDOWS, "3.0.1", V301),
     (WINDOWS, "3.0.0", V300),
