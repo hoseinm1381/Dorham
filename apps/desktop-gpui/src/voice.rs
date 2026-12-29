@@ -168,6 +168,8 @@ pub enum Action {
     FixtureMicLoss,
     #[cfg(test)]
     FixtureMediaLoss,
+    #[cfg(test)]
+    FixtureFreezeVideo,
     Activity(String, crate::activities::Audio),
     GetAudioStats(String),
     MicMode(MicMode),
@@ -219,6 +221,7 @@ struct CommandState {
     stop: bool,
     safety_mute: Option<u64>,
     leave: Option<u64>,
+    stop_share: Option<u64>,
     controls: Option<(bool, bool, bool, u64)>,
     mic_mode: Option<(MicMode, u64)>,
     join: Option<(String, Option<Value>, u64)>,
@@ -234,6 +237,7 @@ impl Default for CommandState {
             stop: false,
             safety_mute: None,
             leave: None,
+            stop_share: None,
             controls: None,
             mic_mode: None,
             join: None,
@@ -277,7 +281,12 @@ impl CommandQueue {
                         self.cutoff.hold();
                     }
                 }
+                Action::Share(broadcast::Command::Stop) => {
+                    s.normal.retain(|(cmd, _)| !matches!(cmd, Action::Share(_)));
+                    s.stop_share = Some(epoch);
+                }
                 Action::Leave => {
+                    s.normal.retain(|(cmd, _)| !matches!(cmd, Action::Share(_)));
                     if s.leave.replace(epoch).is_none() {
                         self.cutoff.hold();
                     }
@@ -306,6 +315,7 @@ impl CommandQueue {
                     }
                 }
                 Action::Join(channel, room) => {
+                    s.normal.retain(|(cmd, _)| !matches!(cmd, Action::Share(_)));
                     s.join = Some((channel, room, epoch));
                 }
                 Action::Configure(settings) => {
@@ -344,6 +354,9 @@ impl CommandQueue {
         }
         if let Some(epoch) = s.leave.take() {
             return Some(Some((Action::Leave, epoch)));
+        }
+        if let Some(epoch) = s.stop_share.take() {
+            return Some(Some((Action::Share(broadcast::Command::Stop), epoch)));
         }
         if let Some((muted, deaf, confirmed, epoch)) = s.controls.take() {
             return Some(Some((
@@ -454,6 +467,7 @@ struct OutState {
     pending: std::collections::VecDeque<Signal>,
     latest_online: Option<bool>,
     latest_call: Option<Call>,
+    latest_share: Option<(String, Option<broadcast::State>)>,
     latest_meter: Option<u32>,
     #[cfg(any(test, feature = "loopback-test"))]
     latest_audio: Option<u32>,
@@ -468,6 +482,7 @@ impl Default for OutState {
             pending: std::collections::VecDeque::new(),
             latest_online: None,
             latest_call: None,
+            latest_share: None,
             latest_meter: None,
             #[cfg(any(test, feature = "loopback-test"))]
             latest_audio: None,
@@ -494,6 +509,8 @@ impl Outbox {
             Some(Signal::Online(b))
         } else if let Some(c) = s.latest_call.take() {
             Some(Signal::Call(c))
+        } else if let Some((epoch, state)) = s.latest_share.take() {
+            Some(Signal::Publishing(epoch, state))
         } else if let Some(m) = s.latest_meter.take() {
             Some(Signal::Meter(m))
         } else {
@@ -529,6 +546,7 @@ impl Outbox {
             s.pending.clear();
             s.latest_online = None;
             s.latest_call = None;
+            s.latest_share = None;
             s.latest_meter = None;
             #[cfg(any(test, feature = "loopback-test"))]
             {
@@ -641,6 +659,10 @@ impl Out {
             // drainer and `pending` is empty. This guarantees strict FIFO order.
             let can_direct = !st.in_flight && st.pending.is_empty();
             match s {
+                Signal::Publishing(epoch, state) => {
+                    st.latest_share = Some((epoch, state));
+                    wake = true;
+                }
                 Signal::Meter(v) => {
                     if !can_direct
                         || self
@@ -848,6 +870,7 @@ struct Actor {
 
 #[derive(Default)]
 struct Recovery {
+    release_share: bool,
     mic: Option<Instant>,
     media: Option<Instant>,
     resume: Option<Instant>,
@@ -1054,9 +1077,8 @@ impl Actor {
             media.mixer.deafen(true);
             tokio::task::spawn_local(media.close());
         }
-        if self.sharing.take().is_some() {
-            self.out
-                .send(Signal::Publishing(self.call.epoch.clone(), None));
+        if let Some(share) = &self.sharing {
+            share.interrupt();
         }
         self.frames.clear();
         self.call.connecting = true;
@@ -1076,6 +1098,10 @@ impl Actor {
         match self.wire.call("voice:resume", self.resume.clone()).await {
             Ok(data) => {
                 self.call.update(data["room"].clone(), &self.me);
+                if let Some(media) = self.media.as_mut() {
+                    media.watching.clone_from(&self.call.watching);
+                    media.update_subscriptions();
+                }
                 self.pulse();
                 if self.media.is_none() && self.connecting.is_none() {
                     self.recovery.media = None;
@@ -1094,6 +1120,74 @@ impl Actor {
                 self.error(e)
             }
         }
+    }
+
+    fn cancel_recovery(&mut self) {
+        if self.sharing.take().is_some_and(|s| s.interrupted()) {
+            self.recovery.release_share = true;
+        }
+        self.out
+            .send(Signal::Publishing(self.call.epoch.clone(), None));
+    }
+
+    async fn recover_share(&mut self) {
+        if self.recovery.release_share && self.online && self.recovery.resume.is_none() {
+            self.recovery.release_share = false;
+            let _ = timeout(
+                Duration::from_secs(3),
+                self.wire.call("share:stop", json!({})),
+            )
+            .await;
+        }
+        let Some(share) = self.sharing.as_ref().filter(|s| s.interrupted()) else {
+            return;
+        };
+        if !share.recoverable() || !self.resume.is_object() {
+            self.cancel_recovery();
+            return;
+        }
+        if !share.finished()
+            || !self.online
+            || self.recovery.resume.is_some()
+            || !self.call.screen_channel_connected()
+            || self.media.is_none()
+        {
+            return;
+        }
+        if let Some((state, epoch)) = share.restart_options()
+            && !state.options.selection.source.is_minimized()
+            && state.options.selection.validate().is_ok()
+        {
+            self.start_share(state.options, epoch, state.lease);
+        } else {
+            self.cancel_recovery();
+            self.error("Screen sharing stopped. Choose a source again.");
+        }
+    }
+
+    fn start_share(&mut self, opt: broadcast::Options, capture_epoch: u64, previous_lease: Value) {
+        let Some(media) = self.media.as_ref().filter(|_| {
+            self.call.screen_channel_connected() && self.online && self.recovery.resume.is_none()
+        }) else {
+            self.out
+                .send(Signal::Publishing(self.call.epoch.clone(), None));
+            self.error("Connect to a voice channel before sharing.");
+            return;
+        };
+        let out = self.out.clone();
+        let epoch = self.call.epoch.clone();
+        self.sharing = Some(Broadcast::start(
+            media.room.local_participant(),
+            self.wire.clone(),
+            opt,
+            previous_lease,
+            self.frames.clone(),
+            capture_epoch,
+            move |result| match result {
+                Ok(data) => out.send(Signal::Publishing(epoch.clone(), data)),
+                Err(e) => out.send(Signal::Error(e)),
+            },
+        ));
     }
 
     async fn check_audio(&mut self) {
@@ -1178,6 +1272,11 @@ impl Actor {
                 })
                 .await;
             }
+            #[cfg(test)]
+            Action::FixtureFreezeVideo => {
+                assert!(self.tone.is_some());
+                self.media.as_mut().unwrap().fixture_freeze_video();
+            }
             Action::GetAudioStats(id) => {
                 if let Some(media) = &self.media {
                     let room = media.room.clone();
@@ -1258,31 +1357,30 @@ impl Actor {
             Action::Rpc(tag, name, body) => self.rpc(tag, name, body),
             Action::Share(c) => match c {
                 broadcast::Command::Start(opt) => {
-                    let Some(media) = self
-                        .media
+                    if self
+                        .sharing
                         .as_ref()
-                        .filter(|_| self.call.screen_channel_connected() && self.online)
-                    else {
-                        self.error("Connect to a voice channel before sharing.");
-                        return;
-                    };
-                    if self.sharing.as_ref().is_some_and(|s| !s.finished()) {
+                        .is_some_and(|s| !s.finished() || s.interrupted())
+                    {
                         self.error("The previous share is still active.");
                         return;
                     }
-                    let out = self.out.clone();
-                    let epoch = self.call.epoch.clone();
-                    self.sharing = Some(Broadcast::start(
-                        media.room.local_participant(),
-                        self.wire.clone(),
-                        opt,
-                        self.frames.clone(),
-                        capture_epoch,
-                        move |result| match result {
-                            Ok(data) => out.send(Signal::Publishing(epoch.clone(), data)),
-                            Err(e) => out.send(Signal::Error(e)),
-                        },
-                    ));
+                    if self.recovery.release_share {
+                        self.recover_share().await;
+                    }
+                    self.start_share(opt, capture_epoch, Value::Null);
+                }
+                broadcast::Command::Stop
+                    if self
+                        .sharing
+                        .as_ref()
+                        .is_none_or(|s| s.interrupted() || s.finished()) =>
+                {
+                    self.cancel_recovery();
+                }
+                _ if self.sharing.as_ref().is_some_and(|s| s.interrupted()) => {
+                    self.cancel_recovery();
+                    self.error("Sharing was interrupted. Select the source again.");
                 }
                 command => {
                     if !self.sharing.as_ref().is_some_and(|s| s.change(command)) {
@@ -1340,7 +1438,7 @@ impl Actor {
                     self.retry_media();
                 }
                 if let Some(share) = &self.sharing {
-                    share.change(broadcast::Command::Stop);
+                    share.interrupt();
                 }
                 self.out.send(Signal::Online(false));
                 if let Some(h) = self.heartbeat.take() {
@@ -1530,6 +1628,7 @@ impl Actor {
                         .map(|mic|((mic.level.load(Ordering::Relaxed)*100)/32768).min(100)).unwrap_or_default();
                     if last_level!=level{last_level=level;self.out.send(Signal::Meter(level))}
                     self.check_audio().await;
+                    self.recover_share().await;
                     #[cfg(any(test,feature="loopback-test"))]
                     if let Some(m)=&self.media && self.tone.is_some(){
                         self.out.send(Signal::Audio(m.mixer.received.load(Ordering::Relaxed)));
@@ -1597,6 +1696,33 @@ mod tests {
             "a",
         );
         assert!(c.deaf() && c.muted() && !c.restricted && !c.silenced);
+    }
+
+    #[test]
+    fn stop_share_bypasses_congestion_and_cancels_pending_changes() {
+        let queue = CommandQueue::new(crate::sound::Cutoff::default());
+        assert!(
+            queue
+                .push(Action::Share(broadcast::Command::Still(true)), 0)
+                .is_ok()
+        );
+        for i in 1..NORMAL_CMD_CAP {
+            assert!(
+                queue
+                    .push(Action::Rpc(i.to_string(), "ping".into(), json!({})), 0)
+                    .is_ok()
+            );
+        }
+        assert!(
+            queue
+                .push(Action::Share(broadcast::Command::Stop), 1)
+                .is_ok()
+        );
+        assert!(matches!(
+            queue.try_pop_filtered(false),
+            Some(Some((Action::Share(broadcast::Command::Stop), 1)))
+        ));
+        assert!(matches!(queue.try_pop(), Some(Some((Action::Rpc(..), _)))));
     }
 
     #[test]

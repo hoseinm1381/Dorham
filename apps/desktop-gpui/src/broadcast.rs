@@ -97,7 +97,7 @@ impl Frames {
         &self,
         id: String,
         track: &RemoteVideoTrack,
-        started: Arc<AtomicBool>,
+        last_frame: Arc<Mutex<Option<Instant>>>,
     ) -> JoinHandle<()> {
         let mut stream = NativeVideoStream::new(track.rtc_track());
         let target = self.clone();
@@ -106,7 +106,7 @@ impl Frames {
                 if let Ok(Some(image)) =
                     tokio::task::spawn_blocking(move || Frame::render(frame.buffer.as_ref())).await
                 {
-                    started.store(true, Ordering::Relaxed);
+                    *last_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                     target.push(&id, image)
                 }
             }
@@ -179,6 +179,9 @@ pub struct State {
     pub lease: Value,
 }
 pub struct Broadcast {
+    epoch: u64,
+    published: std::rc::Rc<std::cell::RefCell<Option<State>>>,
+    interrupted: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
     control: mpsc::Sender<Command>,
     cancel: watch::Sender<bool>,
     task: JoinHandle<()>,
@@ -228,22 +231,61 @@ fn session_lock_invalidates_existing_and_queued_shares_after_resume() {
 }
 
 impl Broadcast {
+    // Keep only an acknowledged source and the original Windows lock generation.
+    // Never extend a recovery window when multiple disconnect events arrive.
+    pub fn interrupt(&self) {
+        if self.interrupted.get().is_none()
+            && !*self.cancel.borrow()
+            && self.published.borrow().is_some()
+        {
+            self.interrupted.set(Some(Instant::now()));
+        }
+        self.cancel.send_replace(true);
+    }
+
+    pub fn interrupted(&self) -> bool {
+        self.interrupted.get().is_some()
+    }
+
+    pub fn recoverable(&self) -> bool {
+        self.interrupted
+            .get()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(25))
+            && capture_allowed(self.epoch)
+    }
+
+    pub fn restart_options(&self) -> Option<(State, u64)> {
+        self.published
+            .borrow()
+            .clone()
+            .map(|options| (options, self.epoch))
+    }
+
     pub fn start(
         participant: LocalParticipant,
         wire: Wire,
         options: Options,
+        previous_lease: Value,
         frames: Frames,
         epoch: u64,
         update: impl Fn(std::result::Result<Option<State>, String>) + 'static,
     ) -> Self {
         let (control, rx) = mpsc::channel(4);
         let (cancel, mut stopped) = watch::channel(false);
+        let published = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let interrupted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let last = published.clone();
+        let pause = interrupted.clone();
         let mut session_changes = SESSION.subscribe();
         let task = tokio::task::spawn_local(async move {
-            if !capture_allowed(epoch) {
-                update(Ok(None));
-                return;
-            }
+            let update = |result: std::result::Result<Option<State>, String>| {
+                if pause.get().is_none() {
+                    if let Ok(state) = &result {
+                        *last.borrow_mut() = state.clone();
+                    }
+                    update(result);
+                }
+            };
             let mut session = Publisher {
                 epoch,
                 wire,
@@ -253,26 +295,37 @@ impl Broadcast {
                 frames,
                 state: State {
                     options,
-                    lease: Value::Null,
+                    lease: previous_lease,
                 },
                 protection: Default::default(),
                 pump: None,
                 audio_task: None,
                 preview: None,
             };
-            let result = tokio::select! {
-                biased;
-                _=session_changes.changed()=>Ok(()),
-                _=stopped.changed()=>Ok(()),
-                result=session.run(rx,&update)=>result,
+            let result = if !capture_allowed(epoch) {
+                Ok(())
+            } else {
+                tokio::select! {
+                    biased;
+                    _=session_changes.changed()=>Ok(()),
+                    _=stopped.changed()=>Ok(()),
+                    result=session.run(rx,&update)=>result,
+                }
             };
-            session.end().await;
+            if pause.get().is_none() {
+                last.borrow_mut().take();
+            }
+            // A temporary media outage must not remove the viewers' subscription.
+            session.end(pause.get().is_some()).await;
             if let Err(e) = result {
                 update(Err(e.to_string()))
             }
             update(Ok(None));
         });
         Self {
+            epoch,
+            published,
+            interrupted,
             control,
             cancel,
             task,
@@ -283,7 +336,13 @@ impl Broadcast {
             self.cancel.send_replace(true);
             true
         } else {
-            self.control.try_send(command).is_ok()
+            if self.control.try_send(command).is_err() {
+                return false;
+            }
+            // Until the publisher confirms a source/audio change, the old
+            // selection is no longer safe to restart automatically.
+            self.published.borrow_mut().take();
+            true
         }
     }
     pub fn finished(&self) -> bool {
@@ -716,7 +775,7 @@ impl Publisher {
         }
         Ok(())
     }
-    async fn end(&mut self) {
+    async fn end(&mut self, keep_lease: bool) {
         for h in [&mut self.pump, &mut self.audio_task, &mut self.preview] {
             if let Some(h) = h.take() {
                 h.abort()
@@ -728,7 +787,7 @@ impl Publisher {
         if let Some(t) = &self.video {
             t.mute()
         }
-        if self.state.lease["id"].is_string() {
+        if !keep_lease && self.state.lease["id"].is_string() {
             let _ = timeout(
                 Duration::from_secs(3),
                 self.wire.call("share:stop", json!({})),

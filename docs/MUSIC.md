@@ -18,6 +18,12 @@ Use the official LiveKit server credentials already configured for the Go backen
 
 The database migration adds Music room state and the upload index. The starter audio and validated uploads live under `DATA_DIR/music`. Include both the database and this directory in backups. When the backend or publisher is restarted, interrupted playback is retained as paused with its last saved position. A DJ can resume from the player.
 
+### Release cleanup
+
+Keep the worker and optional catalog outside numbered client releases. The production layout uses `/opt/dorham/music/dorham-music-worker` and `/opt/dorham/music/catalog/` for the two JSON files and their relative audio files. Back up the entire catalog directory together. Before retiring a release, check the running service's `MUSIC_WORKER`, `MUSIC_LIBRARY` and `MUSIC_ORIGINAL_PLAYLIST` paths and any systemd overrides for references to that release.
+
+After a restart, check the current process logs for `music unavailable` and verify `musicAvailable` in a voice room. A successful `/ready` response only verifies the backend and database. A missing worker, configured catalog or referenced track can disable the player even while the backend is healthy.
+
 ## Managed music library
 
 The optional JSON is an array. A local file must be within the same directory tree as this catalog. Duration is in milliseconds. A live source is a direct HTTPS audio stream, with same-host redirects only. Use sources that permit playback to channel members.

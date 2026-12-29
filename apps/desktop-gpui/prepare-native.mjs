@@ -100,3 +100,18 @@ if (files.some(file=>!existsSync(file)||!readFileSync(file,"utf8").includes("pub
         writeFileSync(file,original.replace("pub(crate) fn transceiver(","// Modified for Dorham Windows adaptive screen sharing.\n    pub fn transceiver("));
     }
 }
+// A publication may lose its track concurrently with the viewer's retry timer.
+// Hold one track handle across the check and the update in our pinned SDK copy.
+const remote = resolve(parent,sdk,"src/room/publication/remote.rs");
+const publication = readFileSync(remote,"utf8");
+const unsafeToggle = `        if self.is_subscribed() && enabled != self.is_enabled() {
+            let track = self.track().unwrap();
+            if self.is_enabled() {`;
+const safeToggle = `        // Dorham: the remote participant can unpublish during a reconnect.
+        let Some(track) = self.track() else { return };
+        if enabled != track.is_enabled() {
+            if !enabled {`;
+if (!publication.includes(safeToggle)) {
+    assert.equal(publication.split(unsafeToggle).length,2,"Unexpected LiveKit toggle implementation");
+    writeFileSync(remote,publication.replace(unsafeToggle,safeToggle));
+}

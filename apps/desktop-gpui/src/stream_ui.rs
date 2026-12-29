@@ -774,11 +774,22 @@ impl Desktop {
         }
         self.screens.hide_still = !options.still;
         self.screens.quality = Some(settings);
-        self.action(Action::Share(if running.is_some() {
+        let command = Action::Share(if running.is_some() {
             Share::Change(options)
         } else {
             Share::Start(options)
-        }));
+        });
+        if self
+            .rt
+            .live
+            .as_ref()
+            .is_none_or(|live| live.try_send(command).is_err())
+        {
+            self.screens.busy = false;
+            self.error = self.tr("Connection busy. Try again.").into();
+            cx.notify();
+            return;
+        }
         self.close_picker(w, cx);
         self.save_local(cx);
         self.screens.busy = true;

@@ -14,17 +14,24 @@ use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 #[derive(Default)]
 struct StreamJoin {
-    started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    last_frame: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     retry_at: Option<std::time::Instant>,
     attempts: u8,
 }
 
 impl StreamJoin {
     fn retry(&mut self, now: std::time::Instant) -> bool {
-        if self.started.load(Ordering::Relaxed) {
+        let last = *self.last_frame.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|frame| now.saturating_duration_since(frame) < Duration::from_secs(8)) {
+            self.retry_at = None;
+            self.attempts = 0;
             return false;
         }
-        let deadline = *self.retry_at.get_or_insert(now + Duration::from_secs(5));
+        let deadline = *self.retry_at.get_or_insert(if last.is_some() {
+            now
+        } else {
+            now + Duration::from_secs(5)
+        });
         if now < deadline {
             return false;
         }
@@ -41,8 +48,13 @@ fn missing_video_retries_with_backoff_until_first_frame() {
     for (sec, retry) in [(0, false), (4, false), (5, true), (6, false), (13, true)] {
         assert_eq!(join.retry(now + Duration::from_secs(sec)), retry);
     }
-    join.started.store(true, Ordering::Relaxed);
-    assert!(!join.retry(now + Duration::from_secs(100)));
+    *join.last_frame.lock().unwrap() = Some(now + Duration::from_secs(14));
+    assert!(!join.retry(now + Duration::from_secs(15)));
+    assert!(join.retry(now + Duration::from_secs(22)));
+    assert!(!join.retry(now + Duration::from_secs(23)));
+    *join.last_frame.lock().unwrap() = Some(now + Duration::from_secs(24));
+    assert!(!join.retry(now + Duration::from_secs(25)));
+    assert!(join.retry(now + Duration::from_secs(32)));
 }
 
 pub struct Media {
@@ -301,6 +313,22 @@ impl Media {
         }
         Ok(())
     }
+    #[cfg(test)]
+    pub fn fixture_freeze_video(&mut self) {
+        let sid = self
+            .joins
+            .keys()
+            .find(|sid| self.pumps.contains_key(*sid))
+            .unwrap()
+            .clone();
+        let old = self
+            .pumps
+            .insert(sid, tokio::spawn(std::future::pending::<()>()))
+            .unwrap();
+        old.abort();
+        self.frames.clear();
+    }
+
     pub fn update_subscriptions(&mut self) {
         let mut current = HashSet::new();
         for p in self.room.remote_participants().into_values() {
@@ -332,7 +360,6 @@ impl Media {
                     let join = self.joins.entry(sid.clone()).or_default();
                     if self.pumps.get(&sid).is_some_and(|p| p.is_finished()) {
                         self.pumps.remove(&sid);
-                        join.started.store(false, Ordering::Relaxed);
                     }
                     if !self.pumps.contains_key(&sid)
                         && let Some(RemoteTrack::Video(video)) = track.track()
@@ -342,17 +369,20 @@ impl Media {
                             self.frames.receive(
                                 uid(&identity).to_owned(),
                                 &video,
-                                join.started.clone(),
+                                join.last_frame.clone(),
                             ),
                         );
                     }
                     if join.retry(std::time::Instant::now()) {
                         // Only reset a stuck video subscription, leaving voice and other viewers alone.
-                        if track.is_subscribed() {
+                        if let Some(pump) = self.pumps.remove(&sid) {
+                            pump.abort();
+                        }
+                        if track.is_subscribed() && join.attempts == 1 {
                             track.set_enabled(false);
                         } else {
-                            // Wait until the next check before resubscribing. Two
-                            // concurrent signaling tasks can arrive out of order.
+                            // If re-enabling did not help, request a fresh receiver.
+                            // Leave a tick between detach and re-subscribe.
                             track.set_subscribed(false);
                             self.selected.remove(&sid);
                             continue;
@@ -403,7 +433,7 @@ impl Media {
                             self.joins
                                 .entry(publication.sid().to_string())
                                 .or_default()
-                                .started
+                                .last_frame
                                 .clone(),
                         ),
                     ) {
@@ -452,7 +482,7 @@ impl Media {
             RoomEvent::TrackUnsubscribed { publication, .. } => {
                 let sid = publication.sid().to_string();
                 if let Some(j) = self.joins.get_mut(&sid) {
-                    j.started.store(false, Ordering::Relaxed);
+                    *j = StreamJoin::default();
                 }
                 if let Some(handle) = self.pumps.remove(&sid) {
                     handle.abort()

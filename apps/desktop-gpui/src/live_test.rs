@@ -41,6 +41,7 @@ struct Peer {
     online: bool,
     lease: Value,
     shares: Value,
+    publications: usize,
     received: Value,
     last: String,
 }
@@ -73,6 +74,7 @@ impl Peer {
             dm: Value::Null,
             lease: Value::Null,
             shares: Value::Null,
+            publications: 0,
             received: json!({}),
             last: String::new(),
         }
@@ -103,6 +105,9 @@ impl Peer {
                     );
                 }
                 Signal::Publishing(_, data) => {
+                    if data.is_some() {
+                        self.publications += 1;
+                    }
                     self.lease = data.map(|s| s.lease).unwrap_or_default()
                 }
                 Signal::Reply(tag, Ok(reply)) => self.received[tag] = reply,
@@ -526,8 +531,56 @@ fn loopback_native_screen() {
     });
     // The microphone is muted, only the synthetic shared track can be heard.
     two.receives();
+    let before = one.publications;
+    let downs = one.downs;
+    let epoch = one.epoch.clone();
+    one.live
+        .rpc("transport", "fixture:drop-local-transport", json!({}))
+        .unwrap();
+    one.wait("screen publisher offline", |p| p.downs > downs);
+    one.wait("screen automatically republished", |p| {
+        p.online && p.connected && p.publications > before && p.lease["id"].is_string()
+    });
+    assert_eq!(one.epoch, epoch);
+    two.live.frames.drain();
+    two.wait("viewer automatically recovered after publisher drop", |p| {
+        frame(p, 720)
+    });
+    let downs = two.downs;
+    two.live
+        .rpc("transport", "fixture:drop-local-transport", json!({}))
+        .unwrap();
+    two.wait("viewer offline", |p| p.downs > downs);
+    two.wait("viewer reconnected", |p| p.online && p.connected);
+    two.live.frames.drain();
+    two.wait("video after viewer reconnect", |p| frame(p, 720));
+    two.live.send(Action::FixtureFreezeVideo);
+    std::thread::sleep(Duration::from_secs(1));
+    two.live.frames.drain();
+    two.wait("resume stalled receiver after first frame", |p| {
+        frame(p, 720)
+    });
+    let before = one.publications;
+    let lease = one.lease["id"].clone();
+    one.live.send(Action::FixtureMediaLoss);
+    one.wait("screen media down", |p| !p.connected);
+    one.wait("publisher media recovered", |p| {
+        p.connected && p.publications > before
+    });
+    assert_eq!(one.lease["id"], lease);
+    two.live.frames.drain();
+    two.wait("viewer decoded after media restart", |p| frame(p, 720));
+    one.live.send(Action::FixtureMediaLoss);
+    one.wait("interrupt before explicit stop", |p| !p.connected);
+    let before = one.publications;
     one.live.send(Action::Share(Command::Stop));
     one.wait("stop share while deafened", |p| p.lease.is_null());
+    one.wait("media recovered without share", |p| p.connected);
+    two.wait("cancel released lease", |p| {
+        p.shares.as_array().is_some_and(|s| s.is_empty())
+    });
+    one.read();
+    assert_eq!(one.publications, before);
     one.controls(false, false, false);
     one.wait("resume voice after sharing", |p| !p.deaf && !p.muted);
     one.receives();
