@@ -256,6 +256,11 @@ impl Desktop {
         if self.panel.busy {
             return;
         }
+        // Inline Friends actions share the contact handlers. Give each request
+        // an identity so a late reply cannot take over a different conversation.
+        if !self.panel.active() && self.friends.is_some() {
+            self.panel.id = uuid::Uuid::new_v4().to_string();
+        }
         self.panel.busy = true;
         self.panel.error.clear();
         self.panel.notice.clear();
@@ -473,7 +478,14 @@ impl Desktop {
             self.files.cancel_review();
         }
         self.close_picker(w, cx);
-        if matches!(cmd.as_str(), "share-picker" | "share-advanced") {
+        let friends = matches!(cmd.as_str(), "friends" | "friends-all");
+        if friends {
+            self.preferences.speech_notice_seen = true;
+            self.select_space("", w, cx);
+            if cmd == "friends-all" {
+                self.fixture_all_friends();
+            }
+        } else if matches!(cmd.as_str(), "share-picker" | "share-advanced") {
             self.fixture_picker(cmd == "share-advanced");
         } else if cmd == "message-menu" {
             let Some(message) = self.feed.rows.last().cloned() else {
@@ -537,7 +549,8 @@ impl Desktop {
         } else if cmd != "none" {
             self.open_panel(&cmd, Value::Null, w, cx)
         }
-        if self.picker_open()
+        if (friends && self.friends.is_some() && self.current.is_empty())
+            || self.picker_open()
             || self.panel.active()
             || self.chat.browse.page.is_some()
             || matches!(

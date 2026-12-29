@@ -3,11 +3,11 @@ mod api;
 mod assist_win;
 mod auth;
 const TITLE: &str = if cfg!(feature = "loopback-test") {
-    "Dorham 2.8 Fixture"
+    concat!("Dorham ", env!("CARGO_PKG_VERSION"), " Fixture")
 } else if cfg!(feature = "installed") {
     "Dorham"
 } else {
-    "Dorham 2.8 Preview"
+    concat!("Dorham ", env!("CARGO_PKG_VERSION"), " Preview")
 };
 mod account;
 mod activities;
@@ -94,6 +94,7 @@ struct Desktop {
     drafts: HashMap<String, String>,
     chat: chat::Chat,
     panel: panels::Panel,
+    friends: Option<people::Friends>,
     navigate_after: Option<serde_json::Value>,
     viewport: Size<Pixels>,
 }
@@ -220,6 +221,7 @@ impl Desktop {
             drafts: HashMap::new(),
             chat: Default::default(),
             panel: Default::default(),
+            friends: None,
             navigate_after: None,
             viewport: Default::default(),
         }
@@ -268,6 +270,9 @@ impl Desktop {
         self.message_row(row, grouped, cx).into_any_element()
     }
     fn open(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.friends.take().is_some() && !self.panel.active() {
+            self.panel = Default::default();
+        }
         self.files.cancel_review();
         if !self.current.is_empty() {
             self.drafts.insert(
@@ -538,6 +543,7 @@ impl Desktop {
                 self.rooms.clear();
                 self.error.clear();
                 self.current.clear();
+                self.friends = None;
                 self.feed.clear(false, false, false);
                 self.drafts.clear();
                 self.chat = Default::default();
@@ -703,6 +709,7 @@ impl Render for Desktop {
         }
         let room = self.rooms.iter().find(|r| r.id == self.current);
         let side = self.channels(me, room, cx, width < px(860.));
+        let home = self.friends.is_some() && !self.rt.stage;
         self.feed
             .ensure_synced(room.is_some(), !self.error.is_empty());
         let view = cx.entity().clone();
@@ -744,11 +751,14 @@ impl Render for Desktop {
             .when(self.rt.stage, |d| {
                 d.child(self.stage(room, width, window.viewport_size().height, cx))
             })
-            .when(!self.rt.stage || self.rt.chat, |d| d.child(feed))
+            .when_some(self.friends.as_ref().filter(|_| home), |d, friends| {
+                d.child(self.friends_page(friends, width, cx))
+            })
+            .when(!home && (!self.rt.stage || self.rt.chat), |d| d.child(feed))
             .when(!self.error.is_empty(), |d| {
                 d.child(div().px_4().child(error))
             });
-        if !self.rt.stage || self.rt.chat {
+        if !home && (!self.rt.stage || self.rt.chat) {
             main = main.child(self.outbox(cx))
         }
         if self.rt.stage && !self.rt.chat {
@@ -764,7 +774,8 @@ impl Render for Desktop {
         }
         root.relative()
             .when(
-                !self.picker_open()
+                !home
+                    && !self.picker_open()
                     && self.chat.browse.page.is_none()
                     && !self.panel.active()
                     && !self.files.open
@@ -788,6 +799,9 @@ impl Render for Desktop {
             .child(self.rail(cx))
             .child(side)
             .child(main)
+            .when(home && width >= px(1080.), |d| {
+                d.child(self.active_sidebar(cx))
+            })
             .when(
                 width >= px(1080.)
                     && self.show_members
@@ -881,16 +895,8 @@ fn main() {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         unsafe {
-            let hwnd = FindWindowW(
-                std::ptr::null(),
-                if cfg!(feature = "loopback-test") {
-                    w!("Dorham 2.8 Fixture")
-                } else if cfg!(feature = "installed") {
-                    w!("Dorham")
-                } else {
-                    w!("Dorham 2.8 Preview")
-                },
-            );
+            let title: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
             if !hwnd.is_null() {
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);

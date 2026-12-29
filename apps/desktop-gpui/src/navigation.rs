@@ -1220,7 +1220,7 @@ impl Desktop {
                 "i" => self.chat_view(View::Inbox, None, w, cx),
                 "f" if !self.current.is_empty() => self.chat_view(View::Search, None, w, cx),
                 "e" if !self.current.is_empty() => self.chat_view(View::Emoji, None, w, cx),
-                "u" if !self.snapshot.me.guest => self.choose_files(cx),
+                "u" if !self.current.is_empty() && !self.snapshot.me.guest => self.choose_files(cx),
                 _ => return,
             }
         } else {

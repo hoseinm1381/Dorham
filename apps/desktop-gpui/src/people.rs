@@ -1,5 +1,7 @@
 use super::*;
 mod contacts;
+mod home;
+pub(crate) use home::Friends;
 mod menu;
 mod moves;
 use call_ui::control;
@@ -554,6 +556,97 @@ impl Desktop {
         }
         d
     }
+    fn directory_row(&self, u: &User, all: bool, tab: &str, cx: &Context<Self>) -> Stateful<Div> {
+        let hover = if self.palette().light && !self.panel.active() {
+            0xe0e4eb
+        } else {
+            0x2d3041
+        };
+        let id = u.id.clone();
+        let direct = self.snapshot.dms.iter().find(|m| m.user.id == id);
+        let chatted = all
+            && tab != "blocked"
+            && direct.is_some_and(|dm| dm.last_message_at.unwrap_or_default() > 0);
+        let can_message = id != self.snapshot.me.id
+            && !u.deleted
+            && direct.is_none_or(|m| !m.blocked)
+            && !self.snapshot.blocked_users.iter().any(|b| b.id == id);
+        let inline = self.friends.is_some() && !self.panel.active();
+        let row_id = format!("person-{id}");
+        let row = if inline && can_message {
+            let uid = id.clone();
+            div()
+                .id(row_id)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Right, Self::member_listener(u.clone(), cx))
+                .on_click(cx.listener(move |v, _, w, cx| v.message_friend(&uid, w, cx)))
+        } else {
+            self.person_button(u, row_id, cx)
+        };
+        row.flex()
+            .flex_none()
+            .items_center()
+            .p_2()
+            .rounded_md()
+            .hover(move |d| d.bg(rgb(hover)))
+            .gap_3()
+            .child(self.portrait(u, 34., self.rt.online.contains(&u.id)))
+            .child(
+                column()
+                    .gap_0()
+                    .flex_1()
+                    .child(div().truncate().child(u.display_name.clone()))
+                    .child(
+                        label(format!(
+                            "@{} · {}",
+                            u.username,
+                            if tab == "blocked" {
+                                self.tr("Blocked")
+                            } else {
+                                self.person_status(u)
+                            }
+                        ))
+                        .truncate(),
+                    ),
+            )
+            .when(chatted && !inline, |d| {
+                d.child(label(self.tr("Already chatted")))
+            })
+            .when(self.callable_person(u), |d| {
+                d.child(self.call_person(u, cx))
+            })
+            .when(all && tab == "blocked", |d| {
+                let uid = u.id.clone();
+                d.child(
+                    button("unblock", self.tr("Unblock"), false).on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.panel_request(
+                                "close",
+                                "POST",
+                                format!("/users/{uid}/block"),
+                                Some(json!({"blocked":false})),
+                                cx,
+                            )
+                        },
+                    )),
+                )
+            })
+            .when(can_message, |d| {
+                d.child(
+                    control(
+                        "dm",
+                        "message-circle",
+                        self.tr("Send a direct message"),
+                        false,
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        cx.stop_propagation();
+                        v.message_friend(&id, w, cx)
+                    })),
+                )
+            })
+    }
     pub fn people_view(&self, mut d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let p = &self.panel;
         match p.kind.as_str() {
@@ -594,95 +687,12 @@ impl Desktop {
                     return self.activity_rooms(d, cx);
                 }
                 d = d.child(p.input("query", ""));
-                let users = self.people_list();
                 let mut shown = 0;
-                for u in users {
-                    if !q.is_empty()
-                        && !norm(&format!("{} @{}", u.display_name, u.username)).contains(&q)
-                    {
-                        continue;
+                for u in self.people_list() {
+                    if home::matches_query(u, &q) {
+                        shown += 1;
+                        d = d.child(self.directory_row(u, all, text(&p.choices, "tab"), cx));
                     }
-                    let id = u.id.clone();
-                    let direct = self.snapshot.dms.iter().find(|m| m.user.id == id);
-                    let chatted = all
-                        && p.choices["tab"] != "blocked"
-                        && direct.is_some_and(|dm| dm.last_message_at.unwrap_or_default() > 0);
-                    shown += 1;
-                    d = d.child(
-                        self.person_button(u, format!("person-{id}"), cx)
-                            .flex()
-                            .items_center()
-                            .p_2()
-                            .rounded_md()
-                            .hover(|d| d.bg(rgb(0x2d3041)))
-                            .gap_3()
-                            .child(self.portrait(u, 34., self.rt.online.contains(&u.id)))
-                            .child(
-                                column()
-                                    .gap_0()
-                                    .flex_1()
-                                    .child(div().truncate().child(u.display_name.clone()))
-                                    .child(
-                                        label(format!(
-                                            "@{} · {}",
-                                            u.username,
-                                            if p.choices["tab"] == "blocked" {
-                                                self.tr("Blocked")
-                                            } else {
-                                                self.person_status(u)
-                                            }
-                                        ))
-                                        .truncate(),
-                                    ),
-                            )
-                            .when(chatted, |d| d.child(label(self.tr("Already chatted"))))
-                            .when(self.callable_person(u), |d| {
-                                d.child(self.call_person(u, cx))
-                            })
-                            .when(all && p.choices["tab"] == "blocked", |d| {
-                                let uid = u.id.clone();
-                                d.child(button("unblock", self.tr("Unblock"), false).on_click(
-                                    cx.listener(move |v, _, _, cx| {
-                                        cx.stop_propagation();
-                                        v.panel_request(
-                                            "close",
-                                            "POST",
-                                            format!("/users/{uid}/block"),
-                                            Some(json!({"blocked":false})),
-                                            cx,
-                                        )
-                                    }),
-                                ))
-                            })
-                            .when(
-                                id != self.snapshot.me.id
-                                    && !u.deleted
-                                    && direct.is_none_or(|m| !m.blocked)
-                                    && !self.snapshot.blocked_users.iter().any(|b| b.id == id),
-                                |d| {
-                                    d.child(
-                                        control(
-                                            "dm",
-                                            "message-circle",
-                                            self.tr("Send a direct message"),
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |v, _, _, cx| {
-                                                cx.stop_propagation();
-                                                v.panel_request(
-                                                    "dm",
-                                                    "POST",
-                                                    "/dms",
-                                                    Some(json!({"userId":id})),
-                                                    cx,
-                                                )
-                                            }),
-                                        ),
-                                    )
-                                },
-                            ),
-                    );
                 }
                 if shown == 0 {
                     let empty = match text(&p.choices, "tab") {

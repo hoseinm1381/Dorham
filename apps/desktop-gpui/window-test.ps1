@@ -47,6 +47,8 @@ if ($PreviewFolder) {
  $exe=(Resolve-Path artifacts/gpui-target/x86_64-pc-windows-msvc/debug/dorham-native.exe).Path
  if (-not $env:DORHAM_FIXTURE_PROFILE) { throw 'Use verify.mjs to supply the local test profile.' }
 }
+$kind=if($PreviewFolder){'Preview'}else{'Fixture'}
+$title="Dorham $((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion) $kind"
 $peak=[PreviewCheck]::Ram()
 if($peak -ge 15.5){throw 'RAM stop'}
 if(Get-Process dorham-native -ErrorAction SilentlyContinue){throw 'Preview already running'}
@@ -63,7 +65,6 @@ try{
  [void][PreviewCheck]::SetThreadDpiAwarenessContext([IntPtr](-4))
  [PreviewCheck]::Dump($p.Id)
  if($h -eq [IntPtr]::Zero){
- $title=if($PreviewFolder){"Dorham 2.6 Preview"}else{"Dorham 2.6 Fixture"}
  $h=[PreviewCheck]::FindOwned($p.Id,$title)
  $owner=[uint32]0
  [void][PreviewCheck]::GetWindowThreadProcessId($h,[ref]$owner)
@@ -75,7 +76,6 @@ try{
  $owner=[uint32]0
  [void][PreviewCheck]::GetWindowThreadProcessId($h,[ref]$owner)
  if($owner -ne $p.Id){throw 'Window ownership mismatch'}
- $title=if($PreviewFolder){'Dorham 2.6 Preview'}else{'Dorham 2.6 Fixture'}
  if($p.MainWindowTitle -and $p.MainWindowTitle -ne $title){throw 'Incorrect preview type'}
  $p | Select-Object MainWindowHandle,MainWindowTitle,Responding,WS
  $cases=if($env:DORHAM_FIXTURE_PANELS){$env:DORHAM_FIXTURE_PANELS.Split(',')}else{@('ordinary')}

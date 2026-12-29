@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::Value;
 
-fn directory_users<'a>(
+pub(super) fn directory_users<'a>(
     snapshot: &'a Snapshot,
     online: &std::collections::HashSet<String>,
     tab: &str,
@@ -33,6 +33,12 @@ fn prepare_message(previous: &Value, sender: &str, content: &str) -> Pending {
 
 impl Desktop {
     pub(super) fn activity_rooms(&self, mut d: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        let palette = self.palette();
+        let card = if palette.light && !self.panel.active() {
+            palette.main
+        } else {
+            0x25262c
+        };
         let mut count = 0;
         for room in self.rooms.iter().filter(|r| r.voice) {
             let Some(presence) = self.directory(&room.channel) else {
@@ -58,15 +64,19 @@ impl Desktop {
                 "Join voice"
             });
             d = d.child(
-                row()
+                column()
                     .id(format!("active-{}", room.channel))
+                    .flex_none()
                     .rounded_md()
-                    .bg(rgb(0x282b35))
-                    .p_2()
-                    .child(avatars)
+                    .bg(rgb(card))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .p_3()
+                    .child(avatars.child(div().flex_1()).when(live, |d| {
+                        d.child(label(self.tr("LIVE")).text_color(rgb(0xff8894)))
+                    }))
                     .child(
                         column()
-                            .flex_1()
                             .gap_0()
                             .child(div().truncate().child(room.group.clone()))
                             .child(
@@ -79,9 +89,6 @@ impl Desktop {
                                 .truncate(),
                             ),
                     )
-                    .when(live, |d| {
-                        d.child(label(self.tr("LIVE")).text_color(rgb(0xff8894)))
-                    })
                     .child(button("enter-voice", title, false).on_click(cx.listener(
                         move |v, _, w, cx| {
                             v.close_panel(w, cx);
@@ -91,13 +98,32 @@ impl Desktop {
             )
         }
         if count == 0 {
-            d = d.child(muted(self.tr("It’s quiet for now…"))).child(link(
-                "create",
-                "user-plus",
-                self.tr("Got an invite?"),
-                json!({"join":true}),
-                cx,
-            ))
+            let hint = self
+                .tr("When friends hop into a voice channel or start a game, you’ll see them here.");
+            d = d.child(
+                column()
+                    .p_3()
+                    .gap_3()
+                    .rounded_lg()
+                    .flex_none()
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(card))
+                    .child(
+                        div()
+                            .text_center()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.tr("It’s quiet for now…")),
+                    )
+                    .child(muted(hint).text_center().text_color(rgb(palette.muted)))
+                    .child(link(
+                        "create",
+                        "user-plus",
+                        self.tr("Got an invite?"),
+                        json!({"join":true}),
+                        cx,
+                    )),
+            )
         }
         d
     }

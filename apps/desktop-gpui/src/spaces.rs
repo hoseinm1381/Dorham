@@ -111,6 +111,10 @@ impl Desktop {
     }
 
     pub(crate) fn select_space(&mut self, server: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if server.is_empty() && !self.legacy {
+            self.show_friends(w, cx);
+            return;
+        }
         if server.is_empty() && self.server.is_empty() {
             self.open_panel("people", json!({"tab":"online"}), w, cx);
             return;
@@ -489,21 +493,18 @@ impl Desktop {
         let dm = self.server.is_empty();
         let edit = self.can("manageChannels");
         if dm {
-            list =
-                list.child(
-                    widgets::option(
-                        "friends",
-                        "users",
-                        self.tr(if self.legacy { "People" } else { "Friends" }),
-                        false,
-                    )
-                    .when(self.palette().light, |d| {
-                        d.text_color(rgb(self.palette().text))
-                    })
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.open_panel("people", json!({"tab":"online"}), w, cx)
-                    })),
+            list = list.child(
+                widgets::option(
+                    "friends",
+                    "users",
+                    self.tr(if self.legacy { "People" } else { "Friends" }),
+                    self.friends.is_some() && !self.rt.stage,
                 )
+                .when(self.palette().light, |d| {
+                    d.text_color(rgb(self.palette().text))
+                })
+                .on_click(cx.listener(|v, _, w, cx| v.show_friends(w, cx))),
+            )
         }
         let mut groups = if dm {
             vec![("dms", "", self.tr("DIRECT MESSAGES"), None)]

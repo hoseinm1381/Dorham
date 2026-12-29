@@ -261,6 +261,7 @@ impl Desktop {
         self.rooms = s.rooms();
         self.rt.directory = s.voice_presence.clone();
         if first {
+            self.friends = None;
             self.server.clear();
             self.members.clear();
             self.current.clear();
@@ -353,6 +354,10 @@ impl Desktop {
             }
             return;
         }
+        // A presence or directory refresh must not select the first chat over Friends.
+        if self.friends.is_some() && self.navigate_after.is_none() {
+            return;
+        }
         let next = self
             .rooms
             .iter()
@@ -377,7 +382,11 @@ impl Desktop {
             if first {
                 self.current.clear()
             }
-            self.open(next, w, cx)
+            if next.is_empty() && !self.legacy {
+                self.show_friends(w, cx)
+            } else {
+                self.open(next, w, cx)
+            }
         } else if !self.server.is_empty() {
             let _ = self.tx.send(Command::Members(self.server.clone()));
         }

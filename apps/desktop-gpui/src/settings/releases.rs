@@ -4,7 +4,9 @@ const WEB: u8 = 1;
 const ANDROID: u8 = 2;
 const WINDOWS: u8 = 4;
 const ALL: u8 = WEB | ANDROID | WINDOWS;
-const CURRENT: &[&str] = &["The sidebar now shows the installed Windows version."];
+const CURRENT: &[&str] =
+    &["Open Friends to search contacts and see active voice rooms side by side."];
+const V301: &[&str] = &["The sidebar now shows the installed Windows version."];
 const V300: &[&str] = &[
     "Redesigned Discord-style Audio settings with a live orange/green dB input sensitivity meter and smooth voice gate.",
     "Redesigned grouped Inbox showing direct messages and channel mentions, plus more reliable speaking indicators and gentler Strong noise removal.",
@@ -200,6 +202,7 @@ mod tests {
 
 // Windows releases followed by the shared platform history from apps/web/src/WhatsNew.tsx.
 const HISTORY: &[(u8, &str, &[&str])] = &[
+    (WINDOWS, "3.0.1", V301),
     (WINDOWS, "3.0.0", V300),
     (WINDOWS, "2.8.2", V282),
     (WINDOWS, "2.8.0", V280),

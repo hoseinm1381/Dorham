@@ -450,9 +450,10 @@ impl Desktop {
         let palette = self.palette();
         let lobby_notice = self.lobby_notice(cx);
         let has_notice = lobby_notice.is_some();
+        let friends = self.friends.is_some() && !self.rt.stage;
         let r = room
             .map(|r| r.title.clone())
-            .unwrap_or(self.tr("Messages").into());
+            .unwrap_or(self.tr(if friends { "Friends" } else { "Messages" }).into());
         div()
             .flex()
             .flex_none()
@@ -468,7 +469,9 @@ impl Desktop {
             }))
             .bg(rgb(self.palette().main))
             .child(icon(
-                if room.is_some_and(|r| r.voice) {
+                if friends {
+                    "users"
+                } else if room.is_some_and(|r| r.voice) {
                     "radio"
                 } else if room.is_some_and(|r| r.server.is_empty()) {
                     "message-circle"
