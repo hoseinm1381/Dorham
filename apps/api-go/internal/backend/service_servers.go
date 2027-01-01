@@ -2,6 +2,20 @@ package backend
 
 import "sort"
 
+func userDirectoryPage(tx *DB, after string) M {
+	const size = 250
+	rows := tx.All("SELECT * FROM users WHERE deleted_at IS NULL AND username>? ORDER BY username LIMIT ?", after, size+1)
+	users := make([]M, 0, min(len(rows), size))
+	for _, row := range rows[:min(len(rows), size)] {
+		users = append(users, PublicUser(row))
+	}
+	page := M{"users": users}
+	if len(rows) > size {
+		page["usersCursor"] = rows[size-1]["username"]
+	}
+	return page
+}
+
 func (s *Service) Bootstrap(uid string) M {
 	return serviceResult(s.DB.Tx(func(tx *DB) any {
 		tx = tx.Snapshot()
@@ -62,7 +76,7 @@ func (s *Service) Bootstrap(uid string) M {
 		}
 		unread := M{}
 		for _, id := range conversations {
-			unread[id] = M{"sequence": int64(0), "readSequence": int64(0)}
+			unread[id] = M{"sequence": int64(0), "readSequence": int64(0), "incomingSequence": int64(0)}
 		}
 		if len(conversations) > 0 {
 			args := make([]any, len(conversations))
@@ -70,23 +84,24 @@ func (s *Service) Bootstrap(uid string) M {
 				args[i] = id
 			}
 			in := servicePlaceholders(len(args))
-			for _, row := range tx.All("SELECT conversation_id,MAX(sequence) AS sequence FROM messages WHERE deleted=0 AND conversation_id IN ("+in+") GROUP BY conversation_id", args...) {
-				Obj(unread[S(row["conversation_id"])])["sequence"] = N(row["sequence"])
+			for _, row := range tx.All("SELECT conversation_id,MAX(sequence) AS sequence,MAX(CASE WHEN user_id<>? THEN sequence ELSE 0 END) AS incoming FROM messages WHERE deleted=0 AND conversation_id IN ("+in+") GROUP BY conversation_id", append([]any{uid}, args...)...) {
+				entry := Obj(unread[S(row["conversation_id"])])
+				entry["sequence"] = N(row["sequence"])
+				entry["incomingSequence"] = N(row["incoming"])
+			}
+			for _, row := range tx.All("SELECT m.conversation_id, MAX(m.sequence) AS seq FROM message_mentions mm JOIN messages m ON m.id=mm.message_id WHERE mm.user_id=? AND m.user_id<>? AND m.deleted=0 AND m.conversation_id IN ("+in+") GROUP BY m.conversation_id", append([]any{uid, uid}, args...)...) {
+				Obj(unread[Str(row, "conversation_id")])["mentionSequence"] = N(row["seq"])
 			}
 			for _, row := range tx.All("SELECT conversation_id,sequence FROM read_cursors WHERE conversation_id IN ("+in+") AND user_id=?", append(args, uid)...) {
 				Obj(unread[S(row["conversation_id"])])["readSequence"] = N(row["sequence"])
 			}
-		}
-		users := []M{}
-		for _, u := range tx.All("SELECT * FROM users WHERE deleted_at IS NULL ORDER BY username LIMIT 250") {
-			users = append(users, PublicUser(u))
 		}
 		deletedUsers := []string{}
 		for _, u := range tx.All("SELECT id FROM users WHERE deleted_at IS NOT NULL") {
 			deletedUsers = append(deletedUsers, Str(u, "id"))
 		}
 		capacity := readCapacity(tx, s.C)
-		return M{"me": PublicUser(me), "servers": servers, "categories": categories, "channels": channels, "voicePresence": s.VoiceDirectory(uid, tx), "dms": dms, "blockedUsers": blocked, "users": users, "deletedUserIds": deletedUsers, "unread": unread, "mediaTransport": s.C.MediaTransport, "directCalls": s.C.MediaTransport == "livekit", "screenPolicy": M{"maxBitrate": s.C.ScreenMaxBitrate, "maxFrameRate": s.C.ScreenMaxFrameRate}, "limits": M{"users": capacity.Users, "online": capacity.Connections, "voice": s.C.MaxVoice, "roomShares": s.C.RoomShares, "globalShares": s.C.GlobalShares}}
+		return Merge(userDirectoryPage(tx, ""), M{"me": PublicUser(me), "servers": servers, "categories": categories, "channels": channels, "voicePresence": s.VoiceDirectory(uid, tx), "dms": dms, "blockedUsers": blocked, "deletedUserIds": deletedUsers, "unread": unread, "mediaTransport": s.C.MediaTransport, "directCalls": s.C.MediaTransport == "livekit", "screenPolicy": M{"maxBitrate": s.C.ScreenMaxBitrate, "maxFrameRate": s.C.ScreenMaxFrameRate}, "limits": M{"users": capacity.Users, "online": capacity.Connections, "voice": s.C.MaxVoice, "roomShares": s.C.RoomShares, "globalShares": s.C.GlobalShares}})
 	}))
 }
 func (s *Service) InsertChannel(tx *DB, server, name, kind string, categoryID ...string) M {
@@ -512,9 +527,6 @@ func (s *Service) DM(uid, rid, other string) M {
 	return serviceResult(s.Mutate(uid, rid, "dm.create", M{"otherId": other}, func(tx *DB) any {
 		Check(other != uid && tx.One("SELECT id FROM users WHERE id=?", other) != nil, 400, "INVALID_USER", "Select another registered user.")
 		s.AllowDirectMessage(tx, uid, other)
-		if N(tx.One("SELECT COUNT(*) AS count FROM users WHERE id IN (?,?) AND guest=1", uid, other)["count"]) > 0 {
-			Check(tx.One("SELECT a.server_id FROM members a JOIN members b ON a.server_id=b.server_id JOIN servers s ON s.id=a.server_id WHERE a.user_id=? AND b.user_id=? AND s.allow_guests=1", uid, other) != nil, 403, "GUEST_DM", "Guests can message only people in a shared guest-enabled server.")
-		}
 		pair := []string{uid, other}
 		sort.Strings(pair)
 		key := pair[0] + ":" + pair[1]

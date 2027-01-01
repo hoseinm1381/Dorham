@@ -4,7 +4,16 @@ const WEB: u8 = 1;
 const ANDROID: u8 = 2;
 const WINDOWS: u8 = 4;
 const ALL: u8 = WEB | ANDROID | WINDOWS;
-const CURRENT: &[&str] =
+const CURRENT: &[&str] = &[
+    "Voice and direct calls recover after brief outages. Channels refresh on reconnect. More people can share screens at once.",
+];
+const V306: &[&str] = &[
+    "Updates retry after a connection loss. Automatic restarts wait until the window is in front. Older installers are removed.",
+];
+const V305: &[&str] = &[
+    "Retry voice by selecting the channel again. Go back with Escape and right-click members for moderation shortcuts.",
+];
+const V304: &[&str] =
     &["Remove from server and Disconnect now work independently in Manage member."];
 const V303: &[&str] = &[
     "Screen sharing can resume after a brief connection loss. Frozen video retries automatically.",
@@ -137,13 +146,7 @@ impl Desktop {
                     chip("open-speech-voices", self.tr("Choose speech voice"), false).on_click(
                         cx.listener(|v, _, w, cx| v.settings_to("settings-speech", w, cx)),
                     ),
-                ))
-                .child(self.changes_for("2.6.7", FILTERS, false))
-                .child(self.changes_for("2.6.4", AVATARS, false))
-                .child(self.changes_for("2.6.3", MIC, false))
-                .child(self.changes_for("2.6.2", TRAY, false))
-                .child(self.changes_for("2.6.1", SOUNDS, false))
-                .child(self.changes_for("2.6.0", AUDIO, false));
+                ));
             let credits = p.choices["notices"] == true;
             d = d.child(row().child(
                 chip("audio-licenses", self.tr("Audio software credits"), credits).on_click(
@@ -199,7 +202,12 @@ mod tests {
             for version in ["2.5.0", "2.5.1", "2.5.2", "2.5.3"] {
                 assert_eq!(versions.contains(version), platform == WINDOWS);
             }
-            assert!(!versions.contains(env!("CARGO_PKG_VERSION")));
+            assert!(versions.contains("3.0.5"));
+            if platform == WINDOWS {
+                assert!(!versions.contains(env!("CARGO_PKG_VERSION")));
+            } else {
+                assert!(versions.contains("3.0.6"));
+            }
             assert!(versions.len() >= 30);
         }
     }
@@ -207,10 +215,49 @@ mod tests {
 
 // Windows releases followed by the shared platform history from apps/web/src/WhatsNew.tsx.
 const HISTORY: &[(u8, &str, &[&str])] = &[
+    (
+        WEB,
+        "3.0.7",
+        &[
+            "Mute takes effect during reconnection. Frozen streams retry automatically. More people can share screens at once.",
+        ],
+    ),
+    (
+        WEB,
+        "3.0.6",
+        &[
+            "The saved app opens during temporary server outages. Downloads stay separate from the offline app.",
+        ],
+    ),
+    (
+        ANDROID,
+        "3.0.6",
+        &["Update status now remembers a downloaded update when you switch to mobile data."],
+    ),
+    (
+        WEB,
+        "3.0.5",
+        &["Use Escape to step back through menus. Device checks are easier to find in Audio."],
+    ),
+    (
+        ANDROID,
+        "3.0.5",
+        &[
+            "Back now closes the current menu first. The navigation bar highlights your active section.",
+        ],
+    ),
+    (WINDOWS, "3.0.6", V306),
+    (WINDOWS, "3.0.5", V305),
+    (WINDOWS, "3.0.4", V304),
     (WINDOWS, "3.0.3", V303),
     (WINDOWS, "3.0.2", V302),
     (WINDOWS, "3.0.1", V301),
     (WINDOWS, "3.0.0", V300),
+    (
+        WEB | ANDROID,
+        "3.0.0",
+        &["Improved call reliability, message handling and recovery after connection changes."],
+    ),
     (WINDOWS, "2.8.2", V282),
     (WINDOWS, "2.8.0", V280),
     (WINDOWS, "2.7.1", V271),
@@ -223,6 +270,12 @@ const HISTORY: &[(u8, &str, &[&str])] = &[
         "2.6.8",
         &["Fixed loud static in shared sound and improved stream reconnection."],
     ),
+    (WINDOWS, "2.6.7", FILTERS),
+    (WINDOWS, "2.6.4", AVATARS),
+    (WINDOWS, "2.6.3", MIC),
+    (WINDOWS, "2.6.2", TRAY),
+    (WINDOWS, "2.6.1", SOUNDS),
+    (WINDOWS, "2.6.0", AUDIO),
     (WINDOWS, "2.5.3", MEMBER_MENUS),
     (
         WINDOWS,

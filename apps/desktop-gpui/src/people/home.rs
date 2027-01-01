@@ -51,6 +51,7 @@ impl Desktop {
             query,
             tab: "online",
         });
+        self.fetch_directory();
         cx.notify();
     }
 

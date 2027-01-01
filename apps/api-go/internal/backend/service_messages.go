@@ -262,7 +262,8 @@ func (s *Service) Send(uid, rid, conversation, content string, replyTo any, atta
 			Check(tx.One("SELECT id FROM messages WHERE id=? AND conversation_id=?", replyTo, conversation) != nil, 400, "INVALID_REPLY", "Reply target is unavailable.")
 		}
 		if N(tx.One("SELECT COUNT(*) AS count FROM messages")["count"]) >= int64(s.C.MaxMessages) {
-			tx.Run("DELETE FROM messages WHERE id IN (SELECT id FROM messages ORDER BY created_at LIMIT 200)")
+			// A reply must keep its target until the new row has been committed.
+			tx.Run("DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE id<>? ORDER BY created_at,id LIMIT 200)", S(replyTo))
 		}
 		id := ID()
 		var reply any

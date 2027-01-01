@@ -57,8 +57,22 @@ impl Files {
             .map(|j| j.remote.clone())
             .collect()
     }
-    pub fn restore(&mut self, mut queue: Vec<Job>) {
-        queue.retain(|j| j.state != Stage::Cancelled && j.created > vault::now() - 7 * 86400000);
+    pub fn restore(&mut self, mut queue: Vec<Job>, vault: Option<&vault::Vault>) {
+        let cutoff = vault::now() - 7 * 86400000;
+        queue.retain(|j| {
+            if j.state != Stage::Cancelled && j.created > cutoff {
+                return true;
+            }
+            if j.download {
+                // Never delete the selected destination, even for an expired job.
+                let _ = j.discard_partial();
+            } else if j.paste
+                && let Some(v) = vault
+            {
+                v.clear_paste(&j.key);
+            }
+            false
+        });
         for j in &mut queue {
             if matches!(j.state, Stage::Running | Stage::Queued) {
                 j.state = Stage::Paused
@@ -106,6 +120,28 @@ fn playable_path(job: &Job) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{Job, PathBuf, Stage, playable_path};
+    #[test]
+    fn expiry_removes_only_the_associated_temporary_download() {
+        let root = std::env::temp_dir().join(format!("DorhamTest-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let saved = root.join("original.png");
+        let mut job = Job::download("room", saved.clone(), "original.png", "id", 1).unwrap();
+        job.started = true;
+        job.created = 0;
+        let partial = root.join(format!(".dorham-{}.part", job.key));
+        let mut active = Job::download("room", root.join("next.png"), "next.png", "id", 1).unwrap();
+        active.started = true;
+        let other = root.join(format!(".dorham-{}.part", active.key));
+        for path in [&saved, &partial, &other] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let mut files = super::Files::default();
+        files.restore(vec![job, active], None);
+        assert!(!partial.exists() && saved.exists() && other.exists());
+        assert_eq!(files.queue.len(), 1);
+        assert_eq!(files.queue[0].state, Stage::Paused);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn playback_requires_completed_local_media_with_the_original_extension() {
         let mut job = Job::download(
@@ -224,7 +260,7 @@ impl Desktop {
                     let _ = pipe.try_send(Event::Transfer(j.clone()));
                 };
                 let finished = orig.execute(&net, rx, slow, tick).await;
-                tick(&finished)
+                transfer::complete(&pipe, Event::Transfer(finished)).await
             });
         }
         cx.notify()
@@ -304,7 +340,7 @@ impl Desktop {
             let pipe = self.event_sender.clone();
             transfer::run(async move {
                 let finished = job.execute(&net, rx, false, |_| {}).await;
-                let _ = pipe.try_send(Event::Transfer(finished));
+                transfer::complete(&pipe, Event::Transfer(finished)).await;
             });
         } else {
             if job.paste
@@ -550,7 +586,7 @@ impl Desktop {
                 } else {
                     None
                 };
-                let _ = pipe.try_send(Event::Picture(account, id, false, im));
+                transfer::complete(&pipe, Event::Picture(account, id, false, im)).await;
             });
         }
     }
@@ -577,7 +613,7 @@ impl Desktop {
                 .await
                 .ok()
                 .and_then(|b| art::decode(&b, 2560));
-            let _ = pipe.try_send(Event::Picture(account, id, true, im));
+            transfer::complete(&pipe, Event::Picture(account, id, true, im)).await;
         });
         cx.notify()
     }
@@ -1150,7 +1186,7 @@ impl Desktop {
                 .and_then(|picture| {
                     Job::paste(&v, &room, picture.bytes()).map_err(|e| e.to_string())
                 });
-            let _ = events.try_send(Event::Pasted(user, room, outcome));
+            transfer::complete(&events, Event::Pasted(user, room, outcome)).await;
         });
         cx.notify();
     }

@@ -309,7 +309,7 @@ impl Desktop {
 
         // 2. Discord-style Input Sensitivity Card with Live Orange/Green Threshold Bar
         let live_peak = if self.rt.audio_check.mode().is_some() {
-            self.rt.audio_check.level()
+            self.rt.audio_check.peak()
         } else if self.rt.call.connected && !self.rt.call.muted() {
             self.rt.peak
         } else {
@@ -318,7 +318,8 @@ impl Desktop {
         let threshold_pct = s.sensitivity.min(100);
         let db_val = crate::sound::processing::sensitivity_db(threshold_pct).round() as i32;
         let auto_sensitivity = !s.gate;
-        let active_speaking = live_peak >= threshold_pct as u32;
+        let above_threshold = |n| live_peak >= crate::sound::processing::sensitivity_threshold(n);
+        let active_speaking = above_threshold(threshold_pct);
 
         // Build 25 interactive segments (0..100% in 4% steps) for click-anywhere Discord threshold bar
         let mut meter_bar = div()
@@ -331,15 +332,17 @@ impl Desktop {
             .border_1()
             .border_color(rgb(0x32374a))
             .flex()
-            .items_center()
-            .when(auto_sensitivity, |d| d.opacity(0.45));
+            .items_center();
         for seg in 0..25u16 {
             let seg_pct = seg * 4;
             let seg_next = (seg + 1) * 4;
-            let is_handle = threshold_pct >= seg_pct && threshold_pct < seg_next
-                || (seg == 24 && threshold_pct == 100);
-            let lit = live_peak >= seg_next as u32 || (live_peak > seg_pct as u32 && live_peak > 0);
-            let bg = if is_handle {
+            let is_handle = !auto_sensitivity
+                && (threshold_pct >= seg_pct && threshold_pct < seg_next
+                    || (seg == 24 && threshold_pct == 100));
+            let lit = above_threshold(seg_pct);
+            let bg = if auto_sensitivity {
+                if lit { 0x7299ef } else { 0x282e44 }
+            } else if is_handle {
                 0xffffff
             } else if seg_pct < threshold_pct {
                 if lit { 0xf0a020 } else { 0x4a3418 }
@@ -420,9 +423,9 @@ impl Desktop {
                                             "Automatic mode active — click the bar or turn off automatic to set a manual threshold."
                                         }
                                     } else if fa {
-                                        "نارنجی: صدای مسدودشده  ·  سبز: صدای ارسالی"
+                                        "نارنجی: زیر آستانه  ·  سبز: بالای آستانه"
                                     } else {
-                                        "Orange: blocked background  ·  Green: transmitted voice"
+                                        "Orange below threshold · Green above threshold"
                                     }),
                             )
                             .child(

@@ -307,7 +307,8 @@ impl Desktop {
                 self.rt.settings = state.audio;
                 self.rt.settings.normalize();
                 self.files.folder = state.folder;
-                self.files.restore(state.transfers);
+                self.files
+                    .restore(state.transfers, self.local.vault.as_ref());
                 self.screens.hide_still = state.hide_still;
                 self.screens.quality = state.quality.map(|(h, f)| capture::Settings::quality(h, f));
                 self.screens.bandwidth = state.bandwidth;
@@ -491,8 +492,7 @@ impl Desktop {
                 if !matches!(
                     tag,
                     "typing" | "voice-state" | "transfer" | "presence" | "recovery-status"
-                ) && !tag.starts_with("heartbeat/")
-                {
+                ) {
                     self.error = e
                 }
                 return;
@@ -535,18 +535,23 @@ impl Desktop {
                 }
             }
             Signal::Online(online) => {
-                let reconnect = online && !self.rt.socket;
                 if !online {
                     self.reset_assist();
                 }
                 self.rt.socket = online;
-                if reconnect {
+                if online {
                     self.rt.since = Some(Instant::now())
-                } else if !online {
+                } else {
                     self.rt.since = None;
                     self.rt.latencies = Value::Null;
                 }
-                if reconnect {
+                if online {
+                    // A saturated UI pipe can coalesce Down/Up to Up. Treat
+                    // each delivered Up as a fresh connection in either case.
+                    // Socket.IO does not replay state:changed notifications missed
+                    // while disconnected. Reconcile membership before draining chat.
+                    self.chat.synced = false;
+                    let _ = self.tx.send(Command::Reload);
                     self.fetch_invites();
                     self.request("presence", "GET", "/presence", None);
                     self.drive_files(cx);
@@ -668,6 +673,32 @@ impl Desktop {
                         self.snapshot.unread[id]["sequence"] = json!(seen.max(seq));
                         if data["payload"]["author"]["id"] == self.snapshot.me.id {
                             self.chat.browse.reads.insert(id.into(), seen.max(seq));
+                        } else if !self
+                            .snapshot
+                            .blocked_users
+                            .iter()
+                            .any(|u| data["payload"]["author"]["id"] == u.id)
+                        {
+                            let item = &mut self.snapshot.unread[id];
+                            item["incomingSequence"] = json!(
+                                item["incomingSequence"]
+                                    .as_u64()
+                                    .unwrap_or_default()
+                                    .max(seq)
+                            );
+                            if data["payload"]["mentions"]
+                                .as_array()
+                                .is_some_and(|mentions| {
+                                    mentions.iter().any(|m| m["userId"] == self.snapshot.me.id)
+                                })
+                            {
+                                item["mentionSequence"] = json!(
+                                    item["mentionSequence"]
+                                        .as_u64()
+                                        .unwrap_or_default()
+                                        .max(seq)
+                                );
+                            }
                         }
                     }
                     if data["conversationId"] == self.current {

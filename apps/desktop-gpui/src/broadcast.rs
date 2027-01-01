@@ -179,6 +179,7 @@ pub struct State {
     pub lease: Value,
 }
 pub struct Broadcast {
+    retry_stop: std::rc::Rc<std::cell::Cell<bool>>,
     epoch: u64,
     published: std::rc::Rc<std::cell::RefCell<Option<State>>>,
     interrupted: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
@@ -271,6 +272,8 @@ impl Broadcast {
         update: impl Fn(std::result::Result<Option<State>, String>) + 'static,
     ) -> Self {
         let (control, rx) = mpsc::channel(4);
+        let retry_stop = std::rc::Rc::new(std::cell::Cell::new(false));
+        let retry = retry_stop.clone();
         let (cancel, mut stopped) = watch::channel(false);
         let published = std::rc::Rc::new(std::cell::RefCell::new(None));
         let interrupted = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -287,6 +290,9 @@ impl Broadcast {
                 }
             };
             let mut session = Publisher {
+                cleanup: LeaseCleanup {
+                    needed: previous_lease["id"].is_string(),
+                },
                 epoch,
                 wire,
                 participant,
@@ -317,12 +323,14 @@ impl Broadcast {
             }
             // A temporary media outage must not remove the viewers' subscription.
             session.end(pause.get().is_some()).await;
+            retry.set(session.cleanup.needed && pause.get().is_none());
             if let Err(e) = result {
                 update(Err(e.to_string()))
             }
             update(Ok(None));
         });
         Self {
+            retry_stop,
             epoch,
             published,
             interrupted,
@@ -348,6 +356,9 @@ impl Broadcast {
     pub fn finished(&self) -> bool {
         self.task.is_finished()
     }
+    pub fn needs_stop(&self) -> bool {
+        self.retry_stop.get()
+    }
 }
 impl Drop for Broadcast {
     fn drop(&mut self) {
@@ -355,7 +366,38 @@ impl Drop for Broadcast {
     }
 }
 
+// A start can commit before its reply is received. Keep cleanup armed across
+// cancellation of the waiting future, including reconnects without an ACK.
+#[derive(Default)]
+struct LeaseCleanup {
+    needed: bool,
+}
+
+impl LeaseCleanup {
+    async fn acquire(&mut self, wire: &Wire, request: Value) -> Result<Value> {
+        let reply = wire
+            .enqueue("share:start", request)
+            .map_err(anyhow::Error::msg)?;
+        self.needed = true;
+        reply.await.map_err(anyhow::Error::msg)
+    }
+
+    async fn release(&mut self, wire: &Wire) {
+        if self.needed && stop_share(wire).await {
+            self.needed = false;
+        }
+    }
+}
+
+pub(super) async fn stop_share(wire: &Wire) -> bool {
+    matches!(
+        timeout(Duration::from_secs(3), wire.call("share:stop", json!({}))).await,
+        Ok(Ok(_))
+    )
+}
+
 struct Publisher {
+    cleanup: LeaseCleanup,
     epoch: u64,
     wire: Wire,
     participant: LocalParticipant,
@@ -409,11 +451,7 @@ impl Publisher {
         if opt.quality.height == 1080 {
             request["height"] = json!(1080)
         }
-        let lease = self
-            .wire
-            .call("share:start", request)
-            .await
-            .map_err(anyhow::Error::msg)?;
+        let lease = self.cleanup.acquire(&self.wire, request).await?;
         self.state.lease = lease["lease"].clone();
         ensure!(
             self.state.lease["id"].is_string(),
@@ -608,7 +646,6 @@ impl Publisher {
             )
             .await;
         }
-        self.protection.fps.store(0, Ordering::Relaxed);
         self.state.options.selection.audio_scope = AudioScope::None;
         if self.state.lease["includeAudio"] == true {
             self.update(json!({"includeAudio":false})).await?
@@ -715,11 +752,13 @@ impl Publisher {
         protection_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                _=protection_tick.tick(),if self.sound.is_some()=>{
+                _=protection_tick.tick(),if self.sound.is_some() || self.protection.fps.load(Ordering::Relaxed) != 0 =>{
+                    let cap = self.state.lease["maxBitrate"].as_u64().unwrap_or(u64::MAX);
+                    let total = self.state.options.bitrate.min(cap);
                     if let Some(audio) = self.sound.as_ref() {
-                        let cap = self.state.lease["maxBitrate"].as_u64().unwrap_or(u64::MAX);
-                        let total = self.state.options.bitrate.min(cap);
                         self.protection.update(&track, audio, total).await;
+                    } else {
+                        self.protection.restore_video(&track, total);
                     }
                 }
                 _=sleep(Duration::from_millis(250))=>{
@@ -787,12 +826,8 @@ impl Publisher {
         if let Some(t) = &self.video {
             t.mute()
         }
-        if !keep_lease && self.state.lease["id"].is_string() {
-            let _ = timeout(
-                Duration::from_secs(3),
-                self.wire.call("share:stop", json!({})),
-            )
-            .await;
+        if !keep_lease {
+            self.cleanup.release(&self.wire).await;
         }
         for sid in [
             self.video.take().map(|t| t.sid()),
@@ -812,6 +847,39 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancellation_after_start_was_sent_still_releases_the_lease() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+        timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_tx, rx) = watch::channel("fixture".to_owned());
+            let (wire, mut events) = crate::wire::start(format!("http://{}", listener.local_addr().unwrap()), rx, false);
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(Message::text("0{}")).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            socket.send(Message::text("40{}")).await.unwrap();
+            assert!(matches!(events.recv().await, Some(crate::wire::Incoming::Up)));
+            let mut cleanup = LeaseCleanup::default();
+            {
+                let mut acquire = Box::pin(cleanup.acquire(&wire, json!({"protocolVersion":2})));
+                tokio::select! {
+                    _ = &mut acquire => panic!("start must wait for ACK"),
+                    msg = socket.next() => assert!(msg.unwrap().unwrap().to_text().unwrap().contains("share:start")),
+                }
+            }
+            assert!(cleanup.needed);
+            let server = async {
+                socket.send(Message::text(r#"431[{"ok":true,"data":{"lease":{"id":"fixture"}}}]"#)).await.unwrap();
+                assert!(socket.next().await.unwrap().unwrap().to_text().unwrap().contains("share:stop"));
+                socket.send(Message::text(r#"432[{"ok":true,"data":{}}]"#)).await.unwrap();
+            };
+            tokio::join!(server, cleanup.release(&wire));
+            assert!(!cleanup.needed);
+        }).await.expect("cleanup did not finish");
+    }
+
     #[test]
     fn sfu_screen_permissions_are_independent_of_microphone_access() {
         assert!(screen_grant(true, &[3], false));

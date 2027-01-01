@@ -50,6 +50,7 @@ export function AppNavigation({
   compactWeb,
   mobileNav,
   connected,
+  healthy,
   serverId,
   conversationId,
   activeServer,
@@ -111,6 +112,7 @@ export function AppNavigation({
   compactWeb: boolean;
   mobileNav: boolean;
   connected: boolean;
+  healthy: boolean;
   serverId: string | null;
   conversationId: string | null;
   activeServer: Server | undefined;
@@ -248,8 +250,8 @@ export function AppNavigation({
             {isDiscord ? __APP_VERSION__.split('.').slice(0, 2).join('.') : tr('BETA')}
           </span>
           <span
-            className={`connection-light ${connected ? 'connected' : ''}`}
-            title={connected ? tr('Connected') : tr('Reconnecting')}
+            className={`connection-light ${healthy ? 'connected' : ''}`}
+            title={healthy ? tr('Connected') : tr('Reconnecting')}
           />
         </div>
       </nav>
@@ -513,7 +515,7 @@ export function AppNavigation({
               {accountProfile}
               <RouteIndicator
                 id={snapshot.me.id}
-                connected={connected}
+                connected={healthy}
                 busy={routeBusy}
                 inCall={inCall}
                 prefix={snapshot.me.id + '\n' + (serverUrl() || location.origin) + '\n'}

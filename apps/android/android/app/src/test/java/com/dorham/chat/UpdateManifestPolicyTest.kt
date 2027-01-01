@@ -4,6 +4,60 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdateManifestPolicyTest {
+    @Test
+    fun cancelDuringVerificationPreventsLateReadyAndInstall() {
+        val operation = UpdateTransfer()
+        assertTrue(operation.begin())
+        assertFalse(operation.begin())
+        var state = "verifying"
+        operation.cancel { state = "paused" }
+        for (next in listOf("ready", "installing")) {
+            assertThrows(java.util.concurrent.CancellationException::class.java) {
+                operation.commit { state = next }
+            }
+        }
+        assertEquals("paused", state)
+        operation.finish()
+        assertTrue(operation.begin())
+        operation.commit { state = "ready" }
+        operation.finish()
+        operation.cancel { state = "paused" }
+        assertEquals("ready", state)
+    }
+
+    @Test
+    fun meteredAndCacheOnlyRequestsNeverFetchAnApkWithoutConsent() {
+        assertFalse(UpdateTransfer.canDownload(automatic = true, metered = true, cacheOnly = false))
+        assertFalse(UpdateTransfer.canDownload(automatic = false, metered = true, cacheOnly = true))
+        assertTrue(UpdateTransfer.canDownload(automatic = false, metered = true, cacheOnly = false))
+        assertTrue(UpdateTransfer.canDownload(automatic = true, metered = false, cacheOnly = false))
+    }
+
+    @Test
+    fun installRejectsReleaseOrDigestChangesSinceReview() {
+        UpdateTransfer.requireReviewed(universal, universal.version, validHash)
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateTransfer.requireReviewed(universal, "2.10.3", validHash)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateTransfer.requireReviewed(arm64, universal.version, validHash)
+        }
+    }
+
+    @Test
+    fun pruneOnlyOldOwnedFilesAndKeepCurrentAndInstaller() {
+        val folder = java.nio.file.Files.createTempDirectory("update-policy").toFile()
+        try {
+            val old = "c".repeat(64)
+            val keep = listOf("$validHash.apk", "$validHash.partial", "$armHash.apk", "other.apk", "$old.txt")
+            (keep + listOf("$old.apk", "$old.partial")).forEach { folder.resolve(it).createNewFile() }
+            UpdateTransfer.prune(folder, validHash, armHash)
+            assertEquals(keep.toSet(), folder.list()!!.toSet())
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
     private val validHash = "a".repeat(64)
     private val armHash = "b".repeat(64)
 

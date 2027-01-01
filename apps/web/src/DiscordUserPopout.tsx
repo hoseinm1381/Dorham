@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useMenuBack } from './useMenuBack';
+import { useRef, useState, type FormEvent } from 'react';
 import { MessageCircle, Phone, ShieldBan, Send, X } from 'lucide-react';
 import type { PublicUser, ServerMember } from '@dorham/contracts';
 import { Avatar } from './UserAvatar';
@@ -37,13 +38,7 @@ export function DiscordUserPopout({
   const [quickText, setQuickText] = useState('');
   const [sending, setSending] = useState(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useMenuBack(ref, true, onClose);
 
   async function submitQuick(e: FormEvent) {
     e.preventDefault();

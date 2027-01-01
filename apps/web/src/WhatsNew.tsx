@@ -91,6 +91,9 @@ const dorham200 = { version: '2.0.0', notes: [
 ] };
 const changes: Record<Platform, { version: string; notes: string[] }[]> = {
   Web: [
+    { version: '3.0.7', notes: ['Mute takes effect during reconnection. Frozen streams retry automatically. More people can share screens at once.'] },
+    { version: '3.0.6', notes: ['The saved app opens during temporary server outages. Downloads stay separate from the offline app.'] },
+    { version: '3.0.5', notes: ['Use Escape to step back through menus. Device checks are easier to find in Audio.'] },
     { version: '3.0.0', notes: ['Improved call reliability, message handling and recovery after connection changes.'] },
     { version: '2.8.3', notes: v283Notes },
     { version: '2.8.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },
@@ -131,6 +134,8 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to music together in voice and set your own listening volume.'] },
   ],
   Android: [
+    { version: '3.0.6', notes: ['Update status now remembers a downloaded update when you switch to mobile data.'] },
+    { version: '3.0.5', notes: ['Back now closes the current menu first. The navigation bar highlights your active section.'] },
     { version: '3.0.0', notes: ['Improved call reliability, message handling and recovery after connection changes.'] },
     { version: '2.10.3', notes: v283Notes },
     { version: '2.10.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },
@@ -175,6 +180,13 @@ const changes: Record<Platform, { version: string; notes: string[] }[]> = {
     { version: '1.4.0', notes: ['Listen to Dorham Music with friends in a voice channel.'] },
   ],
   Windows: [
+    { version: '3.0.7', notes: ['Voice and direct calls recover after brief outages. Channels refresh on reconnect. More people can share screens at once.'] },
+    { version: '3.0.6', notes: ['Updates retry after a connection loss. Automatic restarts wait until the window is in front. Older installers are removed.'] },
+    { version: '3.0.5', notes: ['Retry voice by selecting the channel again. Go back with Escape and right-click members for moderation shortcuts.'] },
+    { version: '3.0.4', notes: ['Remove from server and Disconnect now work independently in Manage member.'] },
+    { version: '3.0.3', notes: ['Screen sharing can resume after a brief connection loss. Frozen video retries automatically.', 'Music is available again in voice channels.'] },
+    { version: '3.0.2', notes: ['Open Friends to search contacts and see active voice rooms side by side.'] },
+    { version: '3.0.1', notes: ['The sidebar now shows the installed Windows version.'] },
     { version: '3.0.0', notes: ['Improved call reliability, message handling and recovery after connection changes.'] },
     { version: '2.8.3', notes: v283Notes },
     { version: '2.8.2', notes: ['Adjust voice activation in Audio. Inbox shows direct messages and channel mentions.'] },

@@ -4,11 +4,11 @@ import { request } from './api';
 import { readLocal, storageScope, updateOutbox } from './offline-storage';
 import { t } from './i18n';
 import { confirmMessageDelivery } from './message-delivery';
+import { OutboxRetries } from './outbox-retry';
 import type { SpeechTarget } from './drafts';
 
 export type OutgoingMessage = { conversationId: string; requestId: string; content: string; tts?: boolean; speech?: SpeechTarget; replyTo: string | null; attachmentIds: string[]; createdAt: number; state?: 'failed'; error?: string };
 const day = 24 * 60 * 60 * 1000;
-const retryStatus = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 export function useOutbox(scope: string, ready: boolean, accepted: (event: ConversationEvent) => void, socketConnected = false) {
   const [rows, setRows] = useState<OutgoingMessage[]>([]);
@@ -17,14 +17,14 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
   const reference = useRef<OutgoingMessage[]>([]);
   const loaded = useRef<{ scope: string; done: Promise<void> }>(undefined);
   const running = useRef(false);
-  const delay = useRef(1000);
+  const retries = useRef(new OutboxRetries());
   const commitTail = useRef(Promise.resolve());
   const broadcasts = useRef<BroadcastChannel>(undefined);
   const active = useRef({ scope, ready, accepted }); active.current = { scope, ready, accepted };
 
   useEffect(() => {
     let current = true;
-    setRows([]); setSending(undefined); reference.current = []; delay.current = 1000;
+    setRows([]); setSending(undefined); reference.current = []; retries.current = new OutboxRetries();
     const load = () => readLocal<OutgoingMessage[]>(scope, 'outbox', 'messages').then(saved => {
       if (!current) return;
       reference.current = Array.isArray(saved) ? saved : [];
@@ -40,7 +40,7 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
   useEffect(() => {
     const resume = () => {
       if (document.hidden) return;
-      delay.current = 1000;
+      retries.current.resume();
       setWake(value => value + 1);
     };
     if (socketConnected) resume();
@@ -64,10 +64,11 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
 
   useEffect(() => {
     if (!scope || !ready || running.current) return;
-    const item = rows.find(row => !row.state);
-    if (!item) return;
+    const next = retries.current.next(rows, Date.now());
+    if (!next) return;
+    const { item, delay } = next;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const onOnline = () => { delay.current = 1000; setWake(value => value + 1); };
+    const onOnline = () => { retries.current.resume(); setWake(value => value + 1); };
     window.addEventListener('online', onOnline);
     // A VPN can leave WebView reporting offline even with a working Dorham socket.
     if (socketConnected || navigator.onLine !== false) {
@@ -78,7 +79,6 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
           return;
         }
         running.current = true; setSending(item.requestId);
-        let retry = false;
         try {
           const { createdAt: _createdAt, state: _state, error: _error, ...body } = item;
           const [, account] = JSON.parse(scope) as [string, string];
@@ -89,16 +89,19 @@ export function useOutbox(scope: string, ready: boolean, accepted: (event: Conve
           await change(current => current.filter(row => row.requestId !== item.requestId));
         } catch (cause: unknown) {
           if (storageScope() !== scope || active.current.scope !== scope) return;
-          const err = cause as { status?: number; message?: string } | null | undefined;
-          retry = !err?.status || retryStatus.has(err.status);
-          if (!retry) await change(current => current.map(row => row.requestId === item.requestId ? { ...row, state: 'failed', error: err?.message || String(cause) } : row));
+          if (!retries.current.defer(item.requestId, cause, Date.now())) {
+            const err = cause as { code?: string; message?: string } | null;
+            const error = err?.code === 'INVALID_RESPONSE'
+              ? 'Delivery could not be confirmed. Check the conversation before retrying.'
+              : err?.message || String(cause);
+            await change(current => current.map(row => row.requestId === item.requestId ? { ...row, state: 'failed', error } : row));
+          }
         } finally {
           running.current = false; setSending(undefined);
-          delay.current = retry ? Math.min(delay.current * 2, 30000) : 1000;
           setWake(value => value + 1);
         }
       };
-      timer = setTimeout(() => void deliver().catch(() => {}), delay.current === 1000 ? 0 : delay.current + Math.random() * 400);
+      timer = setTimeout(() => void deliver().catch(() => {}), delay);
     }
     return () => { clearTimeout(timer); window.removeEventListener('online', onOnline); };
   }, [scope, ready, rows, wake, socketConnected]);

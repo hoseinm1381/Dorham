@@ -4,6 +4,12 @@ import type { MediaTransport, MediaOptions } from './index';
 import { browserAudioProcessing, type AudioProcessing } from './audio-processing';
 import type { ScreenQuality } from './screen-quality';
 
+type DirectAudio = Pick<MediaTransport, 'setDevice' | 'setOutputDevice' | 'setAudioProcessing'
+  | 'getAudioProcessing' | 'getNoiseRemoval' | 'getLocalAudioStream'> & {
+  isActive(): boolean;
+  setTesting(value: boolean): Promise<void>;
+};
+
 // Public chat never needs to parse or instantiate the RTC SDK. One adapter is
 // loaded on the first explicit voice join, and stale loads are disposed safely.
 export class DeferredTransport implements MediaTransport {
@@ -13,6 +19,7 @@ export class DeferredTransport implements MediaTransport {
   private syncAudioState() {
     const task = this.audioStateTask.catch(() => {}).then(async () => {
       if (this.destroyed) return;
+      await this.direct?.setTesting(this.audioTests > 0);
       await this.inner?.setMuted(this.audioTests > 0 || this.muted);
       await this.inner?.setDeafened(this.audioTests > 0 || this.deafened);
     }); this.audioStateTask = task; return task;
@@ -23,7 +30,8 @@ export class DeferredTransport implements MediaTransport {
     const release = async () => { if (released) return; released = true; this.audioTests--; window.dispatchEvent(new CustomEvent('dorham-audio-test', { detail: this.audioTests > 0 })); await this.syncAudioState(); };
     try { await this.syncAudioState(); return release; } catch (error) { await release().catch(() => {}); throw error; }
   }
-  constructor(private mode: 'mesh' | 'livekit' | 'native', private options: MediaOptions) {}
+  constructor(private mode: 'mesh' | 'livekit' | 'native', private options: MediaOptions, private direct?: DirectAudio) {}
+  private get audio() { return this.direct?.isActive() ? this.direct : this.inner; }
   get room() { return this.inner?.room || null; }
   getCapabilities() { return this.inner?.getCapabilities() || { audio: typeof navigator.mediaDevices?.getUserMedia === 'function', screenCapture: typeof navigator.mediaDevices?.getDisplayMedia === 'function', nativeVideo: this.mode === 'native', amplification: true, microphoneGain: this.mode !== 'native', sharedAudio: this.mode === 'livekit' && (!(globalThis as any).desktop || Boolean((globalThis as any).desktop.systemAudioSafe)), outputSelection: typeof (AudioContext.prototype as any).setSinkId === 'function' }; }
   private load() {
@@ -46,16 +54,20 @@ export class DeferredTransport implements MediaTransport {
   async setDeafened(value: boolean) { this.deafened = value; if (value) void this.inner?.setDeafened(true).catch(() => {}); await this.syncAudioState(); }
   setVolume(user: string, value: number) { this.inner?.setVolume(user, value); }
   setStreamVolume(lease: string, value: number) { this.inner?.setStreamVolume?.(lease, value); }
-  async setDevice(value: string) { await this.inner?.setDevice(value); }
-  async setOutputDevice(value: string) { await this.inner?.setOutputDevice?.(value); }
-  getLocalAudioStream() { return this.inner?.getLocalAudioStream?.() || null; }
-  getAudioProcessing() { return this.inner?.getAudioProcessing?.() || browserAudioProcessing(this.options.audioProcessing || { noiseSuppression: true, echoCancellation: true, autoGainControl: true }); }
-  getNoiseRemoval() { return this.inner?.getNoiseRemoval?.() ?? { requested: this.options.noiseRemoval ?? 'standard', active: 'standard' as const, status: 'inactive' as const }; }
+  async setDevice(value: string) { await this.audio?.setDevice(value); }
+  async setOutputDevice(value: string) { await this.audio?.setOutputDevice?.(value); }
+  getLocalAudioStream() { return this.audio?.getLocalAudioStream?.() || null; }
+  getAudioProcessing() { return this.audio?.getAudioProcessing?.() || browserAudioProcessing(this.options.audioProcessing || { noiseSuppression: true, echoCancellation: true, autoGainControl: true }); }
+  getNoiseRemoval() { return this.audio?.getNoiseRemoval?.() ?? { requested: this.options.noiseRemoval ?? 'standard', active: 'standard' as const, status: 'inactive' as const }; }
   async setNoiseRemoval(mode: NoiseRemoval) { this.options.noiseRemoval = mode; await this.inner?.setNoiseRemoval?.(mode); }
   async setVoiceClarity(enabled: boolean) { this.options.voiceClarity = enabled; await this.inner?.setVoiceClarity?.(enabled); }
   async setBoostNoise(value: { enabled: boolean; threshold: number; activationDb?: number }) { this.options.boostNoise = value; await this.inner?.setBoostNoise?.(value); }
   async setMicrophoneGain(value: number) { this.options.microphoneGain = value; await this.inner?.setMicrophoneGain?.(value); }
-  async setAudioProcessing(value: AudioProcessing) { if (this.inner) await this.inner.setAudioProcessing?.(value); this.options.audioProcessing = { ...value }; }
+  async setAudioProcessing(value: AudioProcessing) {
+    if (this.direct?.isActive()) await this.direct.setAudioProcessing?.(value);
+    await this.inner?.setAudioProcessing?.(value);
+    this.options.audioProcessing = { ...value };
+  }
   async startShare(quality?: ScreenQuality, options?: { includeAudio?: boolean; bandwidth?: number }) { if (!this.inner?.room) throw new Error('Join a voice channel first.'); await this.inner.startShare(quality, options); }
   async setShareQuality(quality: ScreenQuality, bandwidth?:number) { await this.inner?.setShareQuality(quality,bandwidth); }
   async stopShare() { await this.inner?.stopShare(); }

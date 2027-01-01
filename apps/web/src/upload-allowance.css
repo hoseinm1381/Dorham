@@ -39,7 +39,7 @@
 .upload-limits-panel { position:absolute; inset-inline-start:0; bottom:32px; z-index:15; width:min(340px,calc(100vw - 115px)); max-height:45vh; overflow:auto; padding:12px; border:1px solid #454252; border-radius:10px; background:#191b25; box-shadow:0 8px 24px #0005; color:#b7bdcf; font-size:11px; line-height:1.65; }
 .upload-limits-panel p+p { margin-top:8px; }
 .upload-tools>.secondary { padding:3px 7px; font-size:10px; }
-@media(max-width:600px) {
+@media(max-width:740px) {
   .file-composer .upload-tools { gap:5px; }
   .upload-allowance { flex:1; gap:5px; flex-wrap:wrap; }
   .upload-allowance>span:first-child { display:none; }

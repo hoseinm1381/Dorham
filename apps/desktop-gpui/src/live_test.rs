@@ -257,6 +257,15 @@ fn loopback_bidirectional_voice() {
         .unwrap();
     one.wait("direct call caller", |p| p.connected);
     two.wait("direct call recipient", |p| p.connected);
+    let call_id = one.dm["id"].clone();
+    let before = one.downs;
+    one.live
+        .rpc("transport", "fixture:drop-local-transport", json!({}))
+        .unwrap();
+    one.wait("direct call signaling interrupted", |p| p.downs > before);
+    one.wait("direct call rebound", |p| p.online && p.connected);
+    assert_eq!(one.dm["id"], call_id);
+    assert!(one.dm.get("resumeToken").is_none());
     one.receives();
     two.receives();
     one.live.send(Action::Leave);

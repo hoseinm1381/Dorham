@@ -151,7 +151,14 @@ impl Desktop {
                 );
                 p.width = 550.;
                 p.choices["tab"] = json!(target["tab"].as_str().unwrap_or("all"));
-                p.add("query", self.tr("Find a person"), "", false, w, cx)
+                p.add(
+                    "query",
+                    self.tr("Find a person"),
+                    text(&target, "query"),
+                    false,
+                    w,
+                    cx,
+                )
             }
             "server" => {
                 let Some(s) = self.space() else { return false };
@@ -814,7 +821,7 @@ impl Desktop {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        |v, _, w, cx| v.open_panel("channel", Value::Null, w, cx),
+                                        |v, _, w, cx| v.panel_go("channel", Value::Null, w, cx),
                                     )),
                                 )
                                 .child(
@@ -824,7 +831,7 @@ impl Desktop {
                                         false,
                                     )
                                     .on_click(cx.listener(
-                                        |v, _, w, cx| v.open_panel("category", Value::Null, w, cx),
+                                        |v, _, w, cx| v.panel_go("category", Value::Null, w, cx),
                                     )),
                                 )
                             }),
@@ -887,7 +894,7 @@ impl Desktop {
                                     )
                                     .on_click(cx.listener(
                                         move |v, _, w, cx| {
-                                            v.open_panel("channel", target_edit.clone(), w, cx)
+                                            v.panel_go("channel", target_edit.clone(), w, cx)
                                         },
                                     )),
                                 )
@@ -904,7 +911,7 @@ impl Desktop {
                                         )
                                         .on_click(
                                             cx.listener(move |v, _, w, cx| {
-                                                v.open_panel(
+                                                v.panel_go(
                                                     "permissions",
                                                     target_perm.clone(),
                                                     w,
@@ -927,12 +934,7 @@ impl Desktop {
                                         )
                                         .on_click(
                                             cx.listener(move |v, _, w, cx| {
-                                                v.open_panel(
-                                                    "voice-policy",
-                                                    target_vp.clone(),
-                                                    w,
-                                                    cx,
-                                                )
+                                                v.panel_go("voice-policy", target_vp.clone(), w, cx)
                                             }),
                                         ),
                                     )
@@ -980,7 +982,7 @@ impl Desktop {
                                             )
                                             .on_click(
                                                 cx.listener(move |v, _, w, cx| {
-                                                    v.open_panel(
+                                                    v.panel_go(
                                                         "category",
                                                         cat_target.clone(),
                                                         w,

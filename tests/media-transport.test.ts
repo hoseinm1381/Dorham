@@ -20,7 +20,7 @@ vi.mock('livekit-client', async importOriginal => {
 });
 import { LiveKitTransport } from '../packages/media/src/livekit';
 afterEach(() => vi.unstubAllGlobals());
-function fixture() {
+function fixture(recoverable = false) {
   vi.stubGlobal('navigator', { onLine: true, mediaDevices: { getUserMedia: vi.fn() } });
   vi.stubGlobal('AudioContext', class { resume = async () => {}; close = async () => {}; });
   const socket = Object.assign(new EventEmitter(), { connected: true }), events: string[] = []; let joined!: (error: null, result: any) => void;
@@ -30,8 +30,31 @@ function fixture() {
   } });
   const transport = new LiveKitTransport({ socket: socket as any, userId: 'member', emit: vi.fn() });
   const room = { channelId: 'room', members: [{user:{id:'member'},serverMuted:false,serverDeafened:false}],shares:[],transport:'livekit' };
-  return {socket,events,transport,release:()=>joined(null,{ok:true,data:{room}})};
+  return {socket,events,transport,release:()=>joined(null,{ok:true,data:{room,...(recoverable ? {epoch:'e',resumeToken:'ticket'} : {})}})};
 }
+it('retains the authorized capture across SDK unpublish/republish and still honors a real stop', async () => {
+  const { transport, release, events } = fixture();
+  const stop = vi.fn();
+  try {
+    const joining = transport.join('room');
+    release();
+    await joining;
+    const rtc = (transport as any).media;
+    const publication = { source: Track.Source.ScreenShare };
+    Object.assign(transport, { lease: { id: 'existing' }, screenCapture: { getTracks: () => [{ stop }] } });
+    rtc.state = 'reconnecting';
+    rtc.emit(RoomEvent.Reconnecting);
+    rtc.emit(RoomEvent.LocalTrackUnpublished, publication);
+    await Promise.resolve();
+    rtc.state = 'connected';
+    rtc.emit(RoomEvent.Reconnected);
+    expect(stop).not.toHaveBeenCalled();
+    expect(events).not.toContain('share:stop');
+    rtc.emit(RoomEvent.LocalTrackUnpublished, publication);
+    await vi.waitFor(() => expect(events).toContain('share:stop'));
+    expect(stop).toHaveBeenCalledOnce();
+  } finally { await transport.destroy(); }
+});
 it('keeps watched video enabled at low quality when connection quality is lost', async () => {
   const { transport, socket, release } = fixture();
   try {
@@ -396,4 +419,148 @@ it('keeps the active share and its saved bandwidth when an encoder rejects a qua
     const sender={getParameters:()=>({encodings:[{}]}),setParameters:vi.fn(async()=>{throw Error('Encoder rejected the limit');})};media.localParticipant.getTrackPublication=()=>({videoTrack:{sender,mediaStreamTrack:{applyConstraints:async()=>{}}}});
     await expect(f.transport.setShareQuality('720p30',300000)).rejects.toThrow('Encoder rejected');expect(media.localParticipant.setScreenShareEnabled).not.toHaveBeenCalled();expect(transport.lease.id).toBe('screen');expect(transport.screenBandwidth).toBeUndefined();
   }finally{await f.transport.destroy();}
+});
+
+async function connectedVoice(fail?: (name: string, payload: any) => boolean) {
+  vi.useFakeTimers();
+  const f = fixture(true);
+  const joining = f.transport.join('room');
+  f.release();
+  await joining;
+  const t = f.transport as any;
+  const s = f.socket as any;
+  const close = vi.fn(() => {
+    s.connected = false;
+    s.emit('disconnect', 'transport close');
+  });
+  s.io = { engine: { transport: { close } } };
+  const sent: { name: string; body: any }[] = [];
+  s.timeout = () => ({ emit(name: string, body: any, reply: any) {
+    sent.push({ name, body });
+    if (fail?.(name, body)) return reply(new Error('timeout'));
+    reply(null, { ok: true, data: { room: t.room, epoch: 'e' } });
+  } });
+  return { t, s, sent, close, track: t.media.microphone.mediaStreamTrack };
+}
+afterEach(() => { vi.useRealTimers(); });
+
+it('silences immediately during SFU reconnect and respects mute after it completes', async () => {
+  const { t, track } = await connectedVoice();
+  try {
+    expect(track.enabled).toBe(true);
+    t.media.state = 'reconnecting';
+    t.media.emit(RoomEvent.Reconnecting);
+    await t.setMuted(true);
+    expect(track.enabled).toBe(false);
+    t.media.state = 'connected';
+    t.media.emit(RoomEvent.Reconnected);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(track.enabled).toBe(false);
+  } finally { await t.destroy(); }
+});
+
+it('cuts the mic during control loss and restores it only after lease validation', async () => {
+  const { t, track, close, s, sent } = await connectedVoice();
+  try {
+    close();
+    expect(track.enabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(4000);
+    s.connected = true;
+    s.emit('connect');
+    expect(track.enabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(sent.some(event => event.name === 'voice:resume')).toBe(true);
+    expect(track.enabled).toBe(true);
+  } finally { await t.destroy(); }
+});
+
+it('drops a silent transport and ends the call once the recovery deadline expires', async () => {
+  const { t, close, track } = await connectedVoice(name => name === 'voice:heartbeat');
+  try {
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(close).toHaveBeenCalledOnce();
+    expect(track.enabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(30100);
+    expect(t.room).toBeNull();
+  } finally { await t.destroy(); }
+});
+
+it('honors removal in a heartbeat without waiting for a second event', async () => {
+  const { t, s } = await connectedVoice();
+  try {
+    s.timeout = () => ({ emit: (_: string, _body: any, reply: any) => reply(null, { ok: true, data: {removed: true} }) });
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(t.room).toBeNull();
+  } finally { await t.destroy(); }
+});
+
+it('reconciles an unacknowledged mute and retries the exact stop receipt on a healthy heartbeat', async () => {
+  const first = new Set(['voice:state', 'share:stop']);
+  const { t, sent } = await connectedVoice(name => first.delete(name));
+  try {
+    await expect(t.setMuted(true)).rejects.toThrow();
+    t.lease = { id: 'screen' };
+    await t.stopShare();
+    await vi.advanceTimersByTimeAsync(10500);
+    const stops = sent.filter(row => row.name === 'share:stop');
+    expect(stops).toHaveLength(2);
+    expect(stops[0].body).toEqual(stops[1].body);
+    expect(stops[0].body).toMatchObject({ epoch: 'e', leaseId: 'screen' });
+    expect(sent.filter(row => row.name === 'voice:state')).toHaveLength(2);
+    expect(sent.find(row => row.name === 'voice:heartbeat')?.body).toMatchObject({ sharing: false, muted: true });
+  } finally { await t.destroy(); }
+});
+
+it('rebuilds media after a stuck SFU reconnect without making a fresh join', async () => {
+  const { t, sent } = await connectedVoice();
+  try {
+    t.media.state = 'reconnecting';
+    t.media.emit(RoomEvent.Reconnecting);
+    await vi.advanceTimersByTimeAsync(15500);
+    expect(t.media.connect).toHaveBeenCalledTimes(2);
+    expect(sent.some(row => row.name === 'voice:resume')).toBe(true);
+    expect(sent.some(row => row.name === 'voice:join')).toBe(false);
+  } finally { await t.destroy(); }
+});
+
+it('backs off video resubscriptions and ignores an obsolete screen', async () => {
+  const { t } = await connectedVoice();
+  try {
+    vi.stubGlobal('MediaStream', class {});
+    const track = { source: Track.Source.ScreenShare };
+    const publication = { track, source: track.source, isDesired: true, setSubscribed: vi.fn(), setEnabled: vi.fn(), setVideoFPS: vi.fn(), setVideoQuality: vi.fn() };
+    t.room.shares = [{ id: 'screen', userId: 'sender' }];
+    t.watchedShares.add('screen');
+    t.deliverScreen({ identity: 'sender', getTrackPublication: () => publication }, track);
+    const screen = t.options.emit.mock.calls.find(([name]: string[]) => name === 'screen')[1];
+    screen.retryVideo(); screen.retryVideo();
+    expect(publication.setSubscribed.mock.calls).toEqual([[false], [true]]);
+    t.watchedShares.clear();
+    await vi.advanceTimersByTimeAsync(9000);
+    screen.retryVideo();
+    expect(publication.setSubscribed).toHaveBeenCalledTimes(2);
+  } finally { await t.destroy(); }
+});
+
+it('silences a second control drop while a restored voice state is still pending', async () => {
+  const { t, s, track, close } = await connectedVoice();
+  try {
+    const send = s.timeout().emit;
+    let finish!: () => void;
+    s.timeout = () => ({ emit(name: string, body: any, reply: any) {
+      if (name === 'voice:state') finish = () => reply(new Error('disconnected'));
+      else send(name, body, reply);
+    } });
+    close();
+    s.connected = true;
+    s.emit('connect');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(track.enabled).toBe(true);
+    expect(t.recovery.pending).toBe(true);
+    close();
+    expect(track.enabled).toBe(false);
+    finish();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(track.enabled).toBe(false);
+  } finally { await t.destroy(); }
 });

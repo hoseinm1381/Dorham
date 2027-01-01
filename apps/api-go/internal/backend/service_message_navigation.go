@@ -35,7 +35,7 @@ func (s *Service) SearchMessages(uid, conversation, server, query, beforeID stri
 		if server != "" {
 			s.Member(tx, uid, server)
 			ids = []string{}
-			for _, channel := range tx.All("SELECT id,conversation_id FROM channels WHERE server_id=? AND kind='text'", server) {
+			for _, channel := range tx.All("SELECT id,conversation_id FROM channels WHERE server_id=? AND conversation_id IS NOT NULL", server) {
 				err := serviceAttempt(func() { s.Channel(tx, uid, Str(channel, "id")) })
 				if err != nil {
 					if failure, ok := err.(APIError); ok && failure.Status == 403 {

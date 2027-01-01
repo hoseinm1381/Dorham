@@ -72,6 +72,7 @@ pub struct Dm {
 #[serde(default, rename_all = "camelCase")]
 pub struct Snapshot {
     pub users: Vec<User>,
+    pub users_cursor: Option<String>,
     pub categories: Vec<Value>,
     pub voice_presence: Vec<Value>,
     pub unread: Value,
@@ -97,6 +98,31 @@ pub struct Room {
     pub writable: bool,
 }
 impl Snapshot {
+    pub fn append_directory(&mut self, value: Value) -> bool {
+        let Some(cursor) = self.users_cursor.as_deref() else {
+            return false;
+        };
+        let Ok(users) = serde_json::from_value::<Vec<User>>(value["users"].clone()) else {
+            return false;
+        };
+        let next = value["usersCursor"].as_str().filter(|v| !v.is_empty());
+        if next.is_some_and(|v| v <= cursor || users.last().is_none_or(|u| u.username != v)) {
+            return false;
+        }
+        let mut known = self
+            .users
+            .iter()
+            .map(|u| u.id.clone())
+            .collect::<std::collections::HashSet<_>>();
+        self.users.extend(
+            users
+                .into_iter()
+                .filter(|u| !u.id.is_empty() && known.insert(u.id.clone())),
+        );
+        self.users_cursor = next.map(str::to_owned);
+        true
+    }
+
     pub fn record_dm(&mut self, rooms: &mut [Room], id: &str, at: i64) {
         let Some(dm) = self.dms.iter_mut().find(|d| d.id == id) else {
             return;
@@ -323,6 +349,14 @@ impl std::hash::Hasher for IdHasher {
     }
 }
 
+// Updates outside the loaded window must not move the paging cursor.
+pub fn merge_updates(rows: &mut Vec<Message>, room: &str, mut incoming: Vec<Message>, more: bool) {
+    if more && let Some(first) = rows.first() {
+        incoming.retain(|m| m.sequence >= first.sequence);
+    }
+    merge(rows, room, incoming)
+}
+
 pub fn merge(rows: &mut Vec<Message>, room: &str, incoming: Vec<Message>) {
     let mut filtered = incoming
         .into_iter()
@@ -498,6 +532,21 @@ mod tests {
             assert!(p.confirm(bad).is_err(), "{ptr}");
         }
     }
+    #[test]
+    fn directory_pages_deduplicate_and_stop_at_end_or_stale_cursor() {
+        let mut s: Snapshot =
+            serde_json::from_value(json!({"users":[{"id":"a"}],"usersCursor":"a"})).unwrap();
+        assert!(
+            !s.append_directory(json!({"users":[{"id":"a","username":"a"}],"usersCursor":"a"}))
+        );
+        assert!(s.append_directory(
+            json!({"users":[{"id":"a"},{"id":"b","username":"b"}],"usersCursor":"b"})
+        ));
+        assert!(s.append_directory(json!({"users":[{"id":"c"}]})));
+        assert_eq!(s.users.len(), 3);
+        assert!(s.users_cursor.is_none());
+    }
+
     #[test]
     fn incremental_sync_requires_an_unbroken_sequence() {
         let p = Pending::new("u", "c", "سلام");

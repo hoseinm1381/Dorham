@@ -128,6 +128,9 @@ impl Call {
     pub(crate) fn screen_channel_connected(&self) -> bool {
         self.connected && !self.channel.is_empty()
     }
+    fn can_retry_voice(&self, epoch: &str) -> bool {
+        !self.connected && !self.channel.is_empty() && !epoch.is_empty() && self.epoch == epoch
+    }
     pub fn active(&self) -> bool {
         !self.channel.is_empty() || self.dm["phase"] == "active"
     }
@@ -176,6 +179,7 @@ pub enum Action {
     SafetyMute,
     Speech(String, Option<crate::speech::Clip>),
     Join(String, Option<Value>),
+    RetryVoice(String),
     Leave,
     Controls {
         muted: bool,
@@ -277,6 +281,11 @@ impl CommandQueue {
                     }
                 }
                 Action::SafetyMute => {
+                    // A release supersedes an unprocessed press. Preserve an
+                    // already muted control (and its separate cutoff hold).
+                    if s.controls.is_some_and(|(muted, _, _, _)| !muted) {
+                        s.controls = None;
+                    }
                     if s.safety_mute.replace(epoch).is_none() {
                         self.cutoff.hold();
                     }
@@ -286,6 +295,7 @@ impl CommandQueue {
                     s.stop_share = Some(epoch);
                 }
                 Action::Leave => {
+                    s.join = None;
                     s.normal.retain(|(cmd, _)| !matches!(cmd, Action::Share(_)));
                     if s.leave.replace(epoch).is_none() {
                         self.cutoff.hold();
@@ -665,6 +675,7 @@ impl Out {
                 }
                 Signal::Meter(v) => {
                     if !can_direct
+                        || st.latest_meter.is_some()
                         || self
                             .box_
                             .pipe
@@ -676,7 +687,7 @@ impl Out {
                     }
                 }
                 Signal::Call(c) => {
-                    if !can_direct {
+                    if !can_direct || st.latest_call.is_some() {
                         st.latest_call = Some(c);
                         wake = true;
                     } else if let Err(async_channel::TrySendError::Full(Event::Realtime(
@@ -693,6 +704,7 @@ impl Out {
                 }
                 Signal::Online(b) => {
                     if !can_direct
+                        || st.latest_online.is_some()
                         || self
                             .box_
                             .pipe
@@ -706,6 +718,7 @@ impl Out {
                 #[cfg(any(test, feature = "loopback-test"))]
                 Signal::Audio(a) => {
                     if !can_direct
+                        || st.latest_audio.is_some()
                         || self
                             .box_
                             .pipe
@@ -813,27 +826,7 @@ pub fn start(
         tokio::task::LocalSet::new().block_on(rt, async move {
             let (out, drainer) = Out::spawn(pipe, generation, actor_in_call);
             let (wire, events) = wire::start(server, rx, relay);
-            let mut s = Actor {
-                cutoff: interlock,
-                wire,
-                me,
-                out,
-                tone,
-                frames,
-                sharing: None,
-                mic_mode: MicMode::Open,
-                settings: Settings::default(),
-                media: None,
-                connecting: None,
-                call: Call {
-                    muted: true,
-                    ..Default::default()
-                },
-                resume: Value::Null,
-                online: false,
-                heartbeat: None,
-                recovery: Recovery::default(),
-            };
+            let mut s = Actor::new(interlock, wire, me, out, tone, frames);
             s.render();
             s.run(actor_queue.clone(), events, stop_rx).await;
             let dropped = actor_queue.close();
@@ -865,18 +858,65 @@ struct Actor {
     resume: Value,
     online: bool,
     heartbeat: Option<JoinHandle<()>>,
+    pulse_state: Option<watch::Sender<Value>>,
+    pending: Option<PendingSignal>,
+    deferred_end: Option<(Instant, Value)>,
     recovery: Recovery,
 }
 
+// Only one membership change can be current. Dropping the future on
+// leave, replacement or disconnect detaches a late reply from the actor.
+enum Intent {
+    Join(String, Option<Value>),
+    Resume,
+}
+struct PendingSignal {
+    intent: Intent,
+    reply: futures_util::future::BoxFuture<'static, wire::CheckedReply>,
+}
+impl PendingSignal {
+    fn new(wire: &Wire, intent: Intent, event: &str, body: Value) -> Self {
+        let result = wire.enqueue_checked(event, body);
+        Self {
+            intent,
+            reply: Box::pin(async move { result?.await }),
+        }
+    }
+}
+const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Recovery {
-    release_share: bool,
+    deadline: Option<Instant>,
+    release_share: Option<Instant>,
     mic: Option<Instant>,
     media: Option<Instant>,
     resume: Option<Instant>,
+    resume_failures: u8,
     reconnecting: Option<Instant>,
     failures: u32,
 }
+impl Recovery {
+    fn start(&mut self, now: Instant) {
+        self.deadline.get_or_insert(now + RECONNECT_WINDOW);
+        self.resume = Some(now);
+    }
+    fn expired(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|end| now >= end)
+    }
+    fn retry_resume(&mut self, now: Instant) -> bool {
+        if self.resume_failures >= 3 {
+            return false;
+        }
+        self.resume_failures += 1;
+        self.resume = Some(now + Duration::from_secs(1));
+        true
+    }
+}
+
+fn heartbeat_valid(reply: &Reply) -> bool {
+    matches!(reply, Ok(data) if data["removed"] != true)
+}
+
 fn transient_disconnect(reason: DisconnectReason) -> bool {
     use DisconnectReason::*;
     matches!(
@@ -891,26 +931,66 @@ fn transient_disconnect(reason: DisconnectReason) -> bool {
             | MediaFailure
     )
 }
-fn retryable_socket_error(e: &str) -> bool {
-    matches!(
-        e,
-        "Connection busy. Try again."
-            | "The room did not respond."
-            | "Dorham disconnected. Try again."
-            | "Reconnecting. Try again in a moment."
-    )
+fn direct_ticket(data: &Value) -> Value {
+    match (data["id"].as_str(), data["resumeToken"].as_str()) {
+        (Some(id), Some(token))
+            if !id.is_empty() && !token.is_empty() && data["phase"] == "active" =>
+        {
+            json!({"action":"resume","id":id,"resumeToken":token})
+        }
+        _ => Value::Null,
+    }
+}
+fn voice_state(call: &Call, mic_failed: bool) -> Value {
+    json!({"epoch":call.epoch,"muted":call.muted() || mic_failed,"deafened":call.deaf()})
 }
 fn value(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().into()
 }
 impl Actor {
+    fn new(
+        cutoff: crate::sound::Cutoff,
+        wire: Wire,
+        me: String,
+        out: Out,
+        tone: Option<u32>,
+        frames: Frames,
+    ) -> Self {
+        Self {
+            cutoff,
+            wire,
+            me,
+            out,
+            tone,
+            frames,
+            sharing: None,
+            mic_mode: MicMode::Open,
+            settings: Settings::default(),
+            media: None,
+            connecting: None,
+            call: Call {
+                muted: true,
+                ..Default::default()
+            },
+            resume: Value::Null,
+            online: false,
+            heartbeat: None,
+            pulse_state: None,
+            pending: None,
+            deferred_end: None,
+            recovery: Recovery::default(),
+        }
+    }
     fn render(&self) {
         self.out.send(Signal::Call(self.call.clone()))
     }
     fn error(&self, e: impl Into<String>) {
         self.out.send(Signal::Error(e.into()))
     }
-    fn rpc(&self, tag: String, name: String, data: Value) {
+    fn rpc(&self, tag: String, name: String, mut data: Value) {
+        if name == "dm:call" && matches!(data["action"].as_str(), Some("start" | "accept")) {
+            data["recoverable"] = json!(true);
+        }
         let pending = self.wire.enqueue(&name, data);
         let out = self.out.clone();
         tokio::spawn(async move {
@@ -931,11 +1011,11 @@ impl Actor {
             && self.online
             && self.recovery.resume.is_none()
         {
-            self.rpc(
-                "voice-state".into(),
-                "voice:state".into(),
-                json!({"muted":self.call.muted() || self.recovery.mic.is_some(),"deafened":self.call.deaf()}),
-            );
+            let state = voice_state(&self.call, self.recovery.mic.is_some());
+            if let Some(latest) = &self.pulse_state {
+                latest.send_replace(state.clone());
+            }
+            self.rpc("voice-state".into(), "voice:state".into(), state);
         }
     }
     fn pulse(&mut self) {
@@ -946,21 +1026,29 @@ impl Actor {
             return;
         }
         let w = self.wire.clone();
-        let epoch = self.call.epoch.clone();
-        let out = self.out.clone();
-        self.heartbeat = Some(tokio::spawn(async move {
+        let (tx, latest) = watch::channel(voice_state(&self.call, self.recovery.mic.is_some()));
+        self.pulse_state = Some(tx);
+        // Queue heartbeats on the actor's thread so captured controls cannot
+        // overtake a newer voice:state. A lost state write heals on the next pulse.
+        self.heartbeat = Some(tokio::task::spawn_local(async move {
             let mut tick = interval(Duration::from_secs(5));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             tick.tick().await;
             loop {
                 tick.tick().await;
-                if let Err(e) = w.call("voice:heartbeat", json!({"eligible":true})).await {
-                    out.emit(Signal::Reply(format!("heartbeat/{epoch}"), Err(e)))
-                        .await;
+                // The actor owns this task only for the current lease. Completing
+                // it requests validation, even if the signaling socket stayed up.
+                let mut state = latest.borrow().clone();
+                state["eligible"] = json!(true);
+                if !heartbeat_valid(&w.call("voice:heartbeat", state).await) {
+                    break;
                 }
             }
         }));
     }
     fn forget(&mut self) {
+        self.pending = None;
+        self.pulse_state = None;
         self.recovery = Recovery::default();
         self.sharing.take();
         self.frames.clear();
@@ -983,6 +1071,10 @@ impl Actor {
         };
     }
     async fn leave(&mut self, stop: bool) {
+        let joining = matches!(
+            self.pending.as_ref().map(|p| &p.intent),
+            Some(Intent::Join(..))
+        );
         let epoch = self.call.epoch.clone();
         let id = self.call.dm.get("id").cloned();
         let data = if self.resume.is_object() {
@@ -990,17 +1082,30 @@ impl Actor {
         } else {
             json!({})
         };
+        let end = id.map(|id| {
+            let mut end = json!({"action":"end","id":id});
+            if let Some(token) = data.get("resumeToken") {
+                end["resumeToken"] = token.clone();
+            }
+            end
+        });
+        if !self.online
+            && let Some(body) = &end
+            && body["resumeToken"].is_string()
+        {
+            self.deferred_end = Some((Instant::now() + RECONNECT_WINDOW, body.clone()));
+        }
         self.forget();
         self.render();
         if self.online {
             let leave = async {
-                if let Some(id) = id {
+                if let Some(body) = end {
+                    let _ = self.wire.call("dm:call", body).await;
+                } else if joining || !epoch.is_empty() {
                     let _ = self
                         .wire
-                        .call("dm:call", json!({"action":"end","id":id}))
+                        .call("voice:leave", if joining { json!({}) } else { data })
                         .await;
-                } else if !epoch.is_empty() {
-                    let _ = self.wire.call("voice:leave", data).await;
                 }
             };
             let _ = timeout(Duration::from_millis(if stop { 1500 } else { 3000 }), leave).await;
@@ -1028,8 +1133,8 @@ impl Actor {
         }));
         self.render();
     }
-    async fn join(&mut self, id: String, target: Option<Value>) {
-        if id.is_empty() || self.call.channel == id && self.call.active() {
+    fn join(&mut self, id: String, target: Option<Value>) {
+        if id.is_empty() || self.call.channel == id {
             return;
         }
         if self.call.dm.is_object() {
@@ -1042,7 +1147,14 @@ impl Actor {
         }
         self.call.connecting = true;
         self.render();
-        let result = self.wire.call("voice:join", data).await;
+        self.pending = Some(PendingSignal::new(
+            &self.wire,
+            Intent::Join(id, target),
+            "voice:join",
+            data,
+        ));
+    }
+    fn joined(&mut self, id: String, target: Option<Value>, result: wire::CheckedReply) {
         match result {
             Ok(data) => {
                 self.forget();
@@ -1063,8 +1175,11 @@ impl Actor {
             }
             Err(e) => {
                 self.call.connecting = false;
+                if target.is_some() {
+                    self.rpc("transfer".into(), "voice:transfer-target".into(), json!({}));
+                }
                 self.render();
-                self.error(e)
+                self.error(e.message)
             }
         }
     }
@@ -1093,11 +1208,74 @@ impl Actor {
         self.render();
     }
 
-    async fn resume_voice(&mut self) {
-        self.recovery.resume = None;
-        match self.wire.call("voice:resume", self.resume.clone()).await {
-            Ok(data) => {
-                self.call.update(data["room"].clone(), &self.me);
+    fn expire_recovery(&mut self) -> bool {
+        if !self.recovery.expired(Instant::now()) {
+            return false;
+        }
+        self.forget();
+        self.render();
+        self.error("The call expired while disconnected. Rejoin or switch connection routes.");
+        true
+    }
+    fn resume_voice(&mut self) {
+        if self.expire_recovery()
+            || self.pending.is_some()
+            || !self.online
+            || !self.resume.is_object()
+        {
+            return;
+        }
+        if let Some(task) = self.heartbeat.take() {
+            task.abort();
+        }
+        self.recovery.start(Instant::now());
+        self.call.connecting = true;
+        self.call.connected = false;
+        if let Some(media) = self.media.as_mut() {
+            media.disable();
+        }
+        self.render();
+        let name = if self.call.dm.is_object() {
+            "dm:call"
+        } else {
+            "voice:resume"
+        };
+        self.pending = Some(PendingSignal::new(
+            &self.wire,
+            Intent::Resume,
+            name,
+            self.resume.clone(),
+        ));
+    }
+    async fn resumed(&mut self, result: wire::CheckedReply) {
+        if self.expire_recovery() {
+            return;
+        }
+        match result {
+            Ok(mut data) => {
+                self.recovery.resume = None;
+                self.recovery.deadline = None;
+                self.recovery.resume_failures = 0;
+                if self.call.dm.is_object() {
+                    if data["id"] != self.call.dm["id"] || data["phase"] != "active" {
+                        self.forget();
+                        self.render();
+                        self.error("Direct call ended during reconnection.");
+                        return;
+                    }
+                    let ticket = direct_ticket(&data);
+                    if ticket.is_object() {
+                        self.resume = ticket;
+                    }
+                    data.as_object_mut().unwrap().remove("resumeToken");
+                    self.call.dm = data;
+                } else {
+                    self.call.update(data["room"].clone(), &self.me);
+                }
+                if self.media.is_some() && self.recovery.reconnecting.is_none() {
+                    self.call.connected = true;
+                    self.call.connecting = false;
+                }
                 if let Some(media) = self.media.as_mut() {
                     media.watching.clone_from(&self.call.watching);
                     media.update_subscriptions();
@@ -1110,34 +1288,56 @@ impl Actor {
                     self.apply().await;
                 }
             }
-            Err(e) if retryable_socket_error(&e) => {
-                self.recovery.resume = Some(Instant::now() + Duration::from_secs(1));
+            Err(e) if e.retryable() && self.recovery.retry_resume(Instant::now()) => {
+                self.call.connected = false;
+                self.call.connecting = true;
+                if let Some(media) = self.media.as_mut() {
+                    media.disable();
+                }
+                self.render();
             }
             Err(e) => {
                 // Refused leases may have been kicked or transferred. Never force a fresh join.
                 self.forget();
+                self.rpc("transfer".into(), "voice:transfer-target".into(), json!({}));
                 self.render();
-                self.error(e)
+                self.error(e.message)
             }
         }
     }
 
     fn cancel_recovery(&mut self) {
-        if self.sharing.take().is_some_and(|s| s.interrupted()) {
-            self.recovery.release_share = true;
+        if self
+            .sharing
+            .take()
+            .is_some_and(|s| s.interrupted() || s.needs_stop())
+        {
+            self.recovery.release_share = Some(Instant::now());
         }
         self.out
             .send(Signal::Publishing(self.call.epoch.clone(), None));
     }
 
     async fn recover_share(&mut self) {
-        if self.recovery.release_share && self.online && self.recovery.resume.is_none() {
-            self.recovery.release_share = false;
-            let _ = timeout(
-                Duration::from_secs(3),
-                self.wire.call("share:stop", json!({})),
-            )
-            .await;
+        if self
+            .sharing
+            .as_ref()
+            .is_some_and(|s| s.finished() && s.needs_stop())
+        {
+            self.cancel_recovery();
+        }
+        if self
+            .recovery
+            .release_share
+            .is_some_and(|at| Instant::now() >= at)
+            && self.online
+            && self.recovery.resume.is_none()
+        {
+            self.recovery.release_share = if broadcast::stop_share(&self.wire).await {
+                None
+            } else {
+                Some(Instant::now() + Duration::from_secs(5))
+            };
         }
         let Some(share) = self.sharing.as_ref().filter(|s| s.interrupted()) else {
             return;
@@ -1192,8 +1392,26 @@ impl Actor {
 
     async fn check_audio(&mut self) {
         let now = Instant::now();
-        if self.online && self.recovery.resume.is_some_and(|at| now >= at) {
-            self.resume_voice().await;
+        if self.expire_recovery() {
+            return;
+        }
+        if self.online
+            && self.pending.is_none()
+            && self.heartbeat.as_ref().is_some_and(JoinHandle::is_finished)
+        {
+            self.heartbeat.take();
+            if self.resume.is_object() {
+                self.resume_voice();
+            } else {
+                self.forget();
+                self.render();
+                self.error("Voice connection ended. Select the channel to rejoin.");
+            }
+            return;
+        }
+        if self.online && self.pending.is_none() && self.recovery.resume.is_some_and(|at| now >= at)
+        {
+            self.resume_voice();
             return;
         }
         if self.online && self.recovery.resume.is_none() {
@@ -1288,7 +1506,20 @@ impl Actor {
                     });
                 }
             }
-            Action::Join(id, target) => self.join(id, target).await,
+            Action::Join(id, target) => self.join(id, target),
+            Action::RetryVoice(epoch) => {
+                if self.online
+                    && self.call.can_retry_voice(&epoch)
+                    && self.connecting.is_none()
+                    && self.resume.is_object()
+                {
+                    if self.media.is_some() {
+                        self.retry_media();
+                    }
+                    self.recovery.media = None;
+                    self.resume_voice();
+                }
+            }
             Action::Leave => self.leave(false).await,
             Action::Controls {
                 muted,
@@ -1365,8 +1596,14 @@ impl Actor {
                         self.error("The previous share is still active.");
                         return;
                     }
-                    if self.recovery.release_share {
+                    if self.recovery.release_share.is_some()
+                        || self.sharing.as_ref().is_some_and(Broadcast::needs_stop)
+                    {
                         self.recover_share().await;
+                        if self.recovery.release_share.is_some() {
+                            self.error("Wait for the current share change to finish.");
+                            return;
+                        }
                     }
                     self.start_share(opt, capture_epoch, Value::Null);
                 }
@@ -1420,16 +1657,33 @@ impl Actor {
             Incoming::Up => {
                 self.online = true;
                 self.out.send(Signal::Online(true));
+                if let Some((until, body)) = self.deferred_end.take()
+                    && Instant::now() < until
+                {
+                    self.rpc(String::new(), "dm:call".into(), body);
+                }
                 if self.resume.is_object() {
-                    self.resume_voice().await;
+                    self.resume_voice();
                 } else {
                     self.rpc("transfer".into(), "voice:transfer-target".into(), json!({}));
                 }
             }
             Incoming::Down => {
                 self.online = false;
+                let joining = matches!(
+                    self.pending.take().map(|p| p.intent),
+                    Some(Intent::Join(..))
+                );
+                if joining && !self.resume.is_object() {
+                    self.call.connecting = false;
+                    self.render();
+                    self.error("Connection lost while joining voice. Select the channel again.");
+                }
                 if self.resume.is_object() {
-                    self.recovery.resume = Some(Instant::now());
+                    self.call.connected = false;
+                    self.call.connecting = true;
+                    self.render();
+                    self.recovery.start(Instant::now());
                     if let Some(m) = self.media.as_mut() {
                         m.disable();
                     }
@@ -1444,7 +1698,7 @@ impl Actor {
                 if let Some(h) = self.heartbeat.take() {
                     h.abort()
                 }
-                if self.call.dm.is_object() {
+                if self.call.dm.is_object() && !self.resume.is_object() {
                     self.forget();
                     self.render()
                 }
@@ -1484,7 +1738,7 @@ impl Actor {
                         self.render()
                     }
                 }
-                "voice:move" => self.join(value(&data, "channelId"), None).await,
+                "voice:move" => self.join(value(&data, "channelId"), None),
                 "dm:call-state" => match data["phase"].as_str() {
                     Some("ended") if data["id"] == self.call.dm["id"] => {
                         self.forget();
@@ -1492,6 +1746,9 @@ impl Actor {
                     }
                     Some("active") => {
                         self.forget();
+                        self.resume = direct_ticket(&data);
+                        let mut data = data;
+                        data.as_object_mut().unwrap().remove("resumeToken");
                         self.call.dm = data;
                         self.call.muted |= self.mic_mode != MicMode::Open;
                         self.connect_media();
@@ -1539,8 +1796,8 @@ impl Actor {
             }
             RoomEvent::Reconnected => {
                 self.recovery.reconnecting = None;
-                self.call.connecting = false;
-                self.call.connected = true;
+                self.call.connected = self.online && self.recovery.resume.is_none();
+                self.call.connecting = !self.call.connected;
                 self.apply().await;
             }
             _ => {}
@@ -1583,6 +1840,12 @@ impl Actor {
                     self.incoming(c).await
                 }else{break},
                 _ = self.out.wait_for_space(), if self.out.is_saturated() => {},
+                reply=async{self.pending.as_mut().unwrap().reply.as_mut().await},if self.pending.is_some()=>{
+                    match self.pending.take().unwrap().intent {
+                        Intent::Join(id,target) => self.joined(id, target, reply),
+                        Intent::Resume => self.resumed(reply).await,
+                    }
+                }
                 data=async{self.connecting.as_mut().unwrap().await},if self.connecting.is_some()=>{
                     self.connecting=None;
                     match data{
@@ -1590,7 +1853,9 @@ impl Actor {
                             media.frames=self.frames.clone();media.watching=self.call.watching.clone();media.update_subscriptions();
                             if media.settings!=self.settings && let Err(e)=media.configure(self.settings.clone()).await{self.error(e.to_string())}
                             self.recovery.failures=0;
-                            self.media=Some(media);self.call.connecting=false;self.call.connected=true;
+                            self.media=Some(media);
+                            self.call.connected=self.online && self.recovery.resume.is_none();
+                            self.call.connecting=!self.call.connected;
                             self.apply().await;
                         }
                         other=>{
@@ -1625,7 +1890,7 @@ impl Actor {
                     if self.out.pipe_closed(){break}
                     let level=self.media.as_ref().and_then(|m|m.mic.as_ref())
                         .filter(|_|!self.call.muted()&&!self.cutoff.active())
-                        .map(|mic|((mic.level.load(Ordering::Relaxed)*100)/32768).min(100)).unwrap_or_default();
+                        .map(|mic|mic.level.load(Ordering::Relaxed)).unwrap_or_default();
                     if last_level!=level{last_level=level;self.out.send(Signal::Meter(level))}
                     self.check_audio().await;
                     self.recover_share().await;
@@ -1655,6 +1920,120 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_click_cannot_rejoin_after_leave_kick_or_transfer() {
+        let mut call = Call {
+            channel: "room".into(),
+            epoch: "old".into(),
+            ..Default::default()
+        };
+        assert!(call.can_retry_voice("old"));
+        call.connected = true;
+        assert!(!call.can_retry_voice("old"));
+        call.connected = false;
+        call.epoch = "new".into();
+        assert!(!call.can_retry_voice("old"));
+        assert!(!Call::default().can_retry_voice("old"));
+    }
+    #[test]
+    fn heartbeat_loss_requires_lease_validation() {
+        assert!(heartbeat_valid(&Ok(json!({"room":{}}))));
+        assert!(!heartbeat_valid(&Ok(json!({"removed":true}))));
+        assert!(!heartbeat_valid(&Err(
+            "Voice session is no longer active.".into()
+        )));
+        assert!(!heartbeat_valid(&Err("The room did not respond.".into())));
+    }
+    #[test]
+    fn temporary_resume_failures_are_bounded() {
+        let now = Instant::now();
+        let mut recovery = Recovery::default();
+        for _ in 0..3 {
+            assert!(recovery.retry_resume(now));
+            assert_eq!(recovery.resume.take(), Some(now + Duration::from_secs(1)));
+        }
+        assert!(!recovery.retry_resume(now));
+        assert!(recovery.resume.is_none());
+    }
+    #[tokio::test]
+    async fn actor_processes_safety_commands_without_a_membership_reply() {
+        let (pipe, _rx) = async_channel::bounded(32);
+        let (out, drainer) = Out::spawn(pipe, 1, Default::default());
+        let (_tx, auth) = watch::channel(String::new());
+        let (wire, _events) = wire::start(String::new(), auth, false);
+        let mut actor = Actor::new(
+            Default::default(),
+            wire,
+            "me".into(),
+            out,
+            None,
+            Default::default(),
+        );
+        actor.online = true;
+        actor.call.muted = false;
+        actor.join("a".into(), None);
+        assert!(actor.pending.is_some());
+        actor.command(Action::SafetyMute, 0).await;
+        assert!(actor.call.muted);
+        actor.incoming(Incoming::Down).await;
+        assert!(actor.pending.is_none());
+        assert!(!actor.out.in_call.load(Ordering::Acquire));
+        actor.call.dm = json!({"id":"dm","phase":"active"});
+        actor.resume = json!({"action":"resume","id":"dm","resumeToken":"token"});
+        actor.incoming(Incoming::Down).await;
+        assert!(actor.call.connecting);
+        assert!(actor.out.in_call.load(Ordering::Acquire));
+        actor.incoming(Incoming::Up).await;
+        assert!(matches!(
+            actor.pending.as_ref().map(|p| &p.intent),
+            Some(Intent::Resume)
+        ));
+        actor.recovery.deadline = Some(Instant::now());
+        actor.check_audio().await;
+        assert!(actor.pending.is_none());
+        assert!(!actor.call.active());
+        assert!(!actor.out.in_call.load(Ordering::Acquire));
+        actor.out.finish(drainer).await;
+    }
+    #[test]
+    fn repeated_disconnects_never_extend_the_call_deadline() {
+        let now = Instant::now();
+        let mut recovery = Recovery::default();
+        recovery.start(now);
+        recovery.start(now + Duration::from_secs(29));
+        assert!(!recovery.expired(now + Duration::from_secs(29)));
+        assert!(recovery.expired(now + Duration::from_secs(30)));
+    }
+    #[test]
+    fn dm_resume_only_for_active_calls_with_per_user_proof() {
+        let mut dm = json!({"id":"private","phase":"incoming","resumeToken":"token"});
+        assert!(direct_ticket(&dm).is_null());
+        dm["phase"] = json!("active");
+        assert_eq!(
+            direct_ticket(&dm),
+            json!({"action":"resume","id":"private","resumeToken":"token"})
+        );
+        dm["resumeToken"] = Value::Null;
+        assert!(direct_ticket(&dm).is_null());
+    }
+    #[test]
+    fn heartbeat_reconciles_effective_controls_only_for_the_current_epoch() {
+        let mut call = Call {
+            epoch: "one".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            voice_state(&call, true),
+            json!({"epoch":"one","muted":true,"deafened":false})
+        );
+        call.epoch = "two".into();
+        call.restricted = true;
+        call.silenced = true;
+        assert_eq!(
+            voice_state(&call, false),
+            json!({"epoch":"two","muted":true,"deafened":true})
+        );
+    }
     #[test]
     fn only_recover_transient_disconnects() {
         use DisconnectReason::*;
@@ -1723,6 +2102,67 @@ mod tests {
             Some(Some((Action::Share(broadcast::Command::Stop), 1)))
         ));
         assert!(matches!(queue.try_pop(), Some(Some((Action::Rpc(..), _)))));
+    }
+
+    #[test]
+    fn push_release_supersedes_a_queued_press_but_allows_a_fresh_press() {
+        let cutoff = crate::sound::Cutoff::default();
+        let q = CommandQueue::new(cutoff.clone());
+        let press = || Action::Controls {
+            muted: false,
+            deaf: false,
+            confirmed: false,
+        };
+        assert!(q.push(press(), 0).is_ok());
+        assert!(q.push(Action::SafetyMute, 0).is_ok());
+        assert!(cutoff.active());
+        assert!(matches!(q.try_pop(), Some(Some((Action::SafetyMute, _)))));
+        cutoff.release();
+        assert!(!cutoff.active());
+        assert!(q.try_pop().is_none());
+        assert!(q.push(press(), 0).is_ok());
+        assert!(matches!(
+            q.try_pop(),
+            Some(Some((Action::Controls { muted: false, .. }, _)))
+        ));
+    }
+
+    #[test]
+    fn leave_cancels_only_earlier_joins() {
+        let q = CommandQueue::new(Default::default());
+        assert!(q.push(Action::Join("old".into(), None), 0).is_ok());
+        assert!(q.push(Action::Leave, 0).is_ok());
+        assert!(matches!(q.try_pop(), Some(Some((Action::Leave, _)))));
+        assert!(q.try_pop().is_none());
+        assert!(q.push(Action::Leave, 0).is_ok());
+        assert!(q.push(Action::Join("new".into(), None), 0).is_ok());
+        assert!(matches!(q.try_pop(), Some(Some((Action::Leave, _)))));
+        assert!(matches!(q.try_pop(), Some(Some((Action::Join(id, _), _))) if id == "new"));
+    }
+
+    #[tokio::test]
+    async fn newer_snapshot_cannot_overtake_a_buffered_snapshot() {
+        // Current-thread runtime: don't yield to the drainer until both updates arrive.
+        let (pipe, rx) = async_channel::bounded(1);
+        let (out, drainer) = Out::spawn(pipe, 1, Default::default());
+        out.send(Signal::Meter(1));
+        out.send(Signal::Online(false));
+        out.send(Signal::Call(Call::default()));
+        out.send(Signal::Meter(2));
+        rx.try_recv().unwrap();
+        out.send(Signal::Online(true));
+        out.send(Signal::Call(Call {
+            connected: true,
+            ..Default::default()
+        }));
+        out.send(Signal::Meter(3));
+        assert!(rx.try_recv().is_err());
+        assert!(matches!(out.box_.begin_next(), Some(Signal::Online(true))));
+        assert!(matches!(out.box_.begin_next(), Some(Signal::Call(c)) if c.connected));
+        assert!(matches!(out.box_.begin_next(), Some(Signal::Meter(3))));
+        assert!(out.box_.begin_next().is_none());
+        out.close();
+        drainer.await.unwrap();
     }
 
     #[test]

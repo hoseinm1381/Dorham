@@ -360,7 +360,11 @@ impl Desktop {
         } else {
             140.
         };
-        let extra = if self.panel.back.is_some() { 48. } else { 0. };
+        let extra = if !self.panel.history.is_empty() {
+            48.
+        } else {
+            0.
+        };
         (self.viewport.height - px(inset + extra))
             .max(px(165.))
             .min(px(665.))
@@ -544,7 +548,7 @@ impl Desktop {
             .pb_4()
             .pt_1()
             .when(self.short_settings(), |d| d.gap_2().pb_1().pt_0());
-        if !wide && p.back.is_none() {
+        if !wide && p.history.is_empty() {
             page = page.child(
                 row()
                     .child(

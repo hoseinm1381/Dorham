@@ -36,7 +36,12 @@ export function MessageFinder({ conversation, server, channels, canPin, initial,
   }, [tab, conversation]);
 
   async function search(next?: Cursor) {
-    if (!next) criteria.current = { query: query.trim(), serverWide };
+    if (!next) {
+      criteria.current = { query: query.trim(), serverWide };
+      setResults([]);
+      setCursor(undefined);
+      setSearched(false);
+    }
     const chosen = criteria.current;
     const params = new URLSearchParams({ q: chosen.query });
     if (chosen.serverWide && server) params.set('server', server);

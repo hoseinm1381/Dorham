@@ -44,6 +44,7 @@ internal class AndroidAudioRouter(
     private var previousSpeaker = false
     private var audioFocus: AudioFocusRequest? = null
     private var routesRegistered = false
+    private var legacyRouteId: Int? = null
 
     private val routesCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) {
@@ -51,6 +52,7 @@ internal class AndroidAudioRouter(
         }
 
         override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) {
+            if (devices.any { it.id == legacyRouteId }) legacyRouteId = null
             onRoutesChanged()
         }
     }
@@ -111,7 +113,7 @@ internal class AndroidAudioRouter(
         val selected = if (Build.VERSION.SDK_INT >= 31) {
             audio.communicationDevice?.let { "route:${it.id}" } ?: "system"
         } else {
-            "system"
+            devices.firstOrNull { it.id == legacyRouteId }?.let { "route:${it.id}" } ?: "system"
         }
         return JSObject()
             .put("devices", rows)
@@ -128,6 +130,7 @@ internal class AndroidAudioRouter(
                 audio.stopBluetoothSco()
                 audio.isBluetoothScoOn = false
                 audio.isSpeakerphoneOn = false
+                legacyRouteId = null
             }
             return RouteSelectionResult.Applied
         }
@@ -155,12 +158,14 @@ internal class AndroidAudioRouter(
             if (isBluetooth) {
                 audio.startBluetoothSco()
             }
+            legacyRouteId = target.id
         }
         return RouteSelectionResult.Applied
     }
 
     @Suppress("DEPRECATION")
     fun release(restoreMode: Boolean) {
+        legacyRouteId = null
         val audio = audioManager()
         if (routesRegistered) {
             runCatching { audio.unregisterAudioDeviceCallback(routesCallback) }

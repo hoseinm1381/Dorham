@@ -139,7 +139,7 @@ func LoadConfigE() (Config, error) {
 		LivekitSecret:          env("LIVEKIT_API_SECRET", ""),
 		ScreenMaxBitrate:       envIntE("SCREEN_MAX_BITRATE", 1500000, false, &err),
 		ScreenMaxFrameRate:     envIntE("SCREEN_MAX_FRAME_RATE", 30, false, &err),
-		StandardShareSlots:     envIntE("STANDARD_SHARE_SLOTS", 3, false, &err),
+		StandardShareSlots:     envIntE("STANDARD_SHARE_SLOTS", 0, true, &err),
 		TrustedProxies:         envList("TRUSTED_PROXIES", ""),
 		GuestsEnabled:          env("GUESTS_ENABLED", "") != "false",
 		MaxGuests:              envIntE("MAX_GUESTS", 100, false, &err),

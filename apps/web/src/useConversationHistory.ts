@@ -69,6 +69,8 @@ export function useConversationHistory({
   const openedHistory = useRef('');
   const sequence = useRef<Record<string, number>>({});
   const synchronizing = useRef(new Set<string>());
+  // Live events can arrive after the server took a snapshot but before HTTP returns.
+  const observedSequence = useRef(0);
   const historyRequest = useRef<AbortController | null>(null);
   const historyRetry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const historyDetachedRef = useRef(false);
@@ -100,7 +102,7 @@ export function useConversationHistory({
     }, 5000);
   }
 
-  async function loadHistory(cv: string, older = false, around?: string) {
+  async function loadHistory(cv: string, older = false, around?: string, retries = 2): Promise<void> {
     if (older && historyRequest.current) return;
     setHistoryBusy(true);
     historyRequest.current?.abort();
@@ -123,6 +125,15 @@ export function useConversationHistory({
       if (currentRef.current !== cv || controller.signal.aborted) return;
       if (!Array.isArray(data.messages) || !Number.isSafeInteger(data.sequence)) {
         throw new Error('The server returned an invalid response.');
+      }
+      if (data.sequence < observedSequence.current) {
+        // Never restore deleted content or rewind the event cursor. Bound retries on busy channels.
+        if (retries > 0) {
+          historyRequest.current = null;
+          return await loadHistory(cv, older, around, retries - 1);
+        }
+        scheduleHistoryRetry(cv);
+        return;
       }
       if (!older || messagesRef.current.length + data.messages.length > 2000) {
         const detached = older || Boolean(around && data.hasNewer);
@@ -227,6 +238,7 @@ export function useConversationHistory({
 
   function applyEvent(event: ConversationEvent) {
     const cv = event.conversationId;
+    if (cv === currentRef.current) observedSequence.current = Math.max(observedSequence.current, event.sequence);
     const m = event.payload as Message;
     const created = event.kind === 'message' && m.sequence === event.sequence && !m.deleted;
 
@@ -321,6 +333,10 @@ export function useConversationHistory({
           return;
         }
         for (const event of result.events) applyEvent(event);
+        if (observedSequence.current > result.sequence) {
+          after = sequence.current[cv] || 0;
+          continue;
+        }
         if (!result.events.length || result.events.at(-1).sequence >= result.sequence) {
           setCachedView(false);
           return;
@@ -342,6 +358,7 @@ export function useConversationHistory({
   useEffect(() => {
     let disposed = false;
     const scope = storageScope();
+    observedSequence.current = 0;
     historyDetachedRef.current = false;
     setHistoryDetached(false);
     setTyping({});

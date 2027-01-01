@@ -864,6 +864,22 @@ fn preview_limit_and_clear_protect_other_accounts_origins_and_shared_artwork() {
 }
 
 #[test]
+fn expired_transfer_removes_only_its_encrypted_clip() {
+    let root = std::env::temp_dir().join(format!("DorhamTest-{}", Uuid::new_v4()));
+    let v = Vault::at(root.clone()).unwrap();
+    let mut stale = crate::transfer::Job::paste(&v, "room", b"old image").unwrap();
+    let fresh = crate::transfer::Job::paste(&v, "room", b"new image").unwrap();
+    stale.created = 0;
+    let old = stale.file.clone();
+    let new = fresh.file.clone();
+    let mut files = crate::files_ui::Files::default();
+    files.restore(vec![stale, fresh], Some(&v));
+    assert!(!old.exists());
+    assert_eq!(&**Vault::read_paste(&new).unwrap(), b"new image");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn profile_cache_budget_cannot_remove_session_or_offline_queue() {
     let root = std::env::temp_dir().join(format!("DorhamTest-{}", Uuid::new_v4()));
     let v = Vault::at(root.clone()).unwrap();

@@ -58,7 +58,7 @@ export function saveStorageSettings(value: typeof defaults) {
   });
 }
 function openStorage() {
-  database ??= new Promise((resolve, reject) => {
+  database ??= new Promise<IDBDatabase>((resolve, reject) => {
     const opening = indexedDB.open('dorham-local-content', 1);
     opening.onupgradeneeded = () => {
       const store = opening.result.createObjectStore('content', { keyPath: 'key' });
@@ -66,6 +66,9 @@ function openStorage() {
     };
     opening.onsuccess = () => resolve(opening.result);
     opening.onerror = () => reject(opening.error);
+  }).catch(cause => {
+    database = undefined;
+    throw cause;
   });
   return database;
 }
@@ -130,8 +133,11 @@ function keep<T>(scope: string, kind: Kind, id: string, data: T, bytes: number, 
   });
 }
 export function saveLocalSession<T>(scope: string, value: T) { return keep(scope, 'session', 'bootstrap', value, 0); }
+export function cachedHistory(value: OfflineHistory): OfflineHistory {
+  return { ...value, messages: value.messages.slice(-maxMessages), hasMore: value.hasMore || value.messages.length > maxMessages };
+}
 export function saveHistory(scope: string, conversation: string, value: OfflineHistory) {
-  const copy = { ...value, messages: value.messages.slice(-maxMessages) };
+  const copy = cachedHistory(value);
   return keep(scope, 'history', conversation, copy, new TextEncoder().encode(JSON.stringify(copy)).length, conversation);
 }
 export function saveMedia(scope: string, id: string, blob: Blob, conversation?: string, kind: MediaKind = 'file') {
@@ -150,6 +156,7 @@ export async function savedUploads(scope: string) {
   });
 }
 export function saveUpload<T>(scope: string, conversation: string, value: T) { return keep(scope, 'upload', conversation, value, 0, conversation); }
+export class OutboxStorageError extends Error {}
 export async function updateOutbox<T>(scope: string, update: (previous: T[]) => T[]) {
   let next: T[] = [];
   let error: unknown;
@@ -164,6 +171,8 @@ export async function updateOutbox<T>(scope: string, update: (previous: T[]) => 
         catch (cause) { error = cause; return; }
         store.put({ key: id, scope, kind: 'outbox', id: 'messages', data: next, bytes: 0, touched: Date.now() });
       };
+    }).catch(cause => {
+      throw new OutboxStorageError('Could not save the message on this device.', { cause });
     });
   });
   if (error) throw error;

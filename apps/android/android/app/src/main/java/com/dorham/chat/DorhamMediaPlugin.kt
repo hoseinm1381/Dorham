@@ -38,6 +38,7 @@ import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.VideoQuality
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -256,12 +257,29 @@ class DorhamMediaPlugin : Plugin() {
         }
     }
 
+    private fun canTransmit() = microphoneAvailable && !muted && !selfMuted() && !selfDeafened()
+
     private suspend fun applySfuMicrophone(live: Room) = microphoneLock.withLock {
         if (sfu !== live || !sfuReady) return@withLock
-        val enabled = microphoneAvailable && !muted && !selfMuted() && !selfDeafened()
+        val enabled = canTransmit()
+        if (!enabled) audioGate.muted = true
         try {
-            live.localParticipant.setMicrophoneEnabled(enabled)
+            val participant = live.localParticipant
+            // Read the publication directly. The derived participant flow can
+            // still report the previous value immediately after a toggle.
+            fun transmitting() = participant.trackPublications.values.any {
+                it.source == LiveTrack.Source.MICROPHONE && !it.muted && it.track != null
+            }
+            if (transmitting() != enabled) {
+                check(participant.setMicrophoneEnabled(enabled)) { "Microphone state change failed" }
+            }
+            check(transmitting() == enabled) { "Microphone state was not applied" }
+            if (sfu === live) audioGate.muted = !enabled || !canTransmit()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
+            if (sfu !== live) throw e
+            audioGate.muted = true
             if (!enabled) throw e
             Log.w(TAG, "Microphone enable failed, falling back to listen-only: ${e.message}")
             microphoneAvailable = false
@@ -381,6 +399,7 @@ class DorhamMediaPlugin : Plugin() {
         if (credentials != null) {
             joinSfu(credentials, joinGeneration, activeScope, recovering, call, ::onConnected)
         } else {
+            audioGate.muted = !canTransmit()
             mesh.start(microphoneAvailable, ::configureCapture)
             onConnected()
         }
@@ -411,7 +430,8 @@ class DorhamMediaPlugin : Plugin() {
         )
         sfu = live
 
-        activeScope.launch {
+        activeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var joined = false
             try {
                 launch { collectSfuEvents(live, joinGeneration) }
                 launch { pollSpeakingIndicators(live, joinGeneration) }
@@ -428,6 +448,7 @@ class DorhamMediaPlugin : Plugin() {
                 updateSubscriptions()
                 emitRoutes()
                 onConnected()
+                joined = true
 
                 launch {
                     while (sfu === live && generation == joinGeneration) {
@@ -440,13 +461,15 @@ class DorhamMediaPlugin : Plugin() {
                     }
                 }
             } catch (cancelled: CancellationException) {
+                if (!joined) call.reject("Voice connection was cancelled.")
                 throw cancelled
             } catch (e: Exception) {
                 Log.w(TAG, "SFU connection failed: ${e.message}")
                 if (sfu === live && generation == joinGeneration) {
                     release(stopService = !recovering)
                 }
-                call.reject("SFU connection failed: ${e.message}")
+                if (!joined) call.reject("SFU connection failed: ${e.message}")
+                else emit("voiceMediaDisconnected", JSONObject().put("terminal", true))
             }
         }
     }
@@ -603,7 +626,9 @@ class DorhamMediaPlugin : Plugin() {
         call.resolve()
     }
 
-    private fun updatePeers() {
+    private fun updatePeers(syncMicrophone: Boolean = true) {
+        val transmit = canTransmit()
+        if (sfu == null || !transmit) audioGate.muted = !transmit
         mesh.updatePeers()
         if (deafened || selfDeafened()) {
             if (speechPlayerInitialized) speechPlayer.stop()
@@ -612,22 +637,15 @@ class DorhamMediaPlugin : Plugin() {
         updateSubscriptions()
         VoiceService.instance?.details(language, callName, muted, deafened)
         sfu?.let { live ->
+            if (!syncMicrophone) return
             sessionScope?.launch {
                 try {
                     applySfuMicrophone(live)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     error(e.message ?: "Microphone state failed")
                 }
-                applyAllSfuVolumes(live)
-            }
-        }
-    }
-
-    private fun applyAllSfuVolumes(live: Room) {
-        live.remoteParticipants.values.forEach { participant ->
-            val userId = participant.identity?.value?.substringBefore(":") ?: ""
-            participant.trackPublications.values.forEach { pub ->
-                (pub.track as? RemoteAudioTrack)?.setVolume(sfuVolume(userId, pub.source))
             }
         }
     }
@@ -858,9 +876,26 @@ class DorhamMediaPlugin : Plugin() {
     fun setState(call: PluginCall) = ui(call) {
         muted = call.getBoolean("muted") ?: false
         deafened = call.getBoolean("deafened") ?: false
-        updatePeers()
-        sfu?.let(::applyAllSfuVolumes)
-        call.resolve()
+        updatePeers(syncMicrophone = false)
+        val live = sfu
+        if (live == null) {
+            call.resolve()
+            return@ui
+        }
+        val requestedMute = muted
+        val requestedDeafen = deafened
+        checkNotNull(sessionScope).launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                applySfuMicrophone(live)
+                check(sfu === live && sfuReady && requestedMute == muted && requestedDeafen == deafened) {
+                    "Voice state changed"
+                }
+                call.resolve()
+            } catch (e: Exception) {
+                call.reject(e.message ?: "Microphone state failed")
+                if (e is CancellationException) throw e
+            }
+        }
     }
 
     @PluginMethod
@@ -1115,6 +1150,7 @@ class DorhamMediaPlugin : Plugin() {
         if (videoViewsInitialized) videoViews.clear()
         watched.clear()
         streamJoins.clear()
+        volumes.clear()
         streamVolumes.clear()
         speakingStates.clear()
         fullscreenViewer.close()

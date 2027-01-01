@@ -293,6 +293,11 @@ func (a *App) registerCore() {
 	})
 	a.Route("POST", "/api/v1/servers/{id}/leave", true, func(r *Request) any { return s.LeaveServer(r.UID(), RID(r.Body), r.Param("id")) })
 	a.Route("POST", "/api/v1/dms/{id}/close", true, func(r *Request) any { return s.CloseDirectMessage(r.UID(), RID(r.Body), r.Param("id")) })
+	a.Route("GET", "/api/v1/users", true, func(r *Request) any {
+		after := r.Query("after")
+		Check(len(after) <= 128, 400, "VALIDATION", "Invalid directory cursor.")
+		return userDirectoryPage(a.DB, after)
+	})
 	a.Route("POST", "/api/v1/users/{id}/block", true, func(r *Request) any {
 		b := corePick(r.Body, "blocked", "requestId")
 		rid := RID(b)

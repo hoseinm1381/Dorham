@@ -4,6 +4,8 @@ import java.net.URI
 
 internal object NotificationPolicy {
     const val ALERT_GAP_MILLIS = 15000L
+    fun canDeliver(appEnabled: Boolean, permissionGranted: Boolean, channelBlocked: Boolean) =
+        appEnabled && permissionGranted && !channelBlocked
     private const val MAX_JS_SAFE_INTEGER = 9007199254740991.0
     private val IDENTIFIER_PATTERN = Regex("[a-zA-Z0-9_-]{1,80}")
 

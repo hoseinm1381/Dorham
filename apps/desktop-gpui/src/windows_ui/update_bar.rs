@@ -35,6 +35,7 @@ impl Restart {
 impl Desktop {
     pub(super) fn bar_restart_safe(&self) -> bool {
         self.me.is_some()
+            && super::native::main_in_foreground(&self.windows.guard)
             && self.updates_online()
             && !self.windows_busy()
             && !self.windows.guard.blocked()
@@ -216,6 +217,17 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Duration, Instant, Restart};
+    #[test]
+    fn hiding_the_main_window_discards_elapsed_countdown() {
+        let t = Instant::now();
+        let mut r = Restart::default();
+        assert!(!r.due(t, true));
+        r.cancel();
+        assert!(!r.due(t + Duration::from_secs(60), false));
+        assert!(r.seconds.is_none());
+        assert!(!r.due(t + Duration::from_secs(90), true));
+        assert_eq!(r.seconds, Some(30));
+    }
     #[test]
     fn safety_interruption_restarts_the_entire_countdown() {
         let mut r = Restart::default();

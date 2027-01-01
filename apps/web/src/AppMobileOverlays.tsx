@@ -1,3 +1,4 @@
+import { X } from 'lucide-react';
 import type { ComponentProps, MouseEvent, ReactNode } from 'react';
 import type { Channel, PublicUser, ServerMember, Share, VoiceMember, VoiceRoom } from '@dorham/contracts';
 import { AndroidDownloadStatus } from './AndroidDownloadStatus';
@@ -156,7 +157,7 @@ export function AppMobileOverlays({
                 ? 'you'
                 : membersOpen
                   ? 'members'
-                  : !serverId
+                  : !serverId && !mobileNav
                     ? 'messages'
                     : 'servers'
             }
@@ -258,7 +259,7 @@ export function AppMobileOverlays({
           aria-label={tr('Close navigation')}
           className="mobile-scrim"
           onClick={onCloseMobileNav}
-        />
+        >{compactWeb && <X size={19} />}</button>
       )}
     </>
   );

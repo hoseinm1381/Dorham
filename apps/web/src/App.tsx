@@ -163,6 +163,25 @@ export function App() {
     members, membersServer, refresh, refreshMemberState, logout,
   } = auth;
   const userId = snapshot?.me.id;
+  const phoneRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const root = phoneRoot.current;
+    if (!compactWeb || !viewport || !root) return;
+    const fit = () => {
+      const keyboard = viewport.scale === 1 && innerHeight - viewport.height > 100;
+      root.toggleAttribute('data-keyboard', keyboard);
+      if (keyboard) root.style.setProperty('--phone-height', viewport.height + 'px');
+      else root.style.removeProperty('--phone-height');
+    };
+    fit();
+    viewport.addEventListener('resize', fit);
+    return () => {
+      viewport.removeEventListener('resize', fit);
+      root.removeAttribute('data-keyboard');
+      root.style.removeProperty('--phone-height');
+    };
+  }, [compactWeb, userId]);
   useAndroidNotifications(userId, language);
 
   const viewerChatOpen = android ? Boolean(conversationId) && (androidChatOpen ?? false) : chatOpen;
@@ -229,7 +248,8 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const direct = useDirectCall(error);
+  const inputMuted = useRef<() => boolean>(() => true);
+  const direct = useDirectCall(error, () => inputMuted.current());
   const directActive = direct.call?.phase === 'active';
   const shareSetupFlagRef = useRef(false);
 
@@ -317,8 +337,9 @@ export function App() {
     error,
     setToast,
     () => (deafenedRef.current ? currentVoiceKey : ''),
-    () => changingDeafen.current || Boolean(room && (audioTesting || listenOnly)),
+    () => changingDeafen.current || audioTesting || Boolean(room && listenOnly),
   );
+  inputMuted.current = voiceInput.isMuted;
   const muted = voiceInput.muted || audioTesting || listenOnly;
 
   const activeServer = snapshot?.servers.find(s => s.id === serverId);
@@ -454,6 +475,7 @@ export function App() {
     android,
     authReady,
     userId,
+    refresh,
     snapshotRef,
     setIncomingShare,
     setServerId,
@@ -550,7 +572,7 @@ export function App() {
 
   const conversationServer = snapshot.channels.find(channel => channel.conversationId === conversationId)?.serverId || '';
   const onlineCount = serverId ? members.filter(member => online.has(member.user.id)).length : online.size;
-  const voiceStatusLabel = tr(listenOnly ? 'Listening only' : voiceStatus || 'Connecting media…');
+  const voiceStatusLabel = tr(listenOnly && realtime.healthy ? 'Listening only' : voiceStatus || 'Connecting media…');
   const micHelp = room && micBlock ? <MicrophoneHelpButton open={voice.openMicrophoneHelp} /> : null;
   const canModerateSoundboard = Boolean(voiceChannel?.permissions.moderate);
   const soundboardAvailable = features.soundboard && showSoundboard(features.catalog, voiceChannel?.serverId, canModerateSoundboard, features.grants.soundboardPlus !== undefined);
@@ -616,7 +638,7 @@ export function App() {
   const liveMetrics = voice.ownShare && (
     <ScreenMetrics stats={stats} requested={screenSummary(voice.screenPreferences, snapshot.screenPolicy, voice.ownShare)} sound={Boolean(voice.ownShare.includeAudio && localScreen?.audioScope !== 'none')} still={Boolean(room?.sharePreviews && voice.shareStill)} />
   );
-  const transfersBusy = sending || outbox.rows.length > 0 || transfers.some(row => row.state === 'active') || downloads.some(job => ['waiting', 'downloading'].includes(job.state));
+  const transfersBusy = sending || outbox.rows.some(row => !row.state) || transfers.some(row => row.state === 'active') || downloads.some(job => ['waiting', 'downloading'].includes(job.state));
   const layoutClass = android
     ? (mobileLayout === 'landscape' ? 'android-mobile android-landscape' : 'android-mobile')
     : compactWeb ? (mobileLayout === 'landscape' ? 'phone-web phone-web-landscape' : 'phone-web') : '';
@@ -639,12 +661,13 @@ export function App() {
       <FeatureContext.Provider value={features}>
         <GamesProvider gameAudioSilenced={deafened || audioTesting || Boolean(self?.serverDeafened)} me={snapshot.me} room={room} serverId={voiceChannel?.serverId || null} socket={socket.current}>
           <div
+            ref={phoneRoot}
             className={`app ${isDiscord ? 'discord-ui' : 'legacy-ui'} ${layoutClass} ${mobileNav ? 'nav-open' : ''} ${membersCollapsed ? 'members-collapsed' : ''}`}
             data-onboarding={recoveryPending || (!snapshot.me.guest && !features.featuresReady) ? 'pending' : 'ready'}
           >
             <AppNavigation
               snapshot={snapshot} isDiscord={isDiscord} android={android} compact={compact} compactWeb={compactWeb}
-              mobileNav={mobileNav} connected={connected} serverId={serverId} conversationId={conversationId}
+              mobileNav={mobileNav} connected={connected} healthy={realtime.healthy} serverId={serverId} conversationId={conversationId}
               activeServer={activeServer} recentDMs={recentDMs} online={online} room={room} voiceChannel={voiceChannel}
               voiceBusy={voice.voiceBusy} voiceStarts={voiceStarts} voiceStatusLabel={voiceStatusLabel} micBlock={micBlock}
               micHelp={micHelp} ownShare={voice.ownShare} shareLabel={shareLabel} sharingBusy={voice.sharingBusy}
@@ -669,8 +692,9 @@ export function App() {
 
             <main className={`main ${voice.callOpen ? (isDiscord ? 'dedicated-call-view call-tiles-view' : 'dedicated-call-view') : ''} ${voice.callOpen && viewerChatOpen ? 'dedicated-call-chat' : ''} ${viewerOpen ? 'stream-viewer-active' : ''} ${viewerOpen && viewerChatOpen ? 'chat-drawer-open' : ''}`}>
               <AppTopbar
+                compactWeb={compactWeb}
                 snapshot={snapshot} isDiscord={isDiscord} compact={compact} mobileNav={mobileNav} voiceActive={voiceActive}
-                conversationId={conversationId} activeChannel={activeChannel} activeDM={activeDM} connected={connected}
+                conversationId={conversationId} activeChannel={activeChannel} activeDM={activeDM} connected={realtime.healthy}
                 online={online} inCall={inCall || Boolean(direct.call) || voice.voiceBusy} transfersBusy={transfersBusy}
                 membersCollapsed={membersCollapsed} unread={unread} pingSelf={pingFor(snapshot.me)}
                 onToggleMobileNav={() => setMobileNav(value => !value)} onOpenCenter={setCenter} onOpenFinder={setMessageFinder}
@@ -684,6 +708,8 @@ export function App() {
                   <ActivityCenter
                     page={center} select={setCenter} close={() => setCenter(undefined)} snapshot={snapshot}
                     current={conversationId} flag={flag}
+                    failedMessages={outbox.rows.filter(row => row.state === 'failed')}
+                    dismissMessage={id => { void outbox.remove(id).catch(error); }}
                     settings={() => { setCenter(undefined); setModal('settings'); }}
                     diagnostics={() => { setCenter(undefined); setModal('diagnostics'); }}
                     person={user => { setCenter(undefined); setProfile(user); }}
@@ -711,7 +737,7 @@ export function App() {
                   else void run(async () => { await refresh(); setToast('The call changed on your other device. Try again.'); });
                 }}
               />
-              {(compactWeb && room && !viewerOpen) || (directActive && direct.ready && !direct.audioBlocked && !direct.micBlock)
+              {(compactWeb && room && !viewerOpen) || (directActive && direct.ready && !direct.reconnecting && !direct.audioBlocked && !direct.micBlock)
                 ? <CallStrip />
                 : <DirectCallBanner direct={direct} socket={socket.current} muted={voiceInput.muted} toggle={voiceInput.toggle} run={run} microphoneHelp={voice.openMicrophoneHelp} />}
 
@@ -779,6 +805,7 @@ export function App() {
                     cancel={id => { void outbox.remove(id).catch(error); }} retry={id => { void outbox.retry(id).catch(error); }}
                   />
                   <MessageComposer
+                    compactWeb={compactWeb}
                     key={conversationId} me={snapshot.me} conversationId={conversationId} activeChannel={activeChannel}
                     activeDM={activeDM} incomingShare={incomingShare}
                     clearShare={id => { dismissAndroidShare(id); setIncomingShare(v => (v?.id === id ? undefined : v)); }}
@@ -836,7 +863,7 @@ export function App() {
               onOpenShareSetup={() => voice.setShareSetup(true)} onDisconnectVoice={() => { void run(() => media.current!.leave()); }}
               onToggleMobileNav={() => { setMembersOpen(false); setMobileNav(value => !value); }}
               onCloseMobileNav={() => setMobileNav(false)}
-              onSelectHome={() => { setServerId(null); selectConversation(null); setMembersOpen(false); setMobileNav(false); }}
+              onSelectHome={() => { setServerId(null); selectConversation(null); setMembersOpen(false); setMobileNav(compactWeb && snapshot.dms.length > 0); }}
               onOpenMembers={() => { setMobileNav(false); setMembersOpen(true); }}
               onCloseMembers={() => { moderation.closeMenu(); setMembersOpen(false); }}
               onOpenSettings={() => { setMobileNav(false); setMembersOpen(false); setModal('settings'); }}

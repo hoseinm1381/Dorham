@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { completeRecovery } from './recovery-helper';
+import release from '../../package.json' with { type: 'json' };
 
 test.use({ trace: 'off', launchOptions: { args: ['--disable-gpu', '--renderer-process-limit=2', '--autoplay-policy=no-user-gesture-required'] } });
 test('channel tags offer Persian search, notify the recipient once, and open the right channel', async ({ browser, request }) => {
@@ -13,6 +14,9 @@ test('channel tags offer Persian search, notify the recipient once, and open the
   await api(target, '/invites/join', { code: invite.code });
   const bootstrap = await api(sender, '/bootstrap', undefined, 'GET'), chat = bootstrap.channels.find((c: any) => c.kind === 'text');
   const a = await browser.newContext(), b = await browser.newContext(), page = await a.newPage(), other = await b.newPage();
+  for (const p of [page, other]) {
+    await p.addInitScript(version => localStorage.setItem('dorham.whats-new-seen', version), release.version);
+  }
   async function login(p: Page, u: any) { await p.goto('/'); await p.getByLabel('Username', { exact: true }).fill(u.user.username); await p.getByLabel('Password', { exact: true }).fill(password); await p.getByRole('button', { name: 'Let’s get you in', exact: true }).click(); await completeRecovery(p); await p.getByRole('button', { name: 'Open Tag lab', exact: true }).click(); }
   try {
     page.setDefaultTimeout(15000); other.setDefaultTimeout(15000);
@@ -28,7 +32,7 @@ test('channel tags offer Persian search, notify the recipient once, and open the
     await expect.poll(() => other.evaluate(() => (window as any).__messageCues)).toBe(1);
     await other.screenshot({ path: 'artifacts/evidence/v107-mention-notification.png' });
     await notice.getByRole('button', { name: 'Tagger mentioned you in #general', exact: true }).click();
-    await expect(other.locator('.channel-item.selected')).toContainText('general'); await expect(other.locator('.message.mentioned .message-mention.self')).toHaveText('@' + target.user.username); await expect(notice).toHaveCount(0);
+    await expect(other.locator('.discord-channel-row.selected')).toContainText('general'); await expect(other.locator('.message.mentioned .message-mention.self')).toHaveText('@' + target.user.username); await expect(notice).toHaveCount(0);
     const history = await api(sender, `/conversations/${chat.conversationId}/messages`, undefined, 'GET'), message = history.messages[0];
     await api(sender, `/messages/${message.id}`, { content: `Edited @${target.user.username}` }, 'PATCH'); await expect(other.getByTestId('message')).toContainText('Edited');
     await api(sender, `/messages/${message.id}`, { emoji: '👍' }, 'PATCH'); await expect(other.locator('.reactions')).toContainText('1'); expect(await notice.count()).toBe(0); expect(await other.evaluate(() => (window as any).__messageCues)).toBe(1);
@@ -55,6 +59,7 @@ test('channel tags offer Persian search, notify the recipient once, and open the
 test('final mention smoke uses one browser and a real API sender under limited memory', async ({ page, request }) => {
   const suffix = Date.now().toString().slice(-8), password = 'mention-smoke-fixture';
   async function account(name: string, displayName: string) { const r = await request.post('/api/v1/auth/register', { headers: { 'X-Dorham-Native': '1' }, data: { username: name + suffix, displayName, password, requestId: randomUUID() } }); expect(r.status()).toBe(201); return r.json(); }
+  await page.addInitScript(version => localStorage.setItem('dorham.whats-new-seen', version), release.version);
   const sender = await account('smoke_sender', 'علی'), target = await account('smoke_target', 'Recipient');
   async function api(u: any, path: string, body?: any, method = 'POST') { const r = await request.fetch('/api/v1' + path, { method, headers: { Authorization: 'Bearer ' + u.accessToken }, data: body === undefined ? undefined : { requestId: randomUUID(), ...body } }); expect(r.ok(), await r.text()).toBe(true); return r.json(); }
   const server = await api(sender, '/servers', { name: 'Final tag lab' }), invite = await api(sender, `/servers/${server.id}/invites`, {}); await api(target, '/invites/join', { code: invite.code });

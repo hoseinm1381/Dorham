@@ -64,6 +64,30 @@ func (m *Media) reader(id string) func() {
 		}
 	}
 }
+
+// Reserve budget and retire old files in one transaction. Physical deletion
+// must wait for commit, including when there are too few eligible files.
+func (m *Media) retireForBudget(tx *DB, needed int64) {
+	if needed <= 0 {
+		return
+	}
+	for _, row := range tx.All("SELECT id,size FROM attachments WHERE state='ready' ORDER BY CASE WHEN expires_at<=? THEN 0 ELSE 1 END,created_at,id LIMIT 100", Now()) {
+		id := Str(row, "id")
+		m.mu.Lock()
+		active := m.writers[id] || m.readers[id] > 0
+		m.mu.Unlock()
+		if active || !mediaUUID.MatchString(id) {
+			continue
+		}
+		tx.Run("UPDATE attachments SET state='unavailable' WHERE id=?", id)
+		needed -= Num(row, "size")
+		if needed <= 0 {
+			return
+		}
+	}
+	Fail(507, "UPLOAD_STORAGE", "File storage has insufficient free space.")
+}
+
 func (m *Media) registerAttachments() {
 	a := m.a
 	a.Route("POST", "/api/v1/attachments", true, func(r *Request) any {
@@ -88,9 +112,9 @@ func (m *Media) registerAttachments() {
 			}
 		}
 		Check(valid, 400, "VALIDATION", "Invalid attachment metadata.")
-		m.cleanupAttachments(size)
 		storage := m.storage()
-		return a.DB.Tx(func(tx *DB) any {
+		reserved := false
+		result := a.DB.Tx(func(tx *DB) any {
 			a.Service.Conversation(tx, r.UID(), cid, true)
 			old := tx.One("SELECT * FROM attachments WHERE user_id=? AND request_id=?", r.UID(), rid)
 			if old != nil {
@@ -106,7 +130,8 @@ func (m *Media) registerAttachments() {
 			Check(Num(tx.One("SELECT COUNT(*) AS count FROM attachment_usage WHERE user_id=? AND created_at>?", r.UID(), Now()-86400000), "count") < 200, 429, "UPLOAD_COUNT", "At most 200 uploads are allowed per day.")
 			pending := Num(tx.One("SELECT COALESCE(SUM(size),0) AS bytes FROM attachments WHERE state='reserved'"), "bytes")
 			allocated := Num(tx.One("SELECT COALESCE(SUM(size),0) AS bytes FROM attachments WHERE state IN ('reserved','ready')"), "bytes")
-			Check(allocated+size <= Num(storage, "budget") && Num(storage, "freeBytes")-pending-size >= Num(storage, "reserveBytes"), 507, "UPLOAD_STORAGE", "File storage has insufficient free space.")
+			Check(Num(storage, "freeBytes")-pending-size >= Num(storage, "reserveBytes"), 507, "UPLOAD_STORAGE", "File storage has insufficient free space.")
+			m.retireForBudget(tx, allocated+size-Num(storage, "budget"))
 			id, now := ID(), Now()
 			expires := now + mediaRetention(size)
 			resumeUntil := int64(0)
@@ -115,8 +140,13 @@ func (m *Media) registerAttachments() {
 			}
 			tx.Run("INSERT INTO attachments(id,user_id,conversation_id,request_id,name,size,state,created_at,expires_at,resume_until) VALUES(?,?,?,?,?,?,?,?,?,?)", id, r.UID(), cid, rid, name, size, "reserved", now, expires, resumeUntil)
 			tx.Run("INSERT INTO attachment_usage(id,user_id,bytes,created_at) VALUES(?,?,?,?)", id, r.UID(), size, now)
+			reserved = true
 			return M{"id": id, "state": "reserved", "expiresAt": expires, "resumable": resumeUntil > 0}
 		})
+		if reserved {
+			m.cleanupAttachments(0)
+		}
+		return result
 	})
 	a.Route("POST", "/api/v1/attachments/{id}/content", true, func(r *Request) any {
 		id := mediaID(r.Param("id"))

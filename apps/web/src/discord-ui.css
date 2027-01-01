@@ -455,7 +455,11 @@ html[dir="rtl"] .discord-rail-pill {
 .discord-context-menu {
   position: fixed;
   z-index: 400;
-  min-width: 196px;
+  width: min(280px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   padding: 6px;
   border-radius: 8px;
   background: var(--dc-floating);
@@ -483,6 +487,7 @@ html[dir="rtl"] .discord-rail-pill {
   color: var(--dc-text-secondary);
   text-align: start;
 }
+.discord-context-menu > button:focus-visible,
 .discord-context-menu > button:hover {
   background: var(--dc-blurple);
   color: #fff;
@@ -500,6 +505,8 @@ html[dir="rtl"] .discord-rail-pill {
   padding: 4px;
 }
 .discord-folder-form input {
+  min-width: 0;
+  flex: 1;
   padding: 6px 8px;
   font-size: 12px;
 }
@@ -1935,7 +1942,7 @@ form.channel-form.category-add-form {
   display: none;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 740px) {
   :root[data-ui="discord"] .app,
   :root[data-ui="discord"] .app.members-collapsed {
     grid-template-columns: minmax(0, 1fr);
@@ -2283,6 +2290,11 @@ form.channel-form.category-add-form {
   font-size: 11px;
   font-weight: 600;
   color: var(--dc-text-muted);
+}
+.discord-mobile-nav button.active svg {
+  background: color-mix(in srgb, var(--dc-blurple) 24%, transparent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--dc-blurple) 24%, transparent);
+  border-radius: 6px;
 }
 .discord-mobile-nav button.active {
   color: var(--dc-text);

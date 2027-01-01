@@ -65,13 +65,15 @@ class DorhamNotificationService : Service() {
             }
         }
 
-        fun permitted(context: Context): Boolean =
-            context.getSystemService(NotificationManager::class.java).areNotificationsEnabled() &&
-                (
-                    Build.VERSION.SDK_INT < 33 ||
-                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                        PackageManager.PERMISSION_GRANTED
-                    )
+        fun permitted(context: Context): Boolean {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            return NotificationPolicy.canDeliver(
+                manager.areNotificationsEnabled(),
+                Build.VERSION.SDK_INT < 33 ||
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+                manager.getNotificationChannel(MESSAGES_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE,
+            )
+        }
 
         fun reset(context: Context) {
             NotificationStore(context).clear()
@@ -119,7 +121,11 @@ class DorhamNotificationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop-alerts") {
-            reset(this)
+            synchronized(NotificationStore.guard) {
+                runCatching { NotificationUnregisterJob.schedule(this, store) }
+                    .onFailure { Log.w(TAG, "Unable to schedule notification removal") }
+                reset(this)
+            }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -331,8 +337,13 @@ class DorhamNotificationService : Service() {
                         val conversation = item.getString("conversationId")
                         require(NotificationPolicy.identifier(id) && NotificationPolicy.identifier(conversation))
                         if (!isCurrentSession() || !store.prefs.getBoolean("enabled", false)) return
+                        if (!permitted(this)) {
+                            status = "permission"
+                            stopSelf()
+                            return
+                        }
                         if (id !in store.handled()) {
-                            if (!appVisible && permitted(this)) {
+                            if (!appVisible) {
                                 synchronized(NotificationStore.guard) {
                                     if (store.reserveChatAlert(conversation, System.currentTimeMillis())) {
                                         showMessage(conversation, origin)

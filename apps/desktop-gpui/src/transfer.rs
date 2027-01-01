@@ -65,6 +65,28 @@ pub struct Endpoint {
     auth: watch::Receiver<String>,
     renew: std::sync::mpsc::Sender<worker::Command>,
 }
+#[derive(Debug)]
+struct TemporaryTransfer;
+impl std::fmt::Display for TemporaryTransfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Transfer interrupted. Resume when your connection returns.")
+    }
+}
+impl std::error::Error for TemporaryTransfer {}
+
+fn retry_offset(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500..=599)
+}
+
+#[test]
+fn offset_retries_only_temporary_http_errors() {
+    for status in [408, 425, 429, 500, 502, 503, 504] {
+        assert!(retry_offset(status));
+    }
+    for status in [400, 401, 403, 404, 409, 410, 413] {
+        assert!(!retry_offset(status));
+    }
+}
 fn remote_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
@@ -121,6 +143,37 @@ pub fn run(f: impl std::future::Future<Output = ()> + Send + 'static) {
                 .unwrap()
         })
         .spawn(f);
+}
+// Progress samples can be coalesced, but a completion is what releases the
+// corresponding UI slot. Wait asynchronously if the consumer is saturated.
+pub async fn complete(pipe: &async_channel::Sender<worker::Event>, event: worker::Event) {
+    let _ = pipe.send(event).await;
+}
+
+#[test]
+fn terminal_events_survive_a_saturated_ui_pipe() {
+    use futures_util::FutureExt;
+    use worker::Event;
+    let (pipe, events) = async_channel::bounded(1);
+    for event in [
+        Event::Transfer(Job::new(
+            "room",
+            PathBuf::new(),
+            "a.png",
+            1,
+            String::new(),
+            false,
+        )),
+        Event::Pasted("owner".into(), "room".into(), Err("failed".into())),
+        Event::Result("photo".into(), Ok(Value::Null)),
+    ] {
+        assert!(pipe.try_send(Event::Offline).is_ok());
+        let mut pending = std::pin::pin!(complete(&pipe, event));
+        assert!(pending.as_mut().now_or_never().is_none());
+        assert!(matches!(events.try_recv(), Ok(Event::Offline)));
+        assert_eq!(pending.as_mut().now_or_never(), Some(()));
+        assert!(events.try_recv().is_ok());
+    }
 }
 impl Endpoint {
     pub(crate) fn asset_client(&self) -> reqwest::Client {
@@ -188,13 +241,14 @@ impl Endpoint {
                 .request(method.clone(), format!("{}/api/v1{path}", self.origin))
                 .bearer_auth(&token)
                 .header("X-Dorham-Native", "1");
-            let response = build(request).send().await.map_err(|_| {
-                anyhow::anyhow!("Transfer interrupted. Resume when your connection returns.")
-            })?;
+            let response = build(request).send().await.map_err(|_| TemporaryTransfer)?;
             if response.status().is_success() {
                 return Ok(response);
             }
             let status = response.status().as_u16();
+            if path.ends_with("/transfer") && retry_offset(status) {
+                return Err(TemporaryTransfer.into());
+            }
             let reason = response.json::<Value>().await.unwrap_or_default();
             if status == 401 && reason["error"]["code"] == "UNAUTHENTICATED" && attempt == 0 {
                 if auth.borrow().as_str() == token {
@@ -227,6 +281,24 @@ impl Endpoint {
         .json()
         .await
         .context("The server returned an incomplete transfer response.")
+    }
+    async fn upload_position(&self, path: &str) -> Result<Value> {
+        for delay in [650, 1300, 2600, 0] {
+            let read = async {
+                self.response(Method::GET, path, |r| r)
+                    .await?
+                    .json::<Value>()
+                    .await
+                    .map_err(|_| anyhow::Error::new(TemporaryTransfer))
+            };
+            match read.await {
+                Err(error) if delay != 0 && error.is::<TemporaryTransfer>() => {
+                    sleep(Duration::from_millis(delay)).await;
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
     }
     pub async fn bytes(&self, path: &str, max: usize) -> Result<Vec<u8>> {
         let mut r = self.response(Method::GET, path, |r| r).await?;
@@ -356,6 +428,17 @@ impl Job {
             .file
             .with_file_name(format!(".dorham-{}.part", self.key)))
     }
+    pub fn discard_partial(&self) -> Result<()> {
+        let path = self.partial()?;
+        if self.started
+            && path.is_absolute()
+            && path.exists()
+            && path.symlink_metadata()?.file_type().is_file()
+        {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
     async fn reserve(&mut self, net: &Endpoint) -> Result<()> {
         if !self.remote.is_empty() {
             ensure!(remote_id(&self.remote), "Invalid attachment identifier.");
@@ -421,9 +504,12 @@ impl Job {
             if *stop.borrow() != Intent::Run {
                 return Ok(());
             }
-            let progress = net
-                .json(Method::GET, &format!("{path}/transfer"), None)
-                .await?;
+            let position = format!("{path}/transfer");
+            let progress = tokio::select! {
+                biased;
+                _ = stop.changed() => return Ok(()),
+                result = net.upload_position(&position) => result?,
+            };
             self.done = progress["offset"]
                 .as_u64()
                 .filter(|n| *n <= self.size)
@@ -625,10 +711,7 @@ impl Job {
     }
     async fn cancel(&mut self, net: &Endpoint) -> Result<()> {
         if self.download {
-            let f = self.partial()?;
-            if self.started && f.exists() && f.symlink_metadata()?.file_type().is_file() {
-                fs::remove_file(f)?
-            }
+            self.discard_partial()?;
         } else if self.started {
             if self.remote.is_empty() {
                 ensure!(

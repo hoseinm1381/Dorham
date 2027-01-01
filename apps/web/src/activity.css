@@ -41,7 +41,7 @@ dialog .call-strip {margin-block:5px 10px;border-radius:12px}
 .strip-title strong,.call-strip .strip-leave {background:#c53049;color:white}
 .strip-title strong {font-size:10px;border-radius:4px;padding:2px 4px}
 .call-strip [aria-pressed=true] {color:#ed677a}
-@media(max-width:600px){
+@media(max-width:740px){
   .activity-shell {padding:12px;gap:8px;max-height:90dvh}
   .activity-shell nav button {flex-direction:column;gap:3px;font-size:12px;padding:6px 1px}
   .activity-shell input,.activity-shell select {font-size:16px}

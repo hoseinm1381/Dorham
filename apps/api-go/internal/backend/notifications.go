@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Notification credentials grant only generic DM/mention delivery and acknowledgement.
+// Notification credentials grant only generic DM/mention delivery, acknowledgement and self-revocation.
 // They never authenticate normal API actions or carry message contents.
 type Notifications struct {
 	a       *App
@@ -138,6 +138,17 @@ func (n *Notifications) register() {
 		for _, device := range devices {
 			n.signal(Str(device, "id"))
 		}
+		return M{"success": true}
+	})
+	a.Route("POST", "/api/v1/notifications/unregister", false, func(r *Request) any {
+		var id string
+		a.DB.Tx(func(tx *DB) any {
+			// A delayed Android stop must never revoke a replacement registration.
+			id = Str(n.device(tx, r.R), "id")
+			tx.Run("DELETE FROM notification_devices WHERE id=?", id)
+			return nil
+		})
+		n.signal(id)
 		return M{"success": true}
 	})
 	a.Route("POST", "/api/v1/notifications/poll", false, func(r *Request) any {

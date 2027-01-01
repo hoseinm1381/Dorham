@@ -115,3 +115,204 @@
   border-inline-start:1px solid #ffffff20;
 }
 .phone-web-landscape .chat-drawer-open>.composer-wrap { grid-area:6 / 2; min-width:0; padding-inline:8px; }
+
+/* Phone browser layout. Native Android has its own call bar and insets. */
+:root .app.phone-web {
+  height: var(--phone-height, 100dvh);
+  padding-block: 0;
+}
+:root .app.phone-web[data-keyboard] { height: var(--phone-height); }
+:root[data-ui] .app.phone-web[data-keyboard]:not(:has(.mobile-watch)) > .discord-mobile-nav { display: none; }
+:root .app.phone-web .topbar {
+  min-height: 52px;
+  height: 52px;
+  gap: 5px;
+  padding-inline: 5px;
+}
+:root .app.phone-web .topbar > strong {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: start;
+}
+:root .app.phone-web .topbar :is(.topbar-symbol,.topbar-description,.topbar-divider) { display:none; }
+:root .app.phone-web .topbar-actions { gap: 0; }
+:root .app.phone-web .topbar .icon-button { min-width: 44px; min-height: 44px; }
+.phone-web .phone-extra {
+  box-sizing:border-box;
+  position: fixed;
+  inset: auto;
+  inset-block-start: calc(env(safe-area-inset-top) + 52px);
+  inset-inline-end: 8px;
+  margin: 0;
+  padding: 6px;
+  width: min(268px, calc(100vw - 16px));
+  max-height: calc(100dvh - 76px);
+  overflow: auto;
+  border-radius: 15px;
+  background: var(--theme-side, #1a1b22);
+  border: 1px solid var(--line,#ffffff20);
+  color: inherit;
+  box-shadow: 0 12px 40px #0006;
+}
+.phone-web .phone-extra::backdrop { background: #08091355; }
+.phone-web .phone-extra > button,
+.phone-web .phone-extra .release-trigger,
+.phone-web .phone-extra .connection-pill {
+  display:flex;
+  align-items:center;
+  justify-content:flex-start;
+  width:100%;
+  gap:12px;
+  padding-inline:12px;
+  min-height:46px;
+  font-size:14px;
+  background:transparent;
+  border:0;
+}
+.phone-web .phone-extra .release-trigger span { display:inline; }
+.phone-web .phone-extra .release-actions { display:block; width:100%; }
+.phone-web .phone-extra .release-menu { position:static; width:100%; min-width:0; box-shadow:none; }
+:root .app.phone-web .phone-extra .connection-pill { display:flex; border-top:1px solid var(--line,#ffffff16); font-size:12px; }
+.phone-web .phone-extra > button:active { background:#8089ab25; }
+:root[data-ui] .app.phone-web.nav-open > .mobile-scrim {
+  display:flex;
+  align-items:flex-start;
+  justify-content:flex-end;
+  padding:calc(15px + env(safe-area-inset-top)) 12px;
+  color:white;
+}
+:root .app.phone-web.nav-open > .sidebar { width:min(315px, calc(100vw - 118px)); }
+:root .app.phone-web .sidebar .nav-item { min-height:44px; font-size:15px; }
+:root .app.phone-web .sidebar .section-label { min-height:40px; }
+:root .app.phone-web .discord-friends-toolbar { flex-wrap:wrap; gap:12px; border:0; }
+:root .app.phone-web .discord-friends-tabs {
+  flex:1 0 100%;
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  border-radius:13px;
+  padding:4px;
+  background:var(--theme-side,#16171c);
+}
+:root .app.phone-web .discord-friends-tabs button {
+  min-height:40px;
+  justify-content:center;
+  padding-inline:4px;
+  border-radius:10px;
+  font-size:14px;
+}
+:root .app.phone-web .discord-friends-toolbar .discord-add-btn {
+  width:100%;
+  justify-content:center;
+  min-height:44px;
+  font-size:14px;
+  border-radius:12px;
+  background:var(--dc-blurple,#565ce4);
+}
+:root .app.phone-web .discord-friends-search-wrap { margin-block: 3px 12px; }
+:root .app.phone-web .discord-search-field input { font-size:16px; }
+:root .app.phone-web .composer-wrap { padding:6px 8px 8px; }
+:root .app.phone-web .composer-wrap[data-tools=false] .upload-tools:not(:has(.upload-restriction)),
+:root .app.phone-web .composer-wrap[data-tools=false] .tts-controls:not(:has(small)),
+:root .app.phone-web .upload-attach,
+:root .app.phone-web .upload-drop-hint,
+:root .app.phone-web .composer-footer { display:none; }
+:root .app.phone-web .composer {
+  padding:3px;
+  gap:0;
+  border-radius:22px;
+  align-items:center;
+}
+:root .app.phone-web .composer textarea {
+  min-width:0;
+  font-size:16px;
+  padding-inline:4px;
+  max-height:min(28dvh,130px);
+}
+:root .app.phone-web .composer :is(.composer-attach,.phone-tools,.send-button) {
+  display:grid;
+  place-items:center;
+  flex:0 0 40px;
+  min-width:40px;
+  height:40px;
+  padding:0;
+  border-radius:50%;
+}
+:root .app.phone-web .composer :is(.composer-attach,.phone-tools) { background:transparent; color:var(--dc-text-secondary,#bac1d2); }
+:root .app.phone-web .phone-tools:is([aria-expanded=true],[data-tts=true]) { color:#b3baff; background:#777fff28; }
+:root .app.phone-web .send-button:not(:disabled) { background:var(--dc-blurple,#565ce4); color:white; }
+:root .app.phone-web .tts-controls { gap:8px; flex-wrap:wrap; }
+:root .app.phone-web .tts-controls label { min-height:38px; display:flex; align-items:center; gap:7px; }
+:root .app.phone-web .upload-tools { padding-inline:8px; }
+:root .app.phone-web .discord-mobile-nav button { min-height:46px; gap:5px; font-size:12px; }
+:root .app.phone-web .discord-mobile-nav button.active { color:var(--dc-text,#fff); }
+:root .app.phone-web .discord-mobile-nav button.active svg { box-shadow:none; background:none; color:#aab1ff; }
+:root .app.phone-web .jump-latest { inset-inline:0; margin-inline:auto; width:fit-content; border-radius:18px; padding:8px 14px; }
+@media (max-height: 480px) {
+  :root .app.phone-web .topbar { height:44px; min-height:44px; }
+  :root .app.phone-web .composer-wrap { padding-block:2px; }
+  :root .app.phone-web .discord-friends-toolbar { flex-wrap:nowrap; }
+  :root .app.phone-web .discord-friends-tabs { flex:1; }
+  :root .app.phone-web .discord-friends-toolbar .discord-add-btn { width:auto; }
+}
+
+
+.app.phone-web .discord-channel-main,
+.app.phone-web .discord-voice-chat-btn { min-height:44px; }
+.app.phone-web .discord-voice-chat-btn { width:42px; }
+.app.phone-web .main > .call-strip {
+  display:flex;
+  align-items:center;
+  gap:4px;
+  min-height:52px;
+  padding:4px 8px;
+  background:var(--theme-side,#181a20);
+  border-bottom:1px solid var(--line,#ffffff14);
+}
+.app.phone-web .call-strip button {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  border-radius:12px;
+  width:44px;
+  min-height:44px;
+  background:var(--dc-hover,#ffffff0c);
+}
+.app.phone-web .call-strip .strip-title {
+  flex:1;
+  min-width:0;
+  gap:6px;
+  justify-content:flex-start;
+  background:transparent;
+  font-weight:600;
+  color:var(--dc-green,#6cdfb7);
+}
+.app.phone-web .strip-title bdi { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.app.phone-web .call-strip button svg { width:19px; flex:none; }
+.app.phone-web .call-strip .strip-leave,
+.app.phone-web .call-strip button[aria-pressed=true] { color:#ff939e; background:#e3485e29; }
+.app.phone-web .phone-extra .icon-button { width:100%; justify-content:flex-start; padding-inline:12px; gap:12px; }
+.app.phone-web .phone-extra .icon-button span { font-size:14px; }
+.app.phone-web .phone-extra .chat-block-button { color:#ff949c; }
+@media (prefers-reduced-motion: reduce) {
+  :root .app.phone-web > :is(.sidebar,.server-rail) { transition:none; }
+}
+
+@media (max-width:740px) {
+  .app.phone-web .phone-extra .phone-members { display:none; }
+}
+.app.phone-web .phone-extra .release-menu strong { white-space:normal; }
+.app.phone-web .phone-extra .release-menu a { min-height:44px; }
+.app.phone-web .phone-extra .release-menu header button { min-width:40px; min-height:40px; }
+:root .app.phone-web .conversation-start { padding:18px 16px 10px; }
+:root .app.phone-web .conversation-start > span { width:42px; height:42px; margin-bottom:8px; }
+:root .app.phone-web .conversation-start > span svg { width:24px; }
+:root .app.phone-web .conversation-start h1 { font-size:20px; overflow-wrap:anywhere; }
+.app.phone-web .conversation-start > div { display:none; }
+.app.phone-web .message-body > p { line-height:1.65; }
+@media (max-height:480px) {
+  .app.phone-web .conversation-start > :is(span,p) { display:none; }
+  .app.phone-web .conversation-start:has(~ * .message) { display:none; }
+  .app.phone-web .main > .call-strip { min-height:44px; padding-block:0; }
+}

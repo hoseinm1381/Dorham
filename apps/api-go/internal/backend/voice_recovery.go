@@ -146,6 +146,7 @@ func (s *Service) ResumeVoice(uid, session, socket, channel, epoch string) M {
 		access := s.Channel(tx, uid, channel)
 		Check(N(access["timeoutUntil"]) <= now, 403, "TIMED_OUT", "You are timed out in this server.")
 		tx.Run("UPDATE voice_members SET socket_id=?,heartbeat=? WHERE user_id=? AND epoch=?", socket, now, uid, epoch)
+		tx.Run("UPDATE share_leases SET expires_at=? WHERE user_id=? AND channel_id=? AND expires_at>=?", now+30000, uid, channel, now)
 		ReconcileShares(tx, s.C)
 		return M{"room": s.RoomView(tx, channel), "epoch": epoch}
 	}))
@@ -163,4 +164,27 @@ func (s *Service) CancelVoiceResume(uid, channel, epoch string) {
 	if changed {
 		s.Notify("voice:changed", M{})
 	}
+}
+
+// Begin the recovery window at transport loss. Never recreate an expired,
+// kicked, transferred or already rebound membership.
+func (s *Service) holdVoice(d detachedVoice, socket string) {
+	s.DB.Tx(func(tx *DB) any {
+		now := Now()
+		if d.until <= now || !voiceSessionActive(tx, d.session, now) {
+			return nil
+		}
+		if tx.One("SELECT 1 FROM voice_members WHERE user_id=? AND socket_id=? AND channel_id=? AND epoch=? AND heartbeat>=?", d.uid, socket, d.channel, d.epoch, now-30000) == nil {
+			return nil
+		}
+		if serviceAttempt(func() {
+			access := s.Channel(tx, d.uid, d.channel)
+			Check(N(access["timeoutUntil"]) <= now, 403, "TIMED_OUT", "You are timed out in this server.")
+		}) != nil {
+			return nil
+		}
+		tx.Run("UPDATE voice_members SET heartbeat=MAX(heartbeat,?) WHERE epoch=?", d.until-30000, d.epoch)
+		tx.Run("UPDATE share_leases SET expires_at=MAX(expires_at,?) WHERE user_id=? AND channel_id=? AND expires_at>=?", d.until, d.uid, d.channel, now)
+		return nil
+	})
 }

@@ -22,7 +22,6 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicBoolean
 
 @CapacitorPlugin(name = "DorhamUpdates")
 class DorhamUpdatesPlugin : Plugin() {
@@ -32,8 +31,9 @@ class DorhamUpdatesPlugin : Plugin() {
     }
 
     private val worker = Executors.newSingleThreadExecutor()
-    private val busy = AtomicBoolean(false)
-    private val cancelled = AtomicBoolean(false)
+    private val transfer = UpdateTransfer()
+    @Volatile private var installingHash: String? = null
+    @Volatile private var targetHash: String? = null
 
     @Volatile
     private var activeConnection: HttpURLConnection? = null
@@ -48,10 +48,12 @@ class DorhamUpdatesPlugin : Plugin() {
     private fun installed() =
         context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
 
+    private fun progressInfo() = JSObject().put("state", state).put("progress", percentage).put("sha256", targetHash)
+
     private fun status(next: String, progress: Int = percentage) {
         state = next
         percentage = progress.coerceIn(0, 100)
-        notifyListeners("progress", JSObject().put("state", state).put("progress", percentage))
+        notifyListeners("progress", progressInfo())
     }
 
     private fun connection(address: String): HttpURLConnection {
@@ -97,11 +99,14 @@ class DorhamUpdatesPlugin : Plugin() {
 
     @Suppress("DEPRECATION")
     private fun verified(apk: File, file: UpdateManifestPolicy.ReleaseArtifact): Boolean {
+        transfer.checkpoint()
         if (!apk.isFile || apk.length() != file.size) return false
+        transfer.commit { status("verifying", 100) }
         val digest = MessageDigest.getInstance("SHA-256")
         apk.inputStream().use { input ->
             val buffer = ByteArray(65536)
             while (true) {
+                transfer.checkpoint()
                 val count = input.read(buffer)
                 if (count < 0) break
                 digest.update(buffer, 0, count)
@@ -114,6 +119,7 @@ class DorhamUpdatesPlugin : Plugin() {
             apk.absolutePath,
             PackageManager.GET_SIGNING_CERTIFICATES,
         ) ?: return false
+        transfer.checkpoint()
         val current = installed()
         if (
             info.packageName != context.packageName ||
@@ -140,7 +146,7 @@ class DorhamUpdatesPlugin : Plugin() {
 
     @PluginMethod
     fun getStatus(call: PluginCall) {
-        call.resolve(JSObject().put("state", state).put("progress", percentage))
+        call.resolve(progressInfo())
     }
 
     @PluginMethod
@@ -149,11 +155,14 @@ class DorhamUpdatesPlugin : Plugin() {
             try {
                 val file = latest()
                 val current = installed()
+                val available = file.versionCode > current.longVersionCode
+                UpdateTransfer.prune(folder(), if (available) file.sha256 else null, installingHash)
                 call.resolve(
                     JSObject()
                         .put("current", current.versionName)
                         .put("latest", file.version)
-                        .put("available", file.versionCode > current.longVersionCode)
+                        .put("sha256", file.sha256)
+                        .put("available", available)
                 )
             } catch (error: Exception) {
                 Log.w(TAG, "Update check failed: ${error.javaClass.simpleName}: ${error.message}")
@@ -162,12 +171,9 @@ class DorhamUpdatesPlugin : Plugin() {
         }
     }
 
-    private fun download(file: UpdateManifestPolicy.ReleaseArtifact): File {
+    private fun download(file: UpdateManifestPolicy.ReleaseArtifact, automatic: Boolean, cacheOnly: Boolean): File? {
         val apk = candidate(file)
-        if (verified(apk, file)) {
-            status("ready", 100)
-            return apk
-        }
+        if (verified(apk, file)) return apk
         check(DorhamMediaPlugin.active == null) { "Disconnect voice before downloading an update." }
         val partial = File(folder(), "${file.sha256}.partial")
         val total = file.size
@@ -176,17 +182,26 @@ class DorhamUpdatesPlugin : Plugin() {
         var offset = partial.length()
         if (offset == total && total > 0) {
             if (verified(partial, file)) {
+                transfer.checkpoint()
                 require(partial.renameTo(apk)) { "Could not finalize update APK" }
-                status("ready", 100)
                 return apk
             }
+            transfer.checkpoint()
             partial.delete()
             offset = 0
         }
 
+        transfer.checkpoint()
+        val metered = context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+        if (!UpdateTransfer.canDownload(automatic, metered, cacheOnly)) {
+            check(!cacheOnly) { "Verified APK no longer available" }
+            transfer.commit { status("waiting-wifi", (offset * 100 / total).toInt()) }
+            return null
+        }
         val conn = connection(file.url)
         activeConnection = conn
         try {
+            transfer.checkpoint()
             if (offset > 0) conn.setRequestProperty("Range", "bytes=$offset-")
             val code = conn.responseCode
             if (code == 200) {
@@ -202,31 +217,32 @@ class DorhamUpdatesPlugin : Plugin() {
             }
 
             var received = offset
-            status("downloading", (received * 100 / total).toInt())
+            transfer.commit { status("downloading", (received * 100 / total).toInt()) }
             FileOutputStream(partial, offset > 0).use { output ->
                 conn.inputStream.use { input ->
                     val buffer = ByteArray(65536)
                     while (true) {
-                        check(!cancelled.get() && DorhamMediaPlugin.active == null) { "Download paused" }
+                        transfer.checkpoint()
+                        check(DorhamMediaPlugin.active == null) { "Download paused" }
                         val count = input.read(buffer)
                         if (count < 0) break
                         received += count
                         require(received <= total) { "APK exceeded expected size" }
                         output.write(buffer, 0, count)
                         val next = (received * 100 / total).toInt()
-                        if (next != percentage) status("downloading", next)
+                        if (next != percentage) transfer.commit { status("downloading", next) }
                     }
                 }
             }
             require(received == total) { "Incomplete APK download" }
-            status("verifying", 100)
             if (!verified(partial, file)) {
+                transfer.checkpoint()
                 partial.delete()
                 throw IllegalStateException("Update verification failed")
             }
+            transfer.checkpoint()
             apk.delete()
             require(partial.renameTo(apk)) { "Could not move verified APK" }
-            status("ready", 100)
             return apk
         } finally {
             conn.disconnect()
@@ -234,43 +250,48 @@ class DorhamUpdatesPlugin : Plugin() {
         }
     }
 
+    private fun reviewed(call: PluginCall): UpdateManifestPolicy.ReleaseArtifact {
+        transfer.checkpoint()
+        val file = latest()
+        transfer.checkpoint()
+        UpdateTransfer.requireReviewed(file, call.getString("version"), call.getString("sha256"))
+        require(file.versionCode > installed().longVersionCode)
+        targetHash = file.sha256
+        return file
+    }
+
     @PluginMethod
     fun prepare(call: PluginCall) {
-        val metered = context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
-        if (call.getBoolean("automatic") == true && metered) {
-            status("waiting-wifi", 0)
+        if (!transfer.begin()) {
             call.resolve(JSObject().put("state", state))
             return
         }
-        if (!busy.compareAndSet(false, true)) {
-            call.resolve(JSObject().put("state", state))
-            return
-        }
-        cancelled.set(false)
         submit(call, "The update could not be downloaded. Retry when the connection is ready.", onReject = {
-            busy.set(false)
+            transfer.finish()
         }) {
             try {
-                val file = latest()
-                require(file.versionCode > installed().longVersionCode)
-                download(file)
+                val file = reviewed(call)
+                val apk = download(file, automatic = call.getBoolean("automatic") == true, cacheOnly = false)
+                if (apk != null) transfer.commit { status("ready", 100) }
                 call.resolve(JSObject().put("state", state))
             } catch (error: Exception) {
                 Log.w(TAG, "Update prepare failed: ${error.javaClass.simpleName}: ${error.message}")
-                val paused = error is IOException || cancelled.get() || DorhamMediaPlugin.active != null
-                status(if (paused) "paused" else "error")
-                call.reject("The update could not be downloaded. Retry when the connection is ready.")
+                if (transfer.cancelled) call.resolve(JSObject().put("state", "paused"))
+                else {
+                    val paused = error is IOException || DorhamMediaPlugin.active != null
+                    status(if (paused) "paused" else "error")
+                    call.reject("The update could not be downloaded. Retry when the connection is ready.")
+                }
             } finally {
-                busy.set(false)
+                transfer.finish()
             }
         }
     }
 
     @PluginMethod
     fun cancel(call: PluginCall) {
-        cancelled.set(true)
+        transfer.cancel { status("paused") }
         activeConnection?.disconnect()
-        status("paused")
         call.resolve()
     }
 
@@ -287,41 +308,51 @@ class DorhamUpdatesPlugin : Plugin() {
             call.reject("Allow Dorham to install updates, then tap Update again.")
             return
         }
-        if (!busy.compareAndSet(false, true)) {
+        if (!transfer.begin()) {
             call.reject("An update is already downloading")
             return
         }
-        cancelled.set(false)
         submit(call, "The update could not be verified or downloaded. Try again later.", onReject = {
-            busy.set(false)
+            transfer.finish()
         }) {
             try {
-                val file = latest()
-                val apk = download(file)
-                require(verified(apk, file))
+                val file = reviewed(call)
+                val apk = requireNotNull(download(file, automatic = false, cacheOnly = call.getBoolean("cacheOnly") == true))
+                transfer.checkpoint()
                 check(DorhamMediaPlugin.active == null)
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
                 activity.runOnUiThread {
                     try {
-                        check(DorhamMediaPlugin.active == null)
                         val installIntent = Intent(Intent.ACTION_VIEW)
                             .setDataAndType(uri, "application/vnd.android.package-archive")
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        activity.startActivity(installIntent)
+                        transfer.commit {
+                            check(DorhamMediaPlugin.active == null)
+                            activity.startActivity(installIntent)
+                            installingHash = file.sha256
+                            status("ready", 100)
+                            transfer.finish()
+                        }
                         call.resolve(JSObject().put("started", true))
                     } catch (error: Exception) {
                         Log.w(TAG, "Could not launch installer: ${error.message}")
-                        call.reject("Could not open the Android installer.")
+                        installFailed(call, "Could not open the Android installer.")
                     }
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "Update install failed: ${error.javaClass.simpleName}: ${error.message}")
-                status("error")
-                call.reject("The update could not be verified or downloaded. Try again later.")
-            } finally {
-                busy.set(false)
+                installFailed(call, "The update could not be verified or downloaded. Try again later.")
             }
         }
+    }
+
+    private fun installFailed(call: PluginCall, message: String) {
+        if (transfer.cancelled) call.resolve(JSObject().put("started", false))
+        else {
+            status("error")
+            call.reject(message)
+        }
+        transfer.finish()
     }
 
     private fun submit(
@@ -339,7 +370,7 @@ class DorhamUpdatesPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        cancelled.set(true)
+        transfer.cancel {}
         activeConnection?.disconnect()
         worker.shutdownNow()
         super.handleOnDestroy()

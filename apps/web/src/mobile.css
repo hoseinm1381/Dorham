@@ -12,7 +12,7 @@
 .gaming-voice .screen>.native-video-surface{align-items:stretch;padding:0;flex:1 1 0;min-height:160px}.native-video-frame{width:100%}
 .native-route-settings label{display:grid;gap:10px}.native-route-settings select{min-height:48px;width:100%}
 @media(max-width:1200px){.mobile-voice-people{display:block;flex-shrink:0}.mobile-voice-people>button{min-height:44px;color:#bcb2f2;padding:8px}.mobile-voice-people .mobile-participants{display:flex;gap:8px;overflow:auto;max-height:83px}.mobile-voice-people .mobile-participants>button{min-width:140px;width:auto;flex-shrink:0}.mobile-voice-people .participant-more,.mobile-voice-people small{display:none}}
-@media(max-width:600px){
+@media(max-width:740px){
  .app.android-mobile{height:100dvh;grid-template-rows:minmax(0,1fr) auto auto}.android-mobile>.main{height:auto;min-height:0;grid-row:1;padding-top:env(safe-area-inset-top)}
  .android-mobile .sidebar,.android-mobile .server-rail{padding-top:max(15px,env(safe-area-inset-top));padding-bottom:env(safe-area-inset-bottom)}
  .mobile-navigation{grid-row:3;display:flex;justify-content:space-around;background:#101218;border-top:1px solid #ffffff13;padding-bottom:env(safe-area-inset-bottom)}

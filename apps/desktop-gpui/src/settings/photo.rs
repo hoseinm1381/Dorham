@@ -269,7 +269,7 @@ impl Desktop {
             let reply = upload(endpoint, photo, path, unset)
                 .await
                 .map_err(|e| e.to_string());
-            let _ = events.try_send(Event::Result(tag, reply));
+            transfer::complete(&events, Event::Result(tag, reply)).await;
         })
     }
     fn catalog_choice(

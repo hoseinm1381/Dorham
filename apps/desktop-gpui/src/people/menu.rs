@@ -98,7 +98,7 @@ impl Desktop {
                 )
                 .child(icon("chevron-right", 15., 0xa6afc2))
                 .on_click(
-                    cx.listener(move |v, _, w, cx| v.open_panel("person", profile.clone(), w, cx)),
+                    cx.listener(move |v, _, w, cx| v.panel_go("person", profile.clone(), w, cx)),
                 ),
         );
         if let Some(handle) = &self.panel.menu_focus {
@@ -120,7 +120,7 @@ impl Desktop {
                     .child(
                         quick("audio", "headphones", self.tr("Voice & audio")).on_click(
                             cx.listener(|v, _, w, cx| {
-                                v.open_panel("settings-audio", json!({}), w, cx)
+                                v.panel_go("settings-audio", json!({}), w, cx)
                             }),
                         ),
                     );
@@ -220,9 +220,12 @@ impl Desktop {
                 quick("manage", "shield", self.tr("Manage member"))
                     .child(icon("chevron-right", 14., 0xa6afc2))
                     .on_click(cx.listener(move |v, _, w, cx| {
-                        v.open_panel("manage-person", target.clone(), w, cx)
+                        v.panel_go("manage-person", target.clone(), w, cx)
                     })),
             );
+            if !mine {
+                d = self.moderation_actions(d, &u, cx);
+            }
         }
         if !self.panel.error.is_empty() {
             d = d.child(muted(self.panel.error.clone()).text_color(rgb(0xffa19b)))

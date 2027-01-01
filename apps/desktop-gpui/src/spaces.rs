@@ -241,7 +241,7 @@ impl Desktop {
             let title = ch.name.clone();
             menu = menu.child(label(title.clone()).truncate().p_2());
             if room.voice {
-                let active = self.rt.call.channel == room.channel;
+                let active = self.rt.call.channel == room.channel && self.rt.call.connected;
                 let target = room.clone();
                 menu = menu.child(
                     entry(
@@ -298,7 +298,7 @@ impl Desktop {
                     let target = json!(ch);
                     menu = menu.child(entry("invite", "user-plus", "Invite people").on_click(
                         cx.listener(move |v, _, w, cx| {
-                            v.open_panel("invites", target.clone(), w, cx)
+                            v.panel_go("invites", target.clone(), w, cx)
                         }),
                     ));
                 }
@@ -306,7 +306,7 @@ impl Desktop {
                     let target = json!(ch);
                     menu = menu.child(entry("edit", "settings", "Edit channel").on_click(
                         cx.listener(move |v, _, w, cx| {
-                            v.open_panel("channel", target.clone(), w, cx)
+                            v.panel_go("channel", target.clone(), w, cx)
                         }),
                     ));
                 }

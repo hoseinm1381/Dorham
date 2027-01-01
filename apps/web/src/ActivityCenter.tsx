@@ -1,4 +1,5 @@
-import { inboxMatch } from './inbox-match';
+import { inboxVisible } from './inbox-match';
+import type { OutgoingMessage } from './outbox';
 import { syncQuietTimes } from './AndroidNotifications';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Bell, Inbox, Search, X, ArrowLeftRight } from 'lucide-react';
@@ -18,7 +19,8 @@ type Snapshot = { me: PublicUser; channels: Channel[]; users: PublicUser[]; serv
 type Destination = { id: string; name: string; space: string; direct?: boolean };
 const pages = [['Switch', Search], ['Inbox', Inbox], ['Transfers', ArrowLeftRight], ['Alerts', Bell]] as const;
 export type Page = typeof pages[number][0];
-export function ActivityCenter({ page, select, close, snapshot, current, open, person, enter, settings, diagnostics, flag }: {
+export function ActivityCenter({ page, select, close, snapshot, current, open, person, enter, settings, diagnostics, flag, failedMessages, dismissMessage }: {
+  failedMessages: OutgoingMessage[]; dismissMessage: (id: string) => void;
   page: Page; select: (page: Page) => void; close: () => void; snapshot: Snapshot; current: string | null;
   open: (id: string, message?: string) => void; person: (user: PublicUser) => void; enter: (server: Server) => void;
   settings: () => void; diagnostics: () => void; flag: (id: string, message?: string) => void;
@@ -66,7 +68,14 @@ export function ActivityCenter({ page, select, close, snapshot, current, open, p
         {page === 'Switch' && <>{!found.length && <p>{t('No results')}</p>}{found.map((r,i) => <button className="activity-item" key={i} data-current={i===index} onClick={r.go}><bdi>{r.title}</bdi><small><bdi>{r.subtitle}</bdi></small></button>)}</>}
         {page === 'Inbox' && <CatchUp snapshot={snapshot} places={byId} open={open} flag={flag}/>}
         {page === 'Alerts' && <Alerts snapshot={snapshot} scope={scope} spaces={snapshot.servers} current={current} places={byId} channels={snapshot.channels}/>}
-        {page === 'Transfers' && <Transfers places={byId} open={open}/>}
+        {page === 'Transfers' && <>
+          {failedMessages.map(row => <section key={row.requestId} className="activity-block">
+            <strong>{t('Message delivery failed')} · {byId.get(row.conversationId)?.name || t('That conversation is no longer available.')}</strong>
+            <bdi>{row.content.slice(0, 180) || t('Attachment')}</bdi>
+            <div className="activity-filters"><button onClick={() => dismissMessage(row.requestId)}>{t('Dismiss')}</button></div>
+          </section>)}
+          <Transfers places={byId} open={open} hasFailures={failedMessages.length > 0}/>
+        </>}
       </div>
     </div>
   </dialog>;
@@ -126,8 +135,8 @@ function CatchUp({ snapshot, places, open, flag }: { snapshot: Snapshot; places:
   const list = pending.slice(0,limit);
   const rows = list.flatMap(([id,,read,marked]) => {
     const messages = items[id] || [];
-    return messages.filter(m => !m.deleted && m.author.id !== snapshot.me.id && (m.id === marked || m.sequence > read) && !snapshot.blockedUsers?.some(user => user.id === m.author.id))
-      .filter(m => inboxMatch(m, !!places.get(id)?.direct, snapshot.me.id, filter))
+    return messages.filter(m => !m.deleted && !snapshot.blockedUsers?.some(user => user.id === m.author.id))
+      .filter(m => inboxVisible(m, !!places.get(id)?.direct, snapshot.me.id, filter, read, marked))
       .map(m => ({m,id}));
   }).sort((a,b) => b.m.createdAt - a.m.createdAt);
   const loading = list.some(([id]) => items[id] === undefined);
@@ -160,7 +169,7 @@ function CatchUp({ snapshot, places, open, flag }: { snapshot: Snapshot; places:
       </div>
     </section>)}
     {!loading && !rows.length && <p>{t('No matching unread messages')}</p>}
-    {list.map(([id,,,marked]) => marked && rows.some(row => row.m.id === marked) && <button key={id} onClick={() => flag(id)}>{t('Clear unread marker')} · {places.get(id)?.name}</button>)}
+    {list.map(([id,,,marked]) => marked && filter === 'Unread' && <button key={id} onClick={() => flag(id)}>{t('Clear unread marker')} · {places.get(id)?.name}</button>)}
     {pending.length > limit && <button onClick={() => expand(limit+15)}>{t('Load more chats')}</button>}
     {list.some(([id]) => (items[id]?.length || 0) >= 500) && <p>{t('Showing the latest 500 messages per chat.')}</p>}
   </>;
@@ -201,7 +210,7 @@ function Alerts({snapshot,scope, spaces, current, places, channels}: {snapshot:S
     {!chat && !spaces.length && <p>{t('Open a chat to customize alerts.')}</p>}</>;
 }
 
-function Transfers({places,open}: {places:Map<string,Destination>; open:(id:string)=>void}) {
+function Transfers({places,open,hasFailures}: {places:Map<string,Destination>; open:(id:string)=>void; hasFailures:boolean}) {
   const items = useTransfers().filter(row => places.has(row.conversation)), android = useAndroidDownloads();
   const [paused, restore] = useState<{conversation:string; name:string}[]>([]);
   useEffect(() => {
@@ -210,7 +219,7 @@ function Transfers({places,open}: {places:Map<string,Destination>; open:(id:stri
     return () => { live = false; };
   },[]);
   const saved = paused.filter(row => places.has(row.conversation) && !items.some(item => item.upload && item.conversation === row.conversation));
-  return <>{!items.length && !android.length && !saved.length && <p>{t('No transfers this session')}</p>}
+  return <>{!hasFailures && !items.length && !android.length && !saved.length && <p>{t('No transfers this session')}</p>}
     <AndroidDownloadStatus/>
     {saved.map(row => <button key={row.conversation} className="activity-item" onClick={() => open(row.conversation)}><bdi>{row.name}</bdi><small>{t('Resume in chat')} · {places.get(row.conversation)?.name}</small></button>)}
     {items.map(row => <section key={row.key} className="activity-block">

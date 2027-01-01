@@ -1,5 +1,5 @@
 //! Active conversation message history and virtualized GPUI list state.
-use crate::model::{Message, merge};
+use crate::model::{Message, merge_updates};
 use gpui::{ListAlignment, ListOffset, ListState, px};
 
 pub struct Feed {
@@ -36,6 +36,12 @@ impl Feed {
         if self.list.item_count() != expected {
             self.list.reset(expected);
         }
+    }
+
+    pub fn covers_read_cursor(&self, sequence: u64) -> bool {
+        self.rows
+            .last()
+            .is_some_and(|last| last.sequence >= sequence)
     }
 
     pub fn at_bottom(&self) -> bool {
@@ -91,7 +97,7 @@ impl Feed {
     ) {
         let prev_rows = self.rows.len();
         let prev_header = self.header_count(has_room, has_error);
-        merge(&mut self.rows, room, incoming);
+        merge_updates(&mut self.rows, room, incoming, self.more && !older);
         self.sync_after_merge(prev_rows, prev_header, older, has_room, has_error);
     }
 
@@ -157,6 +163,30 @@ mod tests {
             attachments: vec![],
             reactions: vec![],
         }
+    }
+
+    #[test]
+    fn old_reaction_keeps_paging_cursor_and_cache_does_not_cover_new_messages() {
+        let mut feed = Feed::new();
+        feed.restore(
+            (51..=100).map(|i| msg(&i.to_string(), i, "")).collect(),
+            true,
+            true,
+            false,
+        );
+        feed.merge_rows("c", vec![msg("10", 10, "older")], false, true, false);
+        assert_eq!(feed.rows.first().unwrap().sequence, 51);
+        assert!(!feed.covers_read_cursor(105));
+        feed.merge_rows(
+            "c",
+            (1..=50).map(|i| msg(&i.to_string(), i, "")).collect(),
+            true,
+            true,
+            false,
+        );
+        assert_eq!(feed.rows.len(), 100);
+        feed.merge_rows("c", vec![msg("105", 105, "latest")], false, true, false);
+        assert!(feed.covers_read_cursor(105));
     }
 
     #[test]

@@ -40,6 +40,7 @@ import { readNoiseRemoval } from './noise-removal-preferences';
 import { playCue } from './notifications';
 import { storageScope, storageSettings, subscribeStorage } from './offline-storage';
 import { readVoiceClarity } from './voice-clarity-preferences';
+import { realtimeRefresh } from './realtime-refresh';
 
 export type MessageNotice = {
   conversationId: string;
@@ -95,6 +96,7 @@ export function useRealtimeSession({
   onSetTyping: Dispatch<SetStateAction<Record<string, number>>>;
 }) {
   const [connected, setConnected] = useState(false);
+  const [synchronized, setSynchronized] = useState(false);
   const [room, setRoom] = useState<VoiceRoom | null>(null);
   const [voiceStatus, setVoiceStatus] = useState('');
   const [screens, setScreens] = useState<Record<string, RemoteScreen>>({});
@@ -173,7 +175,7 @@ export function useRealtimeSession({
     setMessageNotice(null);
   }, [userId]);
 
-  useAudioRouting(media, Boolean(room), userId, cause => callbacksRef.current.onError(cause));
+  useAudioRouting(media, Boolean(room) || (directActive && direct.ready), userId, cause => callbacksRef.current.onError(cause));
 
   // Poll media diagnostics only while an inspection view is open.
   useEffect(() => {
@@ -340,6 +342,7 @@ export function useRealtimeSession({
           ? 'livekit'
           : 'mesh',
       options,
+      direct,
     );
     media.current = transport;
 
@@ -349,9 +352,15 @@ export function useRealtimeSession({
       }
     });
     s.on('connection:latencies', acceptLatencies);
+    const sync = realtimeRefresh(
+      members => members ? callbacksRef.current.onRefreshMemberState() : callbacksRef.current.onRefresh(),
+      setSynchronized,
+      error => callbacksRef.current.onError(error),
+    );
+    window.addEventListener('dorham-api-unavailable', sync.unavailable);
     s.on('connect', () => {
       setConnected(true);
-      void callbacksRef.current.onRefresh().catch(e => callbacksRef.current.onError(e));
+      sync.connect();
       if (currentConversationRef.current) {
         callbacksRef.current.onResumeHistory(currentConversationRef.current);
       }
@@ -375,6 +384,7 @@ export function useRealtimeSession({
     window.addEventListener('online', retrySocket);
     s.on('disconnect', () => {
       setConnected(false);
+      sync.stop();
       latencyStore.replace({});
       retrySocket();
     });
@@ -396,9 +406,7 @@ export function useRealtimeSession({
       setSnapshot(old => (old ? { ...old, voicePresence } : old));
     });
     s.on('capacity', data => callbacksRef.current.onError(data.message));
-    s.on('state:changed', () => {
-      void callbacksRef.current.onRefreshMemberState().catch(e => callbacksRef.current.onError(e));
-    });
+    s.on('state:changed', sync.changed);
     s.on('presence', p =>
       setOnline(old => {
         const next = new Set(old);
@@ -470,6 +478,9 @@ export function useRealtimeSession({
 
     return () => {
       disposed = true;
+      window.removeEventListener('dorham-api-unavailable', sync.unavailable);
+      sync.stop();
+      setConnected(false);
       clearTimeout(retryConnection);
       window.removeEventListener('online', retrySocket);
       clearInterval(authTimer);
@@ -488,6 +499,9 @@ export function useRealtimeSession({
     socket,
     media,
     connected,
+    healthy: connected && synchronized &&
+      (!directActive || (direct.ready && !direct.reconnecting)) &&
+      (!room || !/reconnect|connecting|repairing|failed|taking too long/i.test(voiceStatus)),
     room,
     setRoom,
     voiceStatus,

@@ -120,7 +120,7 @@ export function FileComposer({
     activeUploads.set(transferKey, upload);
     progress();
     announceUpload(transferKey);
-    let advance = false;
+    let advance = false, rejected = false;
     void uploadAttachment(file, conversationId, controller.signal, bytes => {
       upload.uploaded = bytes; progress(); announceUpload(transferKey);
     }, draft).then(value => {
@@ -132,6 +132,7 @@ export function FileComposer({
       if (!draft.reserved && cause.status >= 400 && cause.status < 500 && cause.status !== 408) {
         // A rejected reservation has no server progress to resume.
         await cancelAttachmentUpload(conversationId, draft);
+        rejected = true;
         if (mounted.current) setPaused(undefined);
       } else if (cause.status === 410 || draft.reserved && !draft.reserved.resumable) {
         await cancelAttachmentUpload(conversationId, draft).catch(() => {});
@@ -155,7 +156,7 @@ export function FileComposer({
       locked.current = false;
       announceUpload(transferKey);
       if (mounted.current) { setBusy(false); setAbort(null); setCancelling(false); setUploaded(0); setUsageRevision(value => value + 1); }
-      if (advance && storageScope() === scope) void nextQueuedFile();
+      if ((advance || rejected) && storageScope() === scope) void nextQueuedFile();
     });
   }
   function cancelActiveUpload() {

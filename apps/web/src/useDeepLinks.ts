@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useEffect, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { consumeAndroidLink } from './AndroidNotifications';
 import { dismissAndroidShare, pendingAndroidShare, request, serverUrl, type AndroidShare } from './api';
 import type { Snapshot } from './app-types';
@@ -13,6 +13,7 @@ export function useDeepLinks({
   android,
   authReady,
   userId,
+  refresh,
   snapshotRef,
   setIncomingShare,
   setServerId,
@@ -28,6 +29,7 @@ export function useDeepLinks({
   android: boolean;
   authReady: boolean;
   userId: string | undefined;
+  refresh: () => Promise<void>;
   snapshotRef: RefObject<Snapshot | null>;
   setIncomingShare: Dispatch<SetStateAction<AndroidShare | undefined>>;
   setServerId: Dispatch<SetStateAction<string | null>>;
@@ -115,14 +117,39 @@ export function useDeepLinks({
     }
   }, [userId]);
 
+  // The OS notification can arrive before bootstrap includes a new DM.
+  const [pending, setPending] = useState<{ account: string; id: string }>();
+  const snapshot = snapshotRef.current;
+  useEffect(() => {
+    if (!pending) return;
+    if (pending.account !== userId) { setPending(undefined); return; }
+    const channel = snapshot?.channels.find(item => item.conversationId === pending.id);
+    if (channel || snapshot?.dms.some(item => item.id === pending.id)) {
+      setServerId(channel?.serverId || null);
+      setConversationId(pending.id);
+      setMobileNav(false);
+      setPending(undefined);
+    }
+  }, [pending, snapshot, userId]);
+
+  useEffect(() => {
+    if (!pending || pending.account !== userId) return;
+    const timer = setTimeout(() => {
+      setPending(undefined);
+      onError(new Error(tr('That conversation is no longer available.')));
+    }, 30000);
+    return () => clearTimeout(timer);
+  }, [pending, userId]);
+
   useEffect(() => {
     if (!android || !userId) return;
     const open = () => {
       void consumeAndroidLink()
         .then(async value => {
-          if (!value) return;
+          if (!value || snapshotRef.current?.me.id !== userId) return;
           const url = new URL(value);
           if (url.origin !== serverUrl()) return;
+          setPending(undefined);
           const conversation = url.searchParams.get('conversation');
           const server = url.searchParams.get('server');
           const channel = url.searchParams.get('channel');
@@ -136,12 +163,10 @@ export function useDeepLinks({
             onOpenMessage(conversation, url.searchParams.get('message')!);
           } else if (conversation) {
             const snap = snapshotRef.current;
-            const dm = snap?.dms.find(item => item.id === conversation);
-            const text = snap?.channels.find(item => item.conversationId === conversation);
-            if (dm || text) {
-              setServerId(text?.serverId || null);
-              setConversationId(conversation);
-              setMobileNav(false);
+            setPending({ account: userId, id: conversation });
+            if (!snap?.dms.some(item => item.id === conversation) &&
+                !snap?.channels.some(item => item.conversationId === conversation)) {
+              await refresh();
             }
           }
         })

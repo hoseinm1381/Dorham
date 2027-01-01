@@ -12,6 +12,10 @@ use widgets::*;
 
 pub(crate) fn persian(key: &str) -> &str {
     match key {
+        "When friends join a voice channel, you’ll see them here." => {
+            "وقتی دوستانتان وارد کانال صوتی شوند، اینجا می‌بینیدشان."
+        }
+        "Could not mark as read. Try again." => "ثبت خوانده‌شدن ممکن نشد. دوباره تلاش کنید.",
         "Add a reaction" => "افزودن واکنش",
         "Could not read the results. Try again." => "دریافت نتایج ممکن نشد. دوباره تلاش کنید.",
         "Enter between 2 and 120 characters." => "بین ۲ تا ۱۲۰ نویسه وارد کنید.",
@@ -74,6 +78,8 @@ pub struct Browse {
     pub error: String,
     pub category: String,
     pub pin_ids: HashSet<String>,
+    pub directory_pending: String,
+    pin_pending: String,
     pub highlighted: Option<(String, Instant)>,
     pub flagged: HashMap<String, String>,
     pub reads: HashMap<String, u64>,
@@ -82,6 +88,47 @@ pub struct Browse {
     pub filter: String,
 }
 impl Desktop {
+    pub fn fetch_directory(&mut self) {
+        if !self.chat.synced
+            || !self.chat.browse.directory_pending.is_empty()
+            || !(self.friends.is_some()
+                || self.panel.kind == "people"
+                || self.chat.browse.page == Some(View::Switch))
+        {
+            return;
+        }
+        let Some(after) = self
+            .snapshot
+            .users_cursor
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let tag = format!("chat/users/{}", uuid::Uuid::new_v4());
+        self.request(
+            &tag,
+            "GET",
+            format!("/users?after={}", encoded(after)),
+            None,
+        );
+        self.chat.browse.directory_pending = tag;
+    }
+
+    pub fn refresh_pins(&mut self) {
+        self.chat.browse.pin_pending.clear();
+        if self.chat.synced && safe_key(&self.current) {
+            let tag = format!("chat/pins/{}", uuid::Uuid::new_v4());
+            self.request(
+                &tag,
+                "GET",
+                format!("/conversations/{}/pins", self.current),
+                None,
+            );
+            self.chat.browse.pin_pending = tag;
+        }
+    }
+
     pub fn close_chat_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let s = &mut self.chat.browse;
         s.page = None;
@@ -177,6 +224,9 @@ impl Desktop {
             })
             .detach();
             self.chat.browse.query = Some(input)
+        }
+        if page == View::Switch {
+            self.fetch_directory();
         }
         if page == View::Inbox {
             self.load_inbox(10, cx)
@@ -325,6 +375,38 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if tag.starts_with("chat/users/") {
+            if tag == self.chat.browse.directory_pending {
+                self.chat.browse.directory_pending.clear();
+                if r.is_ok_and(|v| self.snapshot.append_directory(v)) {
+                    self.fetch_directory();
+                } else if self.panel.kind == "people" || self.friends.is_some() {
+                    self.panel.error = self.tr("Could not read the results. Try again.").into();
+                } else if self.chat.browse.page == Some(View::Switch) {
+                    self.chat.browse.error =
+                        self.tr("Could not read the results. Try again.").into();
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if tag.starts_with("chat/pins/") {
+            if tag == self.chat.browse.pin_pending {
+                self.chat.browse.pin_pending.clear();
+                if let Ok(v) = r
+                    && let Some(messages) = v["messages"].as_array()
+                {
+                    self.chat.browse.pin_ids = messages
+                        .iter()
+                        .filter(|m| m["conversationId"] == self.current && m["deleted"] != true)
+                        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                        .collect();
+                    self.feed.remeasure();
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if tag.starts_with("chat/inbox/") {
             self.inbox_response(tag, r, cx);
             return;
@@ -352,9 +434,17 @@ impl Desktop {
             return;
         }
         if let Some(id) = tag.strip_prefix("chat/read/") {
-            if let Some(n) = self.chat.browse.read_pending.remove(id)
-                && r.is_ok()
-            {
+            if let Some(n) = self.chat.browse.read_pending.remove(id) {
+                if r.is_err() {
+                    let msg = self.tr("Could not mark as read. Try again.").to_owned();
+                    if self.chat.browse.page.is_some() {
+                        self.chat.browse.error = msg;
+                    } else {
+                        self.error = msg;
+                    }
+                    cx.notify();
+                    return;
+                }
                 let mark = self.chat.browse.reads.entry(id.to_owned()).or_default();
                 *mark = (*mark).max(n);
                 if let Some(status) = self.snapshot.unread.get_mut(id) {
@@ -393,6 +483,7 @@ impl Desktop {
                     })
                     .collect::<Vec<_>>();
                 if list.page == Some(View::Pins) {
+                    list.pin_pending.clear();
                     list.pin_ids = rows.iter().map(|m| m.id.clone()).collect()
                 }
                 list.cursor = v["cursor"].clone();
@@ -602,16 +693,16 @@ impl Desktop {
         {
             return;
         }
-        if self.unread(&self.current) > 0 && !self.feed.rows.is_empty() {
+        let newest = self.snapshot.unread[&self.current]["sequence"]
+            .as_u64()
+            .unwrap_or_default();
+        if self.unread(&self.current) > 0 && self.feed.covers_read_cursor(newest) {
             self.chat.browse.last_read = Some(Instant::now());
             self.mark_read(&self.current.clone());
         }
     }
     pub fn inbox_buttons(&self, cx: &Context<Self>, compact: bool) -> Div {
-        let unread = self
-            .rooms
-            .iter()
-            .any(|r| self.unread(&r.id) > 0 || self.chat.browse.flagged.contains_key(&r.id));
+        let unread = self.rooms.iter().any(|r| self.inbox_pending(r));
         row()
             .gap_1()
             .child(
@@ -628,9 +719,9 @@ impl Desktop {
                                 .rounded_full(),
                         )
                     })
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.chat_view(if unread { View::Inbox } else { View::Switch }, None, w, cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |v, _, w, cx| v.chat_view(View::Inbox, None, w, cx)),
+                    ),
             )
             .when(!self.current.is_empty(), |d| {
                 d.child(
@@ -1195,7 +1286,7 @@ impl Desktop {
             } else if self.files.open {
                 self.files.open = false
             } else if self.panel.active() {
-                self.close_panel(w, cx)
+                self.panel_back(w, cx)
             } else if self.chat.browse.page.is_some() {
                 self.close_chat_view(w, cx)
             } else if self.screens.expanded {

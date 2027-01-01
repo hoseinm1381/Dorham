@@ -19,6 +19,23 @@ class AudioGateTest {
     }
 
     @Test
+    fun muteAndReleaseSuppressCaptureEvenDuringSpeechHold() {
+        val gate = AudioGate()
+        gate.setThresholdDb(-30)
+        gate.processCapturePcm16(pcmBuffer(8000), 320, 1000)
+        gate.muted = true
+        val loud = pcmBuffer(8000)
+        gate.processCapturePcm16(loud, 320, 1010)
+        assertEquals(0.0, AudioGate.rms(loud, 320), 0.0)
+        assertFalse(gate.isLocalHeard(1010))
+        gate.muted = false
+        gate.reset()
+        val stale = pcmBuffer(8000)
+        gate.processCapturePcm16(stale, 320, 1020)
+        assertEquals(0.0, AudioGate.rms(stale, 320), 0.0)
+    }
+
+    @Test
     fun gatesQuietAudioAndHoldsOpenAfterSpeech() {
         val gate = AudioGate()
         gate.setThresholdDb(-30) // cutoff ~ 1036

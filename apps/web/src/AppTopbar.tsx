@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react';
+import { Fragment, useId, type ReactNode } from 'react';
 import {
   Hash,
   Inbox,
   Menu,
+  Ellipsis,
   MessageCircle,
   PanelRightClose,
   PanelRightOpen,
@@ -27,6 +28,7 @@ export function AppTopbar({
   snapshot,
   isDiscord,
   compact,
+  compactWeb,
   mobileNav,
   voiceActive,
   conversationId,
@@ -51,6 +53,7 @@ export function AppTopbar({
   snapshot: Snapshot;
   isDiscord: boolean;
   compact: boolean;
+  compactWeb: boolean;
   mobileNav: boolean;
   voiceActive: boolean;
   conversationId: string | null;
@@ -72,6 +75,8 @@ export function AppTopbar({
   onRun: (fn: () => Promise<unknown>) => Promise<void>;
   onToggleMembers: () => void;
 }) {
+  const Extra = compactWeb ? 'div' : Fragment;
+  const moreId = useId();
   const hasUnread = Object.keys(snapshot.unread).some(id => unread(id));
 
   return (
@@ -136,9 +141,9 @@ export function AppTopbar({
             <IconButton title={tr('Search messages')} onClick={() => onOpenFinder('search')}>
               <Search size={18} />
             </IconButton>
-            <IconButton title={tr('Pinned messages')} onClick={() => onOpenFinder('pins')}>
+            {!compactWeb && <IconButton title={tr('Pinned messages')} onClick={() => onOpenFinder('pins')}>
               <Pin size={18} />
-            </IconButton>
+            </IconButton>}
           </>
         )}
 
@@ -146,61 +151,74 @@ export function AppTopbar({
           <AndroidChatNotifications accountId={snapshot.me.id} conversationId={conversationId} />
         )}
 
-        <ReleaseActions
-          inCall={inCall}
-          pending={transfersBusy}
-          draftPrefix={snapshot.me.id + '\n' + (serverUrl() || location.origin) + '\n'}
-        />
-
-        {activeDM && (
-          <>
-            {snapshot.directCalls &&
-              !snapshot.me.guest &&
-              !activeDM.user.guest &&
-              !activeDM.user.deleted &&
-              !activeDM.blocked && (
-                <IconButton
-                  title={tr('Start voice call')}
-                  disabled={!connected || !online.has(activeDM.user.id) || inCall}
-                  onClick={() => onStartDirectCall(activeDM.id)}
-                >
-                  <Phone />
-                </IconButton>
-              )}
+        {activeDM && snapshot.directCalls && !snapshot.me.guest &&
+          !activeDM.user.guest && !activeDM.user.deleted && !activeDM.blocked && (
             <IconButton
-              title={tr('Close chat')}
-              onClick={() => {
-                void onRun(async () => {
-                  await request(`/dms/${activeDM.id}/close`, {});
-                  onCloseDM(activeDM.id);
-                  await onRefresh();
-                });
-              }}
+              title={tr('Start voice call')}
+              disabled={!connected || !online.has(activeDM.user.id) || inCall}
+              onClick={() => onStartDirectCall(activeDM.id)}
             >
-              <X />
+              <Phone />
             </IconButton>
-            {!activeDM.user.deleted && (
-              <button
-                className="chat-block-button"
+          )}
+        {compactWeb && (
+          <button type="button" className="icon-button phone-more" aria-label={tr('More options')}
+            popoverTarget={moreId}>
+            <Ellipsis size={21} />
+          </button>
+        )}
+        <Extra {...(compactWeb ? { className: 'phone-extra', id: moreId, popover: 'auto' as const } : {})}>
+          {compactWeb && conversationId && (
+            <button type="button" className="phone-pin" popoverTarget={moreId} popoverTargetAction="hide"
+              onClick={() => onOpenFinder('pins')}><Pin size={18} />{tr('Pinned messages')}</button>
+          )}
+          {compactWeb && isDiscord && (
+            <button type="button" className="phone-members" popoverTarget={moreId} popoverTargetAction="hide"
+              onClick={onToggleMembers}><Users size={18} />{tr('Members')}</button>
+          )}
+          <ReleaseActions
+            inCall={inCall}
+            pending={transfersBusy}
+            draftPrefix={snapshot.me.id + '\n' + (serverUrl() || location.origin) + '\n'}
+          />
+
+          {activeDM && (
+            <>
+              <IconButton
+                title={tr('Close chat')}
                 onClick={() => {
-                  void onRun(() =>
-                    toggleUserBlock(activeDM.user.id, Boolean(activeDM.blockedByMe), onRefresh),
-                  );
+                  void onRun(async () => {
+                    await request(`/dms/${activeDM.id}/close`, {});
+                    onCloseDM(activeDM.id);
+                    await onRefresh();
+                  });
                 }}
               >
-                {tr(activeDM.blockedByMe ? 'Unblock person' : 'Block person')}
-              </button>
-            )}
-          </>
-        )}
+                <X />{compactWeb && <span>{tr('Close chat')}</span>}
+              </IconButton>
+              {!activeDM.user.deleted && (
+                <button
+                  className="chat-block-button"
+                  onClick={() => {
+                    void onRun(() =>
+                      toggleUserBlock(activeDM.user.id, Boolean(activeDM.blockedByMe), onRefresh),
+                    );
+                  }}
+                >
+                  {tr(activeDM.blockedByMe ? 'Unblock person' : 'Block person')}
+                </button>
+              )}
+            </>
+          )}
 
-        <span className={`connection-pill ${connected ? '' : 'disconnected'}`}>
-          <i />
-          {connected ? tr('All connected') : tr('Reconnecting')}
-          {connected && pingSelf}
-        </span>
+          <span className={`connection-pill ${connected ? '' : 'disconnected'}`}>
+            <i />
+            {connected ? tr('All connected') : tr('Reconnecting')}
+            {connected && pingSelf}
+          </span>
+        </Extra>
 
-        <IconButton
+        {(!compactWeb || !isDiscord) && <IconButton
           title={tr(
             compact
               ? 'Show members panel'
@@ -211,7 +229,7 @@ export function AppTopbar({
           onClick={onToggleMembers}
         >
           {membersCollapsed ? <PanelRightOpen /> : <PanelRightClose />}
-        </IconButton>
+        </IconButton>}
       </div>
     </header>
   );

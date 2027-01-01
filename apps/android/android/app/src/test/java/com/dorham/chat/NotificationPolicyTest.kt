@@ -2,6 +2,13 @@ package com.dorham.chat
 import org.junit.Assert.*
 import org.junit.Test
 class NotificationPolicyTest {
+    @Test fun messageChannelMustAlsoAllowDelivery() {
+        assertFalse(NotificationPolicy.canDeliver(true, true, true))
+        assertFalse(NotificationPolicy.canDeliver(true, false, false))
+        assertFalse(NotificationPolicy.canDeliver(false, true, false))
+        assertTrue(NotificationPolicy.canDeliver(true, true, false))
+    }
+
     @Test fun cooldownIsSeparateForEachChatAndEndsAtFifteenSeconds() {
         val previous = mapOf("chat-a" to 1000L)
         assertFalse(NotificationPolicy.shouldAlert("chat-a", emptySet(), previous, 15999L))

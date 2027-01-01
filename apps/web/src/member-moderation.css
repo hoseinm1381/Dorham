@@ -2,3 +2,19 @@
 
 .member-timeout-notice{font-size:12px;line-height:1.6;padding:10px 12px;margin-bottom:8px;background:#c4946120;border:1px solid #c4946140;border-radius:8px;color:#e7c8a0}
 .member-local-audio{margin:5px 0;padding:10px 9px;border-block:1px solid #ffffff10}.member-local-audio label>span{display:flex;justify-content:space-between;gap:12px;align-items:center}.member-local-audio output{font-size:11px;color:var(--mint);white-space:nowrap}.member-local-audio input[type=range]{padding:0;border:0;background:transparent;accent-color:var(--mint);min-height:28px;cursor:pointer}.member-local-audio>small{display:block;color:#aab2c7;font-size:10px;line-height:1.6}.member-local-audio>button{width:100%;text-align:start;min-height:34px;padding:7px 0;border-radius:5px;font-size:12px}
+
+.member-context-menu .context-person {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--theme-side, #1a1c26);
+  overflow-wrap: anywhere;
+}
+.member-context-menu [role^="menuitem"] { scroll-margin-block: 42px 8px; }
+.member-context-menu button.danger:not(.danger + .danger) {
+  border-block-start: 1px solid var(--line, #ffffff1a);
+  margin-block-start: 4px;
+}
+@media (pointer: coarse) {
+  .member-context-menu button, .discord-context-menu > button { min-height: 44px; }
+}

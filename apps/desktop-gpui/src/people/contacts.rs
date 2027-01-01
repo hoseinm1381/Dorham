@@ -98,8 +98,7 @@ impl Desktop {
             )
         }
         if count == 0 {
-            let hint = self
-                .tr("When friends hop into a voice channel or start a game, you’ll see them here.");
+            let hint = self.tr("When friends join a voice channel, you’ll see them here.");
             d = d.child(
                 column()
                     .p_3()

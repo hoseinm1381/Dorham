@@ -269,8 +269,9 @@ impl Desktop {
             Some("Leave the call before switching routes.")
         } else if self.busy
             || self.files.running()
-            || !self.chat.queue.is_empty()
-            || !self.chat.edits.is_empty()
+            || (self.rt.socket
+                && self.route != "Offline"
+                && (!self.chat.queue.is_empty() || !self.chat.edits.is_empty()))
         {
             Some("Finish edits, transfers and queued messages first.")
         } else {
@@ -285,8 +286,7 @@ impl Desktop {
         }
         let alt = self.origin == api::ORIGIN
             && self.route != BACKUP
-            && self.route != "Offline"
-            && self.rt.socket;
+            && (self.route != "Offline" || !self.access.relay);
         self.save_local(cx);
         if self.tx.send(Command::Route(alt)).is_err() {
             self.panel.error = self
@@ -572,7 +572,7 @@ impl Desktop {
         if let Some(blocked) = self.route_blocked() {
             d = d.child(muted(self.tr(blocked)))
         } else {
-            let switch = if self.origin != api::ORIGIN || !live {
+            let switch = if self.origin != api::ORIGIN || self.route == "Offline" {
                 "Reconnect"
             } else if relay {
                 "Retry direct connection"

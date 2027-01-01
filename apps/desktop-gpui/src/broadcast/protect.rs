@@ -45,6 +45,26 @@ fn apply(sender: RtpSender, bps: u64, fps: Option<u32>) -> bool {
 }
 
 impl Protection {
+    // Stopping the audio track also stops the adaptive controller. Restore the
+    // sender, not just the capture loop, and retry transient WebRTC failures.
+    pub fn video_only(&mut self, total: u64, restore: impl FnOnce(u64, u32) -> bool) {
+        if self.fps.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        if restore(total, 30) {
+            self.fps.store(0, Ordering::Relaxed);
+            self.applied = None;
+        }
+    }
+
+    pub fn restore_video(&mut self, video: &LocalVideoTrack, total: u64) {
+        self.video_only(total, |bps, fps| {
+            video
+                .transceiver()
+                .is_some_and(|v| apply(v.sender(), bps, Some(fps)))
+        });
+    }
+
     fn observe(&mut self, level: usize) {
         if level >= self.level {
             self.level = level;
@@ -165,6 +185,23 @@ impl Width {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopping_audio_releases_the_video_sender_limits_even_after_a_failed_attempt() {
+        let mut p = Protection::default();
+        p.observe(pressure(0.18, 0.02, 0.));
+        let low = p.budget(750_000);
+        p.applied = Some(low);
+        p.fps.store(low.2, Ordering::Relaxed);
+        p.video_only(750_000, |_, _| false);
+        assert_eq!(p.fps.load(Ordering::Relaxed), 1);
+        p.video_only(750_000, |bps, fps| {
+            assert_eq!((bps, fps), (750_000, 30));
+            true
+        });
+        assert_eq!(p.fps.load(Ordering::Relaxed), 0);
+        assert!(p.applied.is_none());
+        p.video_only(750_000, |_, _| panic!("already restored"));
+    }
     #[test]
     fn fast_attack_slow_recovery() {
         let mut p = Protection::default();

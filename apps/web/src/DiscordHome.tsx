@@ -97,7 +97,7 @@ export function DiscordHome({
             {blockedUsers.length > 0 && <span className="discord-tab-count">{formatNumber(blockedUsers.length)}</span>}
           </button>
         </div>
-        <button type="button" className="discord-add-btn" onClick={onDiscover}>
+        <button type="button" className="discord-add-btn" aria-label={t('New direct message')} onClick={onDiscover}>
           <UserPlus size={15} />
           <span>{t('New direct message')}</span>
         </button>
@@ -222,7 +222,7 @@ export function DiscordActiveNow({
       {activeRooms.length === 0 ? (
         <div className="discord-active-empty">
           <strong>{t('It’s quiet for now…')}</strong>
-          <p>{t('When friends hop into a voice channel or start a game, you’ll see them here.')}</p>
+          <p>{t('When friends join a voice channel, you’ll see them here.')}</p>
           <button type="button" className="secondary" onClick={onJoinServerModal}>
             {t('Got an invite?')}
           </button>

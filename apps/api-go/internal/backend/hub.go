@@ -68,7 +68,8 @@ func NewHub(a *App) *Hub {
 	opts := sio.DefaultServerOptions()
 	opts.SetCors(&sioTypes.Cors{Origin: func(origin string) bool { return a.allowed(origin) }, Credentials: true, Methods: []string{"GET", "POST"}})
 	opts.SetMaxHttpBufferSize(128 * 1024)
-	opts.SetPingInterval(20 * time.Second)
+	// Detect silent loss within 20s, before a 30s voice lease can expire.
+	opts.SetPingInterval(10 * time.Second)
 	opts.SetPingTimeout(10 * time.Second)
 	recovery := &sio.ConnectionStateRecovery{}
 	recovery.SetMaxDisconnectionDuration(120000)
@@ -259,6 +260,7 @@ func (h *Hub) DisconnectSession(id string) {
 		}
 	}
 	h.cancelDetachedVoice(id)
+	h.maintainDirectCalls()
 }
 func (h *Hub) safe(fn func()) {
 	defer func() {
@@ -304,9 +306,10 @@ func (h *Hub) disconnected(p *peer, reason string) {
 			}
 		}
 		h.dropControls(p, false)
-		h.directCallDisconnected(p)
-		// A recoverable transport loss leaves the last heartbeat's existing
-		// lease in place. The normal expiry still removes abandoned calls.
+		h.directCallDisconnected(p, reason)
+		if preserveVoice && !detached.native {
+			h.a.Service.holdVoice(detached, p.id)
+		}
 		if !preserveVoice && h.a.DB.One("SELECT channel_id FROM voice_members WHERE socket_id=?", p.id) != nil {
 			h.a.Service.VoiceAction(p.uid, p.id, "leave")
 		}

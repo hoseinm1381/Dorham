@@ -1,3 +1,4 @@
+import { useMenuBack } from './useMenuBack';
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Channel, PublicUser, Server, ServerMember, VoicePresence, VoiceRoom } from '@dorham/contracts';
@@ -220,6 +221,17 @@ function MemberContextMenu({
   const [confirm, setConfirm] = useState<'kick' | 'ban' | 'timeout' | null>(null);
   const [seconds, setSeconds] = useState(600);
   const [reason, setReason] = useState('');
+  useMenuBack(ref, true, () => {
+    if (confirm) {
+      if (!busy) setConfirm(null);
+    } else if (moving) {
+      setMoving(false);
+      ref.current?.querySelector<HTMLButtonElement>('button[aria-expanded=true]')?.focus();
+    } else {
+      close();
+      target.trigger.focus();
+    }
+  });
   const [position, setPosition] = useState({ left: target.x, top: target.y });
 
   useEffect(() => {
@@ -251,21 +263,11 @@ function MemberContextMenu({
     const outside = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) close();
     };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        close();
-        target.trigger.focus();
-      }
-    };
     document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', escape, true);
     window.addEventListener('resize', close);
     ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
     return () => {
       document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', escape, true);
       window.removeEventListener('resize', close);
     };
   }, []);
@@ -466,7 +468,7 @@ function MemberContextMenu({
               {info.actions.move && destinations.length > 0 && (
                 <>
                   <button role="menuitem" disabled={busy} aria-expanded={moving} onClick={() => setMoving(!moving)}>
-                    {t('Move to voice channel')} <span aria-hidden="true">▸</span>
+                    {t('Move to voice channel')} <span aria-hidden="true">{moving ? "▾" : "▸"}</span>
                   </button>
                   {moving && (
                     <div className="context-destinations">

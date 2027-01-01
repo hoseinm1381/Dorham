@@ -79,6 +79,93 @@ pub enum Event {
     Result(String, Result<Value, String>),
 }
 type Pipe = async_channel::Sender<Event>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Read {
+    Presence,
+    Members(String),
+    History(String, Option<u64>),
+}
+impl Read {
+    fn same_lane(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+    fn run(&self, api: &mut Api, after: Option<u64>) -> Event {
+        match self {
+            Read::Presence => Event::Result("presence".into(), api.request("/presence", None)),
+            Read::Members(id) => match api
+                .request(&format!("/servers/{id}/members"), None)
+                .and_then(|v| serde_json::from_value(v).map_err(|_| "Invalid member list".into()))
+            {
+                Ok(rows) => Event::Members(id.clone(), rows),
+                Err(e) => Event::Error(e),
+            },
+            Read::History(id, before) => {
+                let result = match (after, before) {
+                    (Some(seq), None) => api.changes(id, seq).and_then(|v| match v {
+                        Some(h) => Ok((h, false)),
+                        None => api.history(id, None).map(|h| (h, true)),
+                    }),
+                    _ => api.history(id, *before).map(|h| (h, before.is_none())),
+                };
+                match result {
+                    Ok((h, replace)) => Event::Rows(id.clone(), h, before.is_some(), replace),
+                    Err(e) => Event::ReadError(
+                        id.clone(),
+                        e,
+                        matches!(api.status.get(), 403 | 404)
+                            && matches!(
+                                api.last_code.borrow().as_str(),
+                                "FORBIDDEN" | "NOT_FOUND" | "CONVERSATION_NOT_FOUND" | "NOT_MEMBER"
+                            ),
+                    ),
+                }
+            }
+        }
+    }
+}
+struct Reading {
+    query: Read,
+    epoch: u64,
+    retry: bool,
+    job: std::thread::JoinHandle<(Api, Event)>,
+}
+#[derive(Default)]
+struct Reads {
+    epoch: u64,
+    running: Vec<Reading>,
+    pending: std::collections::VecDeque<Read>,
+}
+impl Reads {
+    fn invalidate(&mut self) {
+        self.epoch += 1;
+        self.pending.clear();
+    }
+    fn defer(&mut self, query: Read) {
+        self.pending.retain(|old| match (old, &query) {
+            (Read::History(old_id, older), Read::History(id, before)) => {
+                old_id == id && older.is_some() != before.is_some()
+            }
+            _ => !old.same_lane(&query),
+        });
+        self.pending.push_back(query);
+    }
+}
+#[test]
+fn reads_coalesce_per_lane_without_losing_older_page_or_crossing_sessions() {
+    let mut reads = Reads::default();
+    for _ in 0..100 {
+        reads.defer(Read::Presence);
+        reads.defer(Read::Members("one".into()));
+        reads.defer(Read::History("room".into(), None));
+    }
+    reads.defer(Read::History("room".into(), Some(10)));
+    assert_eq!(reads.pending.len(), 4);
+    reads.defer(Read::History("next".into(), None));
+    assert_eq!(reads.pending.len(), 3);
+    reads.invalidate();
+    assert_eq!(reads.epoch, 1);
+    assert!(reads.pending.is_empty());
+}
 struct Worker {
     pipe: Pipe,
     vault: Vault,
@@ -95,6 +182,8 @@ struct Worker {
     refresh_after: Instant,
     allowed: std::collections::HashSet<String>,
     landing: Option<GuestLanding>,
+    reads: Reads,
+    http_failures: u8,
 }
 fn origin(saved: &Session) -> String {
     if cfg!(feature = "loopback-test") {
@@ -141,6 +230,7 @@ impl Worker {
         self.next = Instant::now() + Duration::from_secs(seconds)
     }
     fn offline(&mut self) {
+        self.reads.invalidate();
         if let Some(client) = self.api.take() {
             self.session = client.session;
         }
@@ -150,6 +240,7 @@ impl Worker {
         self.backoff = (self.backoff * 2).min(30);
     }
     fn finish_live(&mut self) {
+        self.reads.invalidate();
         if let Some(live) = self.live.take() {
             live.stop();
         }
@@ -171,11 +262,18 @@ impl Worker {
             self.live = Some(h);
         }
         if let (Some(a), Some(h)) = (&mut self.api, &self.live) {
-            h.auth.send_replace(a.session.access.clone());
+            h.auth.send_if_modified(|token| {
+                if *token == a.session.access {
+                    return false;
+                }
+                token.clone_from(&a.session.access);
+                true
+            });
             a.auth = Some(h.auth.clone());
         }
     }
     fn establish(&mut self) {
+        self.reads.invalidate();
         if let Some(a) = self.api.take() {
             self.session = a.session;
         }
@@ -257,8 +355,20 @@ impl Worker {
             self.api = None;
             self.ready = false;
             self.later(3);
-        } else if matches!(a.status.get(), 0 | 408 | 502..=504) {
-            self.offline();
+        } else {
+            self.observe_http(a.status.get());
+        }
+    }
+    fn observe_http(&mut self, status: u16) {
+        // One bad endpoint is not a route outage. Keep the socket and session
+        // intact unless consecutive requests also fail at the transport layer.
+        if status == 0 {
+            self.http_failures = self.http_failures.saturating_add(1);
+            if self.http_failures >= 2 {
+                self.offline();
+            }
+        } else {
+            self.http_failures = 0;
         }
     }
     fn accepted(&mut self, s: Snapshot) {
@@ -266,6 +376,7 @@ impl Worker {
             self.session = a.session.clone();
         }
         self.backoff = 2;
+        self.http_failures = 0;
         self.ready = true;
         self.snapshot(s);
         self.live();
@@ -302,27 +413,108 @@ impl Worker {
             self.later(15);
             return;
         }
+        self.later(15);
+        self.read(Read::History(id, before), true)
+    }
+    fn read(&mut self, query: Read, retry: bool) {
+        if let Read::History(id, _) = &query
+            && (*id != self.active || !self.allowed.contains(id))
+        {
+            return;
+        }
+        if self.reads.running.iter().any(|r| r.query.same_lane(&query)) {
+            self.reads.defer(query);
+            return;
+        }
         let Some(a) = self.api.as_mut() else { return };
-        let mut replace = before.is_none();
-        let data = if let (Some(h), None) = (&self.history, before) {
-            match a.changes(&id, h.sequence) {
-                Ok(Some(delta)) => {
-                    replace = false;
-                    Ok(delta)
-                }
-                Ok(None) => a.history(&id, None),
-                Err(e) => Err(e),
+        if a.session.revoked || a.session.refresh.is_empty() {
+            return;
+        }
+        if let Err(e) = a.ensure_fresh() {
+            self.emit(match query {
+                Read::History(id, _) => Event::ReadError(id, e, false),
+                _ => Event::Error(e),
+            });
+            self.sync();
+            return;
+        }
+        self.session = a.session.clone();
+        let mut reader = a.reader();
+        let after = self.history.as_ref().map(|h| h.sequence);
+        let task = query.clone();
+        let job = std::thread::spawn(move || {
+            let event = task.run(&mut reader, after);
+            (reader, event)
+        });
+        self.reads.running.push(Reading {
+            query,
+            epoch: self.reads.epoch,
+            retry,
+            job,
+        });
+    }
+    fn finish_reads(&mut self) {
+        while let Some(ix) = self.reads.running.iter().position(|r| r.job.is_finished()) {
+            let Reading {
+                query,
+                epoch,
+                retry,
+                job,
+            } = self.reads.running.swap_remove(ix);
+            if self.reads.epoch != epoch || self.api.is_none() {
+                continue;
             }
-        } else {
-            a.history(&id, before)
-        };
-        match data {
-            Ok(h) => {
-                if before.is_none() {
-                    if replace {
+            if let Read::History(id, _) = &query
+                && (*id != self.active || !self.allowed.contains(id))
+            {
+                continue;
+            }
+            let Ok((reader, event)) = job.join() else {
+                self.emit(Event::Error("Could not finish reading from Dorham.".into()));
+                continue;
+            };
+            let status = reader.status.get();
+            if retry
+                && status == 401
+                && reader.last_code.borrow().as_str() == "UNAUTHENTICATED"
+                && let Some(a) = self.api.as_mut()
+            {
+                if a.session.access != reader.session.access || a.renew().is_ok() {
+                    self.read(query, false);
+                    continue;
+                }
+                self.sync();
+                if self.reads.epoch != epoch {
+                    continue;
+                }
+            }
+            self.apply_read(event);
+            self.observe_http(status);
+        }
+        while let Some(ix) = self
+            .reads
+            .pending
+            .iter()
+            .position(|q| !self.reads.running.iter().any(|r| r.query.same_lane(q)))
+        {
+            if let Some(q) = self.reads.pending.remove(ix) {
+                self.read(q, true);
+            }
+        }
+    }
+    fn apply_read(&mut self, event: Event) {
+        match &event {
+            Event::Rows(id, h, older, replace) => {
+                if !older {
+                    if *replace {
                         self.history = Some(h.clone())
                     } else if let Some(current) = &mut self.history {
-                        merge(&mut current.messages, &id, h.messages.clone());
+                        merge_updates(
+                            &mut current.messages,
+                            id,
+                            h.messages.clone(),
+                            current.has_more,
+                        );
                         current.sequence = h.sequence;
                         let n = current.messages.len().saturating_sub(100);
                         if n > 0 {
@@ -330,41 +522,40 @@ impl Worker {
                             current.has_more = true;
                         }
                     }
-                    if (replace || !h.messages.is_empty())
+                    if (*replace || !h.messages.is_empty())
                         && let Some(cache) = &self.history
                     {
-                        let _ = self.vault.save_history(&a.session, &id, cache);
+                        let _ = self.vault.save_history(&self.session, id, cache);
                     }
                 }
-                if replace || before.is_some() || !h.messages.is_empty() {
-                    self.emit(Event::Rows(id, h, before.is_some(), replace));
+                if self.ready {
+                    self.later(if self.live.is_some() { 25 } else { 4 });
                 }
-                self.later(if self.live.is_some() { 25 } else { 4 });
+                if !replace && !older && h.messages.is_empty() {
+                    return;
+                }
             }
-            Err(msg) => {
-                let denied = matches!(a.status.get(), 403 | 404)
-                    && matches!(
-                        a.last_code.borrow().as_str(),
-                        "FORBIDDEN" | "NOT_FOUND" | "CONVERSATION_NOT_FOUND" | "NOT_MEMBER"
-                    );
-                if denied {
+            Event::ReadError(id, _, denied) => {
+                if *denied {
                     self.history = None;
                     let _ = self.vault.save_history(
-                        &a.session,
-                        &id,
+                        &self.session,
+                        id,
                         &History {
                             messages: vec![],
                             sequence: 0,
                             has_more: false,
                         },
                     );
-                    self.allowed.remove(&id);
+                    self.allowed.remove(id);
                 }
-                self.emit(Event::ReadError(id, msg, denied));
-                self.later(10);
+                if self.ready {
+                    self.later(10);
+                }
             }
+            _ => {}
         }
-        self.sync()
+        self.emit(event)
     }
     fn handle(&mut self, c: Command) {
         match c {
@@ -533,11 +724,8 @@ impl Worker {
                 }
             }
             Command::Members(id) => {
-                if let Ok(v) = a.request(&format!("/servers/{id}/members"), None)
-                    && let Ok(rows) = serde_json::from_value(v)
-                {
-                    self.emit(Event::Members(id, rows));
-                }
+                self.read(Read::Members(id), true);
+                return;
             }
             Command::Reload => {
                 self.reload();
@@ -561,11 +749,19 @@ impl Worker {
                     return;
                 }
                 let response = a.send(&p);
+                if response.is_ok() && p.room == self.active {
+                    // Discard a pre-send page that might replace the just-confirmed row.
+                    let query = Read::History(p.room.clone(), None);
+                    if let Some(read) = self.reads.running.iter_mut().find(|r| r.query == query) {
+                        read.epoch = u64::MAX;
+                        self.reads.defer(query);
+                    }
+                }
                 if let Ok(message) = &response
                     && p.room == self.active
                     && let Some(h) = &mut self.history
                 {
-                    merge(&mut h.messages, &p.room, vec![message.clone()]);
+                    merge_updates(&mut h.messages, &p.room, vec![message.clone()], h.has_more);
                     let _ = self.vault.save_history(&a.session, &p.room, h);
                 }
                 let status = a.status.get();
@@ -579,6 +775,10 @@ impl Worker {
                 }
             }
             Command::Request(tag, method, path, body) => {
+                if tag == "presence" && method == "GET" && path == "/presence" {
+                    self.read(Read::Presence, true);
+                    return;
+                }
                 let res = a.request_method(&method, &path, body.as_ref());
                 self.emit(Event::Result(tag, res));
             }
@@ -595,12 +795,7 @@ impl Worker {
             self.reload()
         } else if Instant::now() >= self.refresh_after {
             self.refresh_after = Instant::now() + Duration::from_secs(60);
-            if let Some(a) = &mut self.api
-                && let Ok(data) = a.request("/presence", None)
-            {
-                self.emit(Event::Result("presence".into(), Ok(data)));
-            }
-            self.sync();
+            self.read(Read::Presence, true);
             self.rows(None);
         } else {
             self.rows(None)
@@ -634,6 +829,8 @@ pub fn start() -> (
                 }
             };
             let mut worker = Worker {
+                reads: Reads::default(),
+                http_failures: 0,
                 vault,
                 pipe,
                 session,
@@ -657,10 +854,18 @@ pub fn start() -> (
             worker.cached();
             worker.establish();
             loop {
-                match rx.recv_timeout(worker.next.saturating_duration_since(Instant::now())) {
+                worker.finish_reads();
+                let mut wait = worker.next.saturating_duration_since(Instant::now());
+                if !worker.reads.running.is_empty() {
+                    wait = wait.min(Duration::from_millis(50));
+                }
+                match rx.recv_timeout(wait) {
                     Ok(c) => worker.handle(c),
                     Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => worker.tick(),
+                    Err(RecvTimeoutError::Timeout) if Instant::now() >= worker.next => {
+                        worker.tick()
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
                 }
             }
             worker.finish_live();

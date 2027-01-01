@@ -57,8 +57,7 @@ impl Progress {
     }
     fn advance(&self, n: usize, peak: u32) {
         self.frames.store(n, Ordering::Relaxed);
-        self.peak
-            .store((peak * 100 / 32768).min(100), Ordering::Relaxed);
+        self.peak.store(peak, Ordering::Relaxed);
         if peak >= 32767 {
             self.clipped.store(true, Ordering::Relaxed);
         }
@@ -97,6 +96,9 @@ impl Check {
         self.clip.is_some()
     }
     pub fn level(&self) -> u32 {
+        self.peak().min(32768) * 100 / 32768
+    }
+    pub fn peak(&self) -> u32 {
         self.worker
             .as_ref()
             .map(|w| w.progress.peak.load(Ordering::Relaxed))
@@ -295,6 +297,9 @@ mod tests {
         });
         let data = Arc::new(Zeroizing::new(vec![[41; 480]; MAX_FRAMES]));
         let weak = Arc::downgrade(&data);
+        progress.advance(499, 103);
+        assert_eq!(check.peak(), 103);
+        assert_eq!(check.level(), 0);
         progress.advance(500, 32768);
         assert!(check.poll());
         assert_eq!(check.level(), 100);

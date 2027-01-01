@@ -16,7 +16,7 @@
 .image-viewer > header strong { font-size:13px; overflow-wrap:anywhere; }
 .image-viewer > header button { font-size:28px; padding:0 8px; }
 .image-viewer > img { display:block; max-width:90vw; max-height:76dvh; object-fit:contain; margin:auto auto 12px; }
-@media(max-width:600px) { .media-attachment { width:100%; } .attachment-preview video { width:100%; } .attachment-caption { gap:6px; padding:8px; } }
+@media(max-width:740px) { .media-attachment { width:100%; } .attachment-preview video { width:100%; } .attachment-caption { gap:6px; padding:8px; } }
 
 .android-gallery-attachment .attachment-caption { flex-wrap:wrap; }
 .android-gallery-attachment .attachment-caption > span { flex-basis:100%; }

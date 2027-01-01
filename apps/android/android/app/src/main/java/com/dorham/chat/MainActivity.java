@@ -10,7 +10,9 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private static final String BACK_SCRIPT =
         "(()=>{"
-            + "const d=document.querySelector('dialog[open]');"
+            + "if(!window.dispatchEvent(new Event('dorham-menu-back',{cancelable:true})))return true;"
+            + "const dialogs=document.querySelectorAll('dialog[open]');"
+            + "const d=document.activeElement?.closest('dialog[open]')||dialogs[dialogs.length-1];"
             + "if(d){d.dispatchEvent(new Event('cancel',{cancelable:true}));return true;}"
             + "const e=new Event('dorham-back',{cancelable:true});"
             + "window.dispatchEvent(e);"

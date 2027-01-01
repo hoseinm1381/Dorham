@@ -6,7 +6,7 @@ import type { Snapshot } from './app-types';
 import { translatedError } from './i18n';
 import { confirmMessageDelivery } from './message-delivery';
 import { playCue } from './notifications';
-import { storageScope } from './offline-storage';
+import { OutboxStorageError, storageScope } from './offline-storage';
 import { draftStore, type useConversationDraftActions } from './useConversationDraft';
 
 type DraftActions = ReturnType<typeof useConversationDraftActions>;
@@ -120,6 +120,7 @@ export async function sendConversationMessage({
   }
 
   if (!pending.editMessageId && !pendingSend && !retry && storageScope()) {
+    const owner = storageScope();
     onSendingChange(true);
     try {
       await outbox.add({
@@ -145,13 +146,19 @@ export async function sendConversationMessage({
         setPendingFiles([]);
         draftStore().flush();
       }
-      onHistoryJump();
-    } catch (cause) {
-      onError(cause);
-    } finally {
+      if (currentConversation() === cv) onHistoryJump();
       onSendingChange(false);
+      return;
+    } catch (cause) {
+      // Only a failed storage transaction may bypass the queue. Keep the same
+      // request ID and the normal explicit-retry path for uncertain delivery.
+      if (!(cause instanceof OutboxStorageError) || storageScope() !== owner ||
+          snapshotRef.current?.me.id !== account || (!socket?.connected && navigator.onLine === false)) {
+        onError(cause);
+        onSendingChange(false);
+        return;
+      }
     }
-    return;
   }
 
   onSendingChange(true);

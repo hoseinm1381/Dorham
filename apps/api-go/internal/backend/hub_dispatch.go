@@ -31,7 +31,7 @@ func (h *Hub) handle(p *peer, event string, fn func(M) any) {
 			if v := recover(); v != nil {
 				e := RecoverError(v)
 				if e.Status == 500 {
-					e.Code = "INVALID_REQUEST"
+					e.Code = "INTERNAL"
 					e.Message = "Real-time action failed."
 				}
 				ack([]any{M{"ok": false, "error": M{"code": e.Code, "message": e.Message}}}, nil)
@@ -57,13 +57,15 @@ func (h *Hub) handlers(p *peer) {
 		Check(h.a.C.MediaTransport == "livekit", 409, "CALL_UNAVAILABLE", "Direct calls are unavailable on this server.")
 		switch Str(b, "action") {
 		case "start":
-			h.startDirectCall(p, VString(b, "conversationId", 1, 80, false))
+			h.startDirectCall(p, VString(b, "conversationId", 1, 80, false), B(b["recoverable"]))
 		case "accept":
-			h.acceptDirectCall(p, VString(b, "id", 1, 80, false))
+			h.acceptDirectCall(p, VString(b, "id", 1, 80, false), B(b["recoverable"]))
+		case "resume":
+			return h.resumeDirectCall(p, VString(b, "id", 1, 80, false), Str(b, "resumeToken"))
 		case "credentials":
 			return h.directCallCredentials(p, VString(b, "id", 1, 80, false))
 		case "end":
-			h.endDirectCall(p, VString(b, "id", 1, 80, false))
+			h.endDirectCall(p, VString(b, "id", 1, 80, false), Str(b, "resumeToken"))
 		default:
 			Fail(400, "VALIDATION", "Invalid direct call action.")
 		}
@@ -168,8 +170,13 @@ func (h *Hub) handlers(p *peer) {
 	})
 	h.handle(p, "voice:heartbeat", func(raw M) any {
 		b := M{}
-		if _, ok := raw["eligible"]; ok {
-			b["eligible"] = VBool(raw, "eligible")
+		for _, key := range []string{"eligible", "muted", "deafened", "sharing"} {
+			if _, ok := raw[key]; ok {
+				b[key] = VBool(raw, key)
+			}
+		}
+		if raw["epoch"] != nil {
+			b["epoch"] = VString(raw, "epoch", 1, 80, false)
 		}
 		result := s.VoiceAction(p.uid, p.id, "heartbeat", b)
 		if room, ok := result["room"]; ok {
@@ -181,7 +188,7 @@ func (h *Hub) handlers(p *peer) {
 		RID(b)
 		VBool(b, "muted")
 		VBool(b, "deafened")
-		return s.VoiceAction(p.uid, p.id, "state", M{"muted": b["muted"], "deafened": b["deafened"]})
+		return s.VoiceAction(p.uid, p.id, "state", M{"muted": b["muted"], "deafened": b["deafened"], "epoch": b["epoch"]})
 	})
 	h.handle(p, "soundboard:play", func(b M) any { return h.a.playSound(p.uid, p.id, p.session, b) })
 	h.handle(p, "share:start", func(b M) any {
@@ -194,7 +201,17 @@ func (h *Hub) handlers(p *peer) {
 		return s.Share(p.uid, p.id, rid, false, audio, height)
 	})
 	h.handle(p, "share:stop", func(b M) any {
-		result := s.Share(p.uid, p.id, RID(b), true, false)
+		var epoch, lease string
+		if b["epoch"] != nil {
+			epoch = VString(b, "epoch", 1, 80, false)
+		}
+		if b["leaseId"] != nil {
+			lease = VString(b, "leaseId", 1, 80, false)
+		}
+		result := s.share(p.uid, p.id, RID(b), true, false, epoch, lease)
+		if B(result["stale"]) || h.a.DB.One("SELECT id FROM share_leases WHERE user_id=?", p.uid) != nil {
+			return result
+		}
 		h.dropControls(p, true)
 		p.mu.Lock()
 		p.preview = sharePreview{}

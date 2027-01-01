@@ -34,7 +34,7 @@
   .members-collapsed .members-sidebar > :not(.members-restore) { display:none; }
   .members-collapsed .members-restore { display:flex; padding:7px; color:#b8aff5; }
 }
-@media(max-width:600px) {
+@media(max-width:740px) {
   .screen-focused .voice-stage { padding:4px 7px; min-height:0; }
   .screen-focused .screens { grid-template-columns:1fr; grid-auto-rows:minmax(130px,1fr); }
   .screen-focused .message-scroll { flex-basis:40px; min-height:24px; }

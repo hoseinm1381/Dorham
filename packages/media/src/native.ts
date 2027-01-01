@@ -71,6 +71,12 @@ export class NativeTransport implements MediaTransport {
     }
     if (!current()) return;
     this.onRoom(room);
+    // The server retains leases across signaling loss, even if Android
+    // stopped projection from the notification while the socket was down.
+    if (!this.lease && room.shares.some(s => s.userId === this.options.userId)) {
+      await this.releaseRemoteShare();
+      if (!current()) return;
+    }
     await this.state();
     if (current() && !this.connected) throw new Error('Voice media disconnected during recovery.');
     if (current() && this.connected) this.options.emit('status', 'Native voice connected');
@@ -179,7 +185,22 @@ export class NativeTransport implements MediaTransport {
       if (local) { this.localLeaseId = share.id; this.options.emit('localScreen', screen); } else { this.delivered.add(share.id); this.options.emit('screen', screen); }
     }
   }
-  async stopShare() { this.captureGeneration++; this.captureActive = false; this.localLeaseId = null; this.options.emit('localScreen', null); const lease = this.lease; this.lease = null; await NativeMedia.stopShare(); if (lease && this.options.socket.connected) await ack(this.options.socket, 'share:stop', { requestId: crypto.randomUUID() }).catch(() => {}); }
+  private async releaseRemoteShare() {
+    if (this.options.socket.connected) await ack(this.options.socket, 'share:stop', {});
+  }
+  async stopShare() {
+    this.captureGeneration++;
+    this.captureActive = false;
+    this.localLeaseId = null;
+    this.options.emit('localScreen', null);
+    const lease = this.lease ?? this.room?.shares.find(s => s.userId === this.options.userId);
+    this.lease = null;
+    const generation = this.captureGeneration;
+    await NativeMedia.stopShare();
+    if (lease && generation === this.captureGeneration && this.channelId) {
+      await this.releaseRemoteShare().catch(error => this.options.emit('error', error.message));
+    }
+  }
   async subscribe(share: Share, enabled: boolean) { await NativeMedia.subscribe({ userId: share.userId, leaseId: share.id, enabled }); }
   async getStats() { return NativeMedia.getStats(); }
   async getConnectionQuality() {

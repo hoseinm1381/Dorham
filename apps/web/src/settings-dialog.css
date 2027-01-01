@@ -27,6 +27,14 @@
   white-space: nowrap;
   font-size: 1.15rem;
 }
+.settings-path {
+  font-size: .88rem;
+  font-weight: 500;
+  color: var(--muted, #a8adbd);
+}
+.settings-path > *::before { content: " / "; padding-inline: 5px; opacity: .7; }
+.settings-path bdi { color: var(--text, #e6e8f0); }
+[dir=rtl] :is(.settings-chevron, .settings-back svg) { transform: scaleX(-1); }
 .settings-layout {
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr);
@@ -229,6 +237,9 @@
   .settings-dialog > .settings-header {
     padding: max(10px, env(safe-area-inset-top)) 14px 10px;
   }
+  .settings-dialog[data-show-section=false] .settings-path,
+  .settings-path > span { display: none; }
+  .settings-dialog .settings-header .icon-button { min-width: 44px; min-height: 44px; }
   .settings-layout { display: block; min-height: 0; }
   .settings-navigation, .settings-content {
     height: 100%;

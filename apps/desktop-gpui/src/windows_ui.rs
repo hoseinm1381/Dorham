@@ -367,6 +367,10 @@ impl Desktop {
                 .hide(self.rt.call.active() || self.rt.call.connecting)
             && native::hide(&self.windows.guard)
         {
+            if self.windows.restart.requested && self.windows.updater.job == Some(Job::Install) {
+                self.windows.updater.pause(false);
+            }
+            self.windows.restart.cancel();
             return false;
         }
         self.windows_exit(cx);

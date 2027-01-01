@@ -1,3 +1,4 @@
+import { useMenuBack } from './useMenuBack';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Download, ArrowUpCircle, X } from 'lucide-react';
 import { RELEASE_ORIGIN, releaseDownloads, type ReleaseManifest } from '../../../packages/contracts/src/releases';
@@ -29,6 +30,7 @@ export function ReleaseActions({ inCall = false, pending = false, draftPrefix }:
   const downloading = ['downloading', 'verifying'].includes(status.state);
   const [open, setOpen] = useState(false), [manifest, setManifest] = useState<Pick<ReleaseManifest, 'windows' | 'android' | 'androidArm64'> | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
+  const [checkMessage, setCheckMessage] = useState('');
   const promptDialog = useRef<HTMLDialogElement>(null);
   const container = useRef<HTMLDivElement>(null);
 
@@ -55,6 +57,8 @@ export function ReleaseActions({ inCall = false, pending = false, draftPrefix }:
     else if (!promptOpen && node.open) node.close();
   }, [promptOpen]);
 
+  useMenuBack(container, open, () => setOpen(false));
+
   function dismissPrompt() {
     if (info?.latest) {
       try { localStorage.setItem(DISMISSED_UPDATE_KEY, info.latest); } catch { /* ignore */ }
@@ -65,18 +69,25 @@ export function ReleaseActions({ inCall = false, pending = false, draftPrefix }:
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => { if (!container.current?.contains(e.target as Node)) setOpen(false); };
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('click', close); document.addEventListener('keydown', escape);
-    return () => { document.removeEventListener('click', close); document.removeEventListener('keydown', escape); };
+    document.addEventListener('click', close);
+    return () => { document.removeEventListener('click', close); };
   }, [open]);
 
+  async function checkUpdates() {
+    setCheckMessage(''); setBusy(true);
+    try {
+      const checked = await refresh();
+      setCheckMessage(checked ? 'Update check complete.' : 'Update check unavailable. Try again later.');
+    } finally { setBusy(false); }
+  }
+
   async function load() {
-    setOpen(true); setError(''); setBusy(true);
+    setOpen(true); setError(''); setCheckMessage(''); setBusy(true);
     try {
       const response = await fetch(`${RELEASE_ORIGIN}/downloads/releases.json`, { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(15000) });
       if (!response.ok) throw Error('Downloads are temporarily unavailable.');
       const value: unknown = await response.json(); setManifest(releaseDownloads(value));
-      await refresh();
+      if (!await refresh()) setCheckMessage('Update check unavailable. Try again later.');
     } catch { setError('Downloads are temporarily unavailable.'); } finally { setBusy(false); }
   }
 
@@ -232,10 +243,11 @@ export function ReleaseActions({ inCall = false, pending = false, draftPrefix }:
             </>
           )}
           {releasePlatform && !busy && (
-            <button type="button" className="release-check" onClick={() => { void refresh(); }}>
+            <button type="button" className="release-check" onClick={() => { void checkUpdates(); }}>
               {t('Check for updates')}
             </button>
           )}
+          {checkMessage && <p role="status">{t(checkMessage)}</p>}
           {error && (
             <p role="status">
               {t(error)}{' '}

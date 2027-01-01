@@ -336,6 +336,7 @@ impl Desktop {
         self.fetch_thumbs();
         self.save_local(cx);
         let _ = self.tx.send(Command::Open(id));
+        self.refresh_pins();
         cx.notify()
     }
     fn receive(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
@@ -490,8 +491,14 @@ impl Desktop {
                 if self.me.as_ref().is_none_or(|u| u.id != s.me.id) {
                     self.clear_access_inputs(w, cx);
                 }
+                let reconnecting = !self.chat.synced || self.me.is_none();
                 self.accept_snapshot(s, landing, w, cx);
+                self.chat.browse.directory_pending.clear();
                 self.chat.synced = online;
+                if reconnecting && online {
+                    self.refresh_pins();
+                }
+                self.fetch_directory();
                 if self.access.recovery.request(
                     online
                         && !self.snapshot.me.guest
@@ -578,7 +585,12 @@ impl Desktop {
                 }
                 self.feed.loading = false;
                 self.error.clear();
-                merge(&mut self.feed.rows, &id, h.messages);
+                merge_updates(
+                    &mut self.feed.rows,
+                    &id,
+                    h.messages,
+                    self.feed.more && !older,
+                );
                 if replace {
                     self.feed.reset(has_room, false);
                 } else {

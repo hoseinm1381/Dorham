@@ -21,6 +21,10 @@ export class LiveKitTransport implements MediaTransport {
   async reconnect() { const channel = this.channelId; if (channel && !this.recovery.request()) { await this.leave(); await this.join(channel); } }
   private recovery: VoiceRecovery;
   private heartbeatBusy = false;
+  private mediaDeadline?: ReturnType<typeof setTimeout>;
+  private controlPaused = false;
+  private pendingStop?: { requestId: string; epoch: string; leaseId?: string };
+  private stopping?: Promise<void>;
   private epoch = '';
   private leaving?: Promise<void>;
   private screenBandwidth?:number;
@@ -67,6 +71,7 @@ export class LiveKitTransport implements MediaTransport {
   private deliveredScreens = new Map<string, RemoteTrack>(); private hiddenScreens = new Set<string>();
   private lowBandwidthUntil = 0;
   private watchedShares = new Set<string>(); private streamVolumes = new Map<string, number>();
+  private videoRetries = new WeakMap<RemoteTrackPublication, { at: number; delay: number }>();
   private voicePriority = new VoicePriority();
   private voiceStatsTimer?: ReturnType<typeof setInterval>;
   private voiceStatsBusy = false;
@@ -104,9 +109,21 @@ export class LiveKitTransport implements MediaTransport {
   private onMoved = (move: { channelId: string }) => { void this.leave().then(() => this.join(move.channelId)).catch(e => this.options.emit('error', e.message)); };
   private onRemoved = (event?: { epoch?: string }) => { if (this.channelId && (!event?.epoch || event.epoch === this.epoch)) void this.leave(false); };
   private onConnect = () => { if (this.channelId && !this.joining && !this.recovery.supported) void this.reconnect().catch(e => this.options.emit('error', e.message)); };
+  private onDisconnect = () => {
+    // A second outage can interrupt restore after voice:resume has succeeded.
+    if (!this.channelId) return;
+    this.controlPaused = true;
+    this.silenceInput();
+  };
   private endRecovery() {
     this.options.emit('notice', 'Voice disconnected. Rejoin to reconnect.');
     void this.leave(false);
+  }
+  private silenceInput() {
+    this.appliedMicrophone = undefined;
+    this.inputGain.setEnabled(false);
+    const mic = this.media.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack;
+    if (mic?.mediaStreamTrack) mic.mediaStreamTrack.enabled = false;
   }
   private async restoreVoice(room: VoiceRoom, current: () => boolean) {
     if (this.media.state === 'disconnected') {
@@ -119,8 +136,10 @@ export class LiveKitTransport implements MediaTransport {
       await this.media.startAudio();
     }
     if (!current()) return;
+    this.controlPaused = false;
     this.onRoom(room);
-    if (this.lease && !this.sharePermissionWait && !this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare)) {
+    void this.flushStop();
+    if (this.media.state === 'connected' && this.lease && !this.sharePermissionWait && !this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare)) {
       const capture = this.screenCapture, lease = this.lease;
       const canPublish = () => current() && this.lease?.id === lease.id;
       if (capture?.getVideoTracks()[0]?.readyState === 'live' && canPublish()) {
@@ -149,19 +168,44 @@ export class LiveKitTransport implements MediaTransport {
   private pulse(generation: number) {
     if (generation !== this.generation || !this.options.socket.connected || this.recovery.pending || this.heartbeatBusy) return;
     this.heartbeatBusy = true;
-    void ack(this.options.socket, 'voice:heartbeat', { eligible: true })
-      .catch(error => { if (generation === this.generation && !this.recovery.request()) this.options.emit('error', error.message); })
+    const socket = this.options.socket;
+    const transport = socket.io?.engine?.transport;
+    void ack(socket, 'voice:heartbeat', {
+      eligible: true, epoch: this.epoch, muted: this.muted || this.listenOnly, deafened: this.deafened,
+      sharing: Boolean(this.lease || (this.sharePermissionWait && !this.sharePermissionWait.signal.aborted)),
+    })
+      .then(result => {
+        if (generation !== this.generation) return;
+        if (result?.removed) { this.endRecovery(); return; }
+        if (this.recovery.pending || !socket.connected) return;
+        void this.flushStop();
+        if (!this.joining && this.media.state === 'connected' && this.stateKey() !== this.publishedState) {
+          void this.state().catch(e => this.options.emit('error', e.message));
+        }
+      })
+      .catch(error => {
+        if (generation !== this.generation) return;
+        if (!this.recovery.request()) { this.options.emit('error', error.message); return; }
+        // Drop only the silent Engine.IO transport. A namespace disconnect
+        // would tell the server that the user intentionally left the room.
+        if (error.code === 'TIMEOUT' && socket.connected && transport && socket.io.engine.transport === transport) transport.close();
+      })
       .finally(() => { if (generation === this.generation) this.heartbeatBusy = false; });
   }
   constructor(private options: MediaOptions) {
     this.recovery = new VoiceRecovery(options.socket, {
-      waiting: () => options.emit('status', 'Reconnecting voice…'),
+      waiting: () => {
+        this.controlPaused = true;
+        this.silenceInput();
+        options.emit('status', 'Reconnecting voice…');
+      },
       restore: ({ room }, current) => this.restoreVoice(room, current),
       ended: () => this.endRecovery(),
     });
     this.audioProcessing = { ...defaultAudioProcessing, ...options.audioProcessing };
     this.gainValue = clampMicrophoneGain(options.microphoneGain ?? 1); void this.inputGain.setNoiseRemoval(this.options.noiseRemoval ?? 'standard'); this.inputGain.setGain(this.gainValue); this.inputGain.setClarity(this.options.voiceClarity !== false); this.inputGain.setNoiseFilter(this.options.boostNoise?.enabled !== false, this.options.boostNoise?.threshold, this.options.boostNoise?.activationDb);
     options.socket.on('voice:move', this.onMoved); options.socket.on('voice:room', this.onRoom); options.socket.on('voice:removed', this.onRemoved); options.socket.on('connect', this.onConnect);
+    options.socket.on('disconnect', this.onDisconnect);
     this.media.on(RoomEvent.TrackPublished, () => this.updateSubscriptions());
     this.media.on(RoomEvent.TrackUnpublished, () => this.updateSubscriptions());
     this.media.on(RoomEvent.ParticipantDisconnected, () => this.updateSubscriptions());
@@ -202,9 +246,40 @@ export class LiveKitTransport implements MediaTransport {
       this.sampleSpeakers();
     });
     this.media.on(RoomEvent.LocalTrackPublished, publication => { if (publication.source === Track.Source.ScreenShare) this.emitLocalScreen(); });
-    this.media.on(RoomEvent.LocalTrackUnpublished, publication => { if (publication.source === Track.Source.ScreenShare && this.lease) void this.stopShare().catch(e => options.emit('error', e.message)); });
-    this.media.on(RoomEvent.Reconnecting, () => options.emit('status', 'Reconnecting SFU…'));
+    this.media.on(RoomEvent.LocalTrackUnpublished, publication => {
+      if (publication.source !== Track.Source.ScreenShare || !this.lease) return;
+      const leaseId = this.lease.id;
+      // Full SDK reconnects unpublish all tracks before republishing them.
+      // A real capture end is also handled by the browser's ended listener.
+      queueMicrotask(() => {
+        if (this.media.state === 'connected' && this.lease?.id === leaseId) {
+          void this.stopShare().catch(e => options.emit('error', e.message));
+        }
+      });
+    });
+    this.media.on(RoomEvent.Reconnecting, () => {
+      options.emit('status', 'Reconnecting SFU…');
+      if (this.mediaDeadline || !this.channelId) return;
+      const generation = this.generation;
+      this.mediaDeadline = setTimeout(() => {
+        this.mediaDeadline = undefined;
+        if (generation !== this.generation || this.media.state !== 'reconnecting') return;
+        this.silenceInput();
+        void this.media.disconnect().then(() => {
+          if (generation === this.generation && !this.recovery.request()) this.endRecovery();
+        }).catch(() => { if (generation === this.generation) this.endRecovery(); });
+      }, 15000);
+    });
     this.media.on(RoomEvent.Reconnected, () => {
+      clearTimeout(this.mediaDeadline);
+      this.mediaDeadline = undefined;
+      if (!this.channelId) return;
+      if (this.lease && !this.sharePermissionWait && !this.media.localParticipant.getTrackPublication(Track.Source.ScreenShare)) {
+        if (!this.recovery.request()) {
+          void this.stopShare().catch(e => options.emit('error', e.message));
+          options.emit('notice', 'Your screen share stopped while reconnecting. Start it again to continue.');
+        }
+      }
       this.appliedMicrophone = undefined;
       this.applyVolumes();
       this.updateSubscriptions();
@@ -212,6 +287,8 @@ export class LiveKitTransport implements MediaTransport {
       if (!this.recovery.pending) options.emit('status', 'Voice connected through SFU');
     });
     this.media.on(RoomEvent.Disconnected, reason => {
+      clearTimeout(this.mediaDeadline);
+      this.mediaDeadline = undefined;
       if (!this.channelId || this.joining) return;
       if (reason === DisconnectReason.PARTICIPANT_REMOVED || reason === DisconnectReason.DUPLICATE_IDENTITY || !this.recovery.request()) this.endRecovery();
     });
@@ -229,10 +306,10 @@ export class LiveKitTransport implements MediaTransport {
       await this.media.startAudio(); await this.state(); current();
       this.recovery.remember(channelId, result);
       this.options.emit('room', this.room); this.options.emit('status', 'Voice connected through SFU');
-      if (!this.options.socket.connected) this.recovery.request();
+      if (!this.options.socket.connected || this.controlPaused) this.recovery.request();
     } catch (e) { if (generation === this.generation) await this.leave(); throw e; } finally { if (generation === this.generation) this.joining = false; }
   }
-  private microphoneEnabled() { const self = this.room?.members.find(m => m.user.id === this.options.userId); return !this.listenOnly && !this.muted && !self?.serverMuted && !self?.serverDeafened; }
+  private microphoneEnabled() { const self = this.room?.members.find(m => m.user.id === this.options.userId); return Boolean(this.channelId && !this.controlPaused && this.options.socket.connected && !this.listenOnly && !this.muted && !self?.serverMuted && !self?.serverDeafened); }
   private reportMicrophoneBlock(error: unknown) {
     const reason = microphoneBlock(error);
     if (!reason) throw error;
@@ -308,22 +385,56 @@ export class LiveKitTransport implements MediaTransport {
     const share = this.videoShare(participant.identity, track.source);
     if (share && this.watchedShares.has(share.id) && this.deliveredScreens.get(share.id) !== track && !this.hiddenScreens.has(share.id)) {
       this.deliveredScreens.set(share.id, track);
-      this.options.emit('screen', { userId: share.userId, leaseId: share.id, stream: new MediaStream([track.mediaStreamTrack]), attach: element => { track.attach(element); return () => { track.detach(element); }; } });
+      this.options.emit('screen', {
+        userId: share.userId, leaseId: share.id, stream: new MediaStream([track.mediaStreamTrack]),
+        attach: element => { track.attach(element); return () => { track.detach(element); }; },
+        retryVideo: () => {
+          if (!this.watchedShares.has(share.id) || this.deliveredScreens.get(share.id) !== track) return;
+          const publication = participant.getTrackPublication(track.source);
+          if (publication?.track === track) this.retryVideo(publication);
+        },
+      });
     }
   }
+  private retryVideo(publication: RemoteTrackPublication) {
+    if (!publication.isDesired || publication.isMuted || this.media.state !== 'connected') return;
+    const now = Date.now();
+    const prior = this.videoRetries.get(publication);
+    if (prior && prior.at > now) return;
+    const delay = Math.min(32000, (prior?.delay ?? 4000) * 2);
+    this.videoRetries.set(publication, { at: now + delay, delay });
+    publication.setSubscribed(false);
+    publication.setSubscribed(true);
+    this.applyScreenPriority(publication);
+  }
   private publishedState = ''; private stateTask: Promise<void> | null = null;
+  private stateKey() {
+    return JSON.stringify([this.channelId, this.generation, this.muted || this.listenOnly, this.deafened]);
+  }
   private async state() {
+    const generation = this.generation;
     await this.applyMicrophone();
+    if (generation !== this.generation) return;
     if (!this.stateTask) this.stateTask = Promise.resolve().then(async () => {
       while (this.channelId && this.media.state === 'connected' && this.options.socket.connected) {
-        const key = JSON.stringify([this.channelId, this.generation, this.muted || this.listenOnly, this.deafened]);
+        const key = this.stateKey();
         if (key === this.publishedState) break;
-        await ack(this.options.socket, 'voice:state', { muted: this.muted || this.listenOnly, deafened: this.deafened, requestId: crypto.randomUUID() }); this.publishedState = key;
+        // The service may commit a write whose reply gets lost.
+        this.publishedState = '';
+        const result = await ack(this.options.socket, 'voice:state', { epoch: this.epoch, muted: this.muted || this.listenOnly, deafened: this.deafened, requestId: crypto.randomUUID() });
+        if (generation !== this.generation) return;
+        if (result?.removed) { this.endRecovery(); break; }
+        this.publishedState = key;
       }
-    }).finally(() => { this.stateTask = null; });
+    }).finally(() => { if (generation === this.generation) this.stateTask = null; });
     await this.stateTask;
   }
-  async setMuted(value: boolean) { if (this.muted === value) return; this.muted = value; if (this.channelId && this.media.state === 'connected') await this.state(); }
+  async setMuted(value: boolean) {
+    if (value) this.silenceInput();
+    if (this.muted === value) return;
+    this.muted = value;
+    if (this.channelId && this.media.state === 'connected') await this.state();
+  }
   private applyVolumes() {
     const silent = this.deafened || this.room?.members.find(m => m.user.id === this.options.userId)?.serverDeafened;
     for (const p of this.media.remoteParticipants.values()) {
@@ -430,6 +541,10 @@ export class LiveKitTransport implements MediaTransport {
   async startShare(quality: ScreenQuality = '720p15', options: { includeAudio?: boolean; bandwidth?:number } = {}) {
     if (!this.channelId) throw new Error('Join a voice channel first.');
     if (this.lease || this.sharePermissionWait) return;
+    if (this.pendingStop || this.stopping || !this.options.socket.connected || this.recovery.pending) {
+      void this.flushStop();
+      throw new Error('Wait for the current share change to finish.');
+    }
     const wantAudio = Boolean(options.includeAudio && this.getCapabilities().sharedAudio);
     const requested = screenSettings(quality, this.options.screenPolicy, { maxHeight: 1080, includeAudio: wantAudio }, options.bandwidth);
     const generation = this.generation, wait = new AbortController();
@@ -451,9 +566,14 @@ export class LiveKitTransport implements MediaTransport {
         else wait.abort();
       }, { once: true });
       const includeAudio = wantAudio && stream.getAudioTracks().length > 0;
-      const result = await ack(this.options.socket, 'share:start', { protocolVersion: 2, includeAudio, ...shareHeight(quality) });
-      if (wait.signal.aborted && generation === this.generation && this.options.socket.connected) {
-        await ack(this.options.socket, 'share:stop', {}).catch(() => {});
+      if (!this.options.socket.connected || this.recovery.pending) throw new Error('Reconnecting voice…');
+      const result = await ack(this.options.socket, 'share:start', { protocolVersion: 2, includeAudio, ...shareHeight(quality) })
+        .catch(error => {
+          if (error.code === 'TIMEOUT' && generation === this.generation) this.queueStop();
+          throw error;
+        });
+      if (wait.signal.aborted && generation === this.generation) {
+        this.queueStop(result.lease.id);
       }
       current();
       this.lease = result.lease;
@@ -591,7 +711,32 @@ export class LiveKitTransport implements MediaTransport {
     }
     this.appliedScreenTarget = undefined;
   }
-  async stopShare() { this.sharePermissionWait?.abort(); stopScreenCapture(this.screenCapture); this.screenCapture = null; const lease = this.lease; this.lease = null; this.options.emit('localScreen', null); await this.media.localParticipant.setScreenShareEnabled(false); if (lease) await ack(this.options.socket, 'share:stop', { requestId: crypto.randomUUID() }).catch(() => {}); }
+  private queueStop(leaseId?: string) {
+    this.pendingStop = { requestId: crypto.randomUUID(), epoch: this.epoch, leaseId };
+    void this.flushStop();
+  }
+  private flushStop() {
+    const pending = this.pendingStop;
+    if (!pending || this.stopping || !this.options.socket.connected) return this.stopping;
+    const task = ack(this.options.socket, 'share:stop', pending).then(() => {
+      if (this.pendingStop === pending) this.pendingStop = undefined;
+    }).catch(() => {
+      // Resume or the next healthy heartbeat replays this exact receipt.
+    }).finally(() => { if (this.stopping === task) this.stopping = undefined; });
+    this.stopping = task;
+    return task;
+  }
+  async stopShare() {
+    this.sharePermissionWait?.abort();
+    stopScreenCapture(this.screenCapture);
+    this.screenCapture = null;
+    const lease = this.lease;
+    this.lease = null;
+    this.options.emit('localScreen', null);
+    if (lease && this.channelId) this.queueStop(lease.id);
+    await this.media.localParticipant.setScreenShareEnabled(false);
+    await this.stopping;
+  }
   async stopShareAudio() {
     const lease = this.lease, capture = this.screenCapture;
     if (!capture || !lease) return;
@@ -710,6 +855,11 @@ export class LiveKitTransport implements MediaTransport {
       const screens = [...this.media.remoteParticipants.values()].flatMap(participant =>
         [...participant.videoTrackPublications.values()].filter(publication =>
           this.videoShare(participant.identity, publication.source) && publication.isDesired && !publication.isMuted));
+      for (const publication of screens) {
+        if (publication.track) continue;
+        if (!this.videoRetries.has(publication)) this.videoRetries.set(publication, { at: Date.now() + 5000, delay: 4000 });
+        else this.retryVideo(publication);
+      }
       const [reports, outbound, inbound] = await Promise.all([Promise.all(microphones.map(async publication => ({
         sid: publication.trackSid,
         stats: await publication.track?.getRTCStatsReport().catch(() => undefined)
@@ -794,6 +944,13 @@ export class LiveKitTransport implements MediaTransport {
     this.generation++;
     this.joining = false;
     this.channelId = null;
+    clearTimeout(this.mediaDeadline);
+    this.mediaDeadline = undefined;
+    this.controlPaused = false;
+    this.silenceInput();
+    this.pendingStop = undefined;
+    this.stopping = undefined;
+    this.stateTask = null;
     this.epoch = '';
     clearInterval(this.heartbeat);
     clearInterval(this.meterTimer); this.reported.clear();
@@ -821,5 +978,5 @@ export class LiveKitTransport implements MediaTransport {
     this.options.emit('room', null);
     await notify;
   }
-  async destroy() { await this.leave(); this.recovery.destroy(); if (this.playbackContext.state !== 'closed') await this.playbackContext.close(); this.options.socket.off('voice:move', this.onMoved); this.options.socket.off('voice:room', this.onRoom); this.options.socket.off('voice:removed', this.onRemoved); this.options.socket.off('connect', this.onConnect); }
+  async destroy() { await this.leave(); this.recovery.destroy(); if (this.playbackContext.state !== 'closed') await this.playbackContext.close(); this.options.socket.off('voice:move', this.onMoved); this.options.socket.off('voice:room', this.onRoom); this.options.socket.off('voice:removed', this.onRemoved); this.options.socket.off('connect', this.onConnect); this.options.socket.off('disconnect', this.onDisconnect); }
 }

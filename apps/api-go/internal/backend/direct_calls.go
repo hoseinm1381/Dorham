@@ -5,9 +5,26 @@ import "sync"
 const directCallPrefix = "dm-call-"
 const directCallEvent = "dm:call-state"
 
+type callEndpoint struct {
+	socket, session, resumeToken string
+	until                        int64
+}
+
+func endpoint(p *peer, recoverable bool) callEndpoint {
+	e := callEndpoint{socket: p.id, session: p.session}
+	if recoverable {
+		e.resumeToken = Token()
+	}
+	return e
+}
+
+func (e *callEndpoint) valid(tx *DB, now int64) bool {
+	return (e.until == 0 || now < e.until) && voiceSessionActive(tx, e.session, now)
+}
+
 type directCall struct {
 	id, conversation, caller, callee, callerName, calleeName string
-	callerSocket, calleeSocket                               string
+	from, to                                                 callEndpoint
 	expires                                                  int64
 }
 
@@ -35,7 +52,7 @@ func (h *Hub) directCallActive(room string) bool {
 	h.directCalls.mu.Lock()
 	defer h.directCalls.mu.Unlock()
 	for id, call := range h.directCalls.byID {
-		if call.calleeSocket != "" && (room == "" || room == directCallPrefix+id) {
+		if call.to.socket != "" && (room == "" || room == directCallPrefix+id) {
 			return true
 		}
 	}
@@ -46,7 +63,7 @@ func directCallUser(tx *DB, uid string) M {
 	return tx.One("SELECT id,display_name FROM users WHERE id=? AND guest=0 AND banned=0 AND must_change_password=0 AND deleted_at IS NULL", uid)
 }
 
-func (h *Hub) startDirectCall(p *peer, conversation string) {
+func (h *Hub) startDirectCall(p *peer, conversation string, recoverable bool) {
 	h.a.DB.Tx(func(tx *DB) any {
 		cv := h.a.Service.Conversation(tx, p.uid, conversation, true)
 		Check(Str(cv, "kind") == "dm", 400, "NOT_DM", "Open a direct message to call someone.")
@@ -60,7 +77,7 @@ func (h *Hub) startDirectCall(p *peer, conversation string) {
 			tx.One("SELECT 1 FROM voice_members WHERE user_id IN (?,?) LIMIT 1", p.uid, other) == nil,
 			409, "CALL_BUSY", "One of you is already in a voice chat or call.")
 		call := &directCall{id: ID(), conversation: conversation, caller: p.uid, callee: other, callerName: Str(caller, "display_name"),
-			calleeName: Str(callee, "display_name"), callerSocket: p.id, expires: Now() + 30000}
+			calleeName: Str(callee, "display_name"), from: endpoint(p, recoverable), expires: Now() + 30000}
 		if h.directCalls.byID == nil {
 			h.directCalls.byID = make(map[string]*directCall)
 		}
@@ -75,27 +92,70 @@ func (c *directCall) state(phase, name string) M {
 	return M{"id": c.id, "conversationId": c.conversation, "phase": phase, "peerName": name, "expiresAt": c.expires}
 }
 
-func (h *Hub) acceptDirectCall(p *peer, id string) {
+func (h *Hub) acceptDirectCall(p *peer, id string, recoverable bool) {
 	h.a.DB.Tx(func(tx *DB) any {
 		h.directCalls.mu.Lock()
 		defer h.directCalls.mu.Unlock()
 		call := h.directCalls.byID[id]
-		Check(call != nil && call.callee == p.uid && call.calleeSocket == "" && call.expires > Now() &&
-			h.SessionForSocket(p.id) == p.session && h.SessionForSocket(call.callerSocket) != "", 409, "CALL_ENDED", "This call is no longer available.")
+		Check(call != nil && call.callee == p.uid && call.to.socket == "" && call.expires > Now() &&
+			h.SessionForSocket(p.id) == p.session && h.SessionForSocket(call.from.socket) != "", 409, "CALL_ENDED", "This call is no longer available.")
 		h.a.Service.Conversation(tx, p.uid, call.conversation, true)
 		Check(directCallUser(tx, call.caller) != nil && directCallUser(tx, call.callee) != nil, 403, "CALL_UNAVAILABLE", "Direct calls are unavailable for this conversation.")
 		Check(tx.One("SELECT 1 FROM voice_members WHERE user_id IN (?,?) LIMIT 1", call.caller, call.callee) == nil, 409, "CALL_BUSY", "One of you is already in a voice chat or call.")
-		call.calleeSocket = p.id
+		call.to = endpoint(p, recoverable)
 		for _, target := range h.snapshot() {
 			if target.uid == p.uid && target.id != p.id {
 				h.EmitSocket(target.id, directCallEvent, call.state("ended", ""))
 			}
 		}
-		for _, endpoint := range []struct{ socket, name string }{{call.callerSocket, call.calleeName}, {call.calleeSocket, call.callerName}} {
-			h.EmitSocket(endpoint.socket, directCallEvent, call.state("active", endpoint.name))
-		}
+		h.EmitSocket(call.from.socket, directCallEvent, call.activeState(&call.from))
+		h.EmitSocket(call.to.socket, directCallEvent, call.activeState(&call.to))
 		return nil
 	})
+}
+
+func (c *directCall) activeState(e *callEndpoint) M {
+	name := c.calleeName
+	if e == &c.to {
+		name = c.callerName
+	}
+	state := c.state("active", name)
+	if e.resumeToken != "" {
+		state["resumeToken"] = e.resumeToken
+	}
+	return state
+}
+
+// Only an endpoint that received the private grant at acceptance can rebind.
+// Never auto-attach other tabs using the same authenticated session.
+func (c *directCall) endpointFor(p *peer, token string) *callEndpoint {
+	if c == nil || c.to.socket == "" || token == "" {
+		return nil
+	}
+	e := &c.from
+	if c.callee == p.uid {
+		e = &c.to
+	} else if c.caller != p.uid {
+		return nil
+	}
+	if p.session != e.session || !Equal(token, e.resumeToken) {
+		return nil
+	}
+	return e
+}
+
+func (h *Hub) resumeDirectCall(p *peer, id, token string) M {
+	return h.a.DB.Tx(func(tx *DB) any {
+		h.directCalls.mu.Lock()
+		defer h.directCalls.mu.Unlock()
+		call := h.directCalls.byID[id]
+		e := call.endpointFor(p, token)
+		now := Now()
+		Check(e != nil && h.SessionForSocket(p.id) == p.session && call.from.valid(tx, now) && call.to.valid(tx, now), 409, "CALL_ENDED", "This call is no longer available.")
+		h.a.Service.Conversation(tx, p.uid, call.conversation, true)
+		e.socket, e.until = p.id, 0
+		return call.activeState(e)
+	}).(M)
 }
 
 func (h *Hub) admitDirectCall(uid, id string) bool {
@@ -103,10 +163,10 @@ func (h *Hub) admitDirectCall(uid, id string) bool {
 		h.directCalls.mu.Lock()
 		defer h.directCalls.mu.Unlock()
 		call := h.directCalls.byID[id]
-		if call == nil || call.calleeSocket == "" || (call.caller != uid && call.callee != uid) {
+		if call == nil || call.to.socket == "" || (call.caller != uid && call.callee != uid) {
 			return false
 		}
-		if !voiceSessionActive(tx, h.SessionForSocket(call.callerSocket), Now()) || !voiceSessionActive(tx, h.SessionForSocket(call.calleeSocket), Now()) {
+		if !call.from.valid(tx, Now()) || !call.to.valid(tx, Now()) {
 			return false
 		}
 		return mediaSafe(func() { h.a.Service.Conversation(tx, uid, call.conversation, true) })
@@ -118,7 +178,7 @@ func (h *Hub) directCallCredentials(p *peer, id string) M {
 		h.directCalls.mu.Lock()
 		defer h.directCalls.mu.Unlock()
 		call := h.directCalls.byID[id]
-		Check(call != nil && call.calleeSocket != "" && (call.callerSocket == p.id || call.calleeSocket == p.id),
+		Check(call != nil && call.to.socket != "" && call.from.valid(tx, Now()) && call.to.valid(tx, Now()) && (call.from.socket == p.id || call.to.socket == p.id),
 			403, "CALL_ENDED", "This call is no longer available.")
 		h.a.Service.Conversation(tx, p.uid, call.conversation, true)
 		c := h.a.C
@@ -132,21 +192,21 @@ func (h *Hub) directCallCredentials(p *peer, id string) M {
 func (h *Hub) finishDirectCall(call *directCall) string {
 	delete(h.directCalls.byID, call.id)
 	state := call.state("ended", "")
-	h.EmitSocket(call.callerSocket, directCallEvent, state)
-	if call.calleeSocket == "" {
+	h.EmitSocket(call.from.socket, directCallEvent, state)
+	if call.to.socket == "" {
 		h.EmitUser(call.callee, directCallEvent, state)
 		return ""
 	}
-	h.EmitSocket(call.calleeSocket, directCallEvent, state)
+	h.EmitSocket(call.to.socket, directCallEvent, state)
 	return directCallPrefix + call.id
 }
 
-func (h *Hub) endDirectCall(p *peer, id string) {
+func (h *Hub) endDirectCall(p *peer, id, token string) {
 	room := func() string {
 		h.directCalls.mu.Lock()
 		defer h.directCalls.mu.Unlock()
 		call := h.directCalls.byID[id]
-		if call == nil || !(call.callerSocket == p.id || call.calleeSocket == p.id || (call.callee == p.uid && call.calleeSocket == "")) {
+		if call == nil || !(call.endpointFor(p, token) != nil || call.from.socket == p.id || call.to.socket == p.id || (call.callee == p.uid && call.to.socket == "")) {
 			return ""
 		}
 		return h.finishDirectCall(call)
@@ -168,7 +228,7 @@ func (h *Hub) maintainDirectCalls() {
 		h.directCalls.mu.Lock()
 		defer h.directCalls.mu.Unlock()
 		for _, call := range h.directCalls.byID {
-			if (call.calleeSocket == "" && call.expires <= Now()) ||
+			if (call.to.socket == "" && call.expires <= Now()) || !call.from.valid(tx, Now()) || (call.to.socket != "" && !call.to.valid(tx, Now())) ||
 				directCallUser(tx, call.caller) == nil || directCallUser(tx, call.callee) == nil ||
 				!mediaSafe(func() { h.a.Service.Conversation(tx, call.caller, call.conversation, true) }) {
 				if room := h.finishDirectCall(call); room != "" {
@@ -183,12 +243,22 @@ func (h *Hub) maintainDirectCalls() {
 	}
 }
 
-func (h *Hub) directCallDisconnected(p *peer) {
+func (h *Hub) directCallDisconnected(p *peer, reason string) {
 	h.directCalls.mu.Lock()
 	call := h.directCalls.forUser(p.uid)
 	var room string
-	if call != nil && (call.callerSocket == p.id || call.calleeSocket == p.id || (call.callee == p.uid && call.calleeSocket == "" && !h.Online(p.uid))) {
-		room = h.finishDirectCall(call)
+	if call != nil && (call.from.socket == p.id || call.to.socket == p.id || (call.callee == p.uid && call.to.socket == "" && !h.Online(p.uid))) {
+		e := &call.from
+		if call.callee == p.uid {
+			e = &call.to
+		}
+		if call.to.socket != "" && e.resumeToken != "" && transientVoiceDisconnect(reason) {
+			if e.until == 0 {
+				e.until = Now() + 30000
+			}
+		} else {
+			room = h.finishDirectCall(call)
+		}
 	}
 	h.directCalls.mu.Unlock()
 	if room != "" {

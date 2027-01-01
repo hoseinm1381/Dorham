@@ -22,7 +22,7 @@
 .saved-invite { border:1px solid #ffffff18; border-radius:8px; padding:10px; margin-top:12px; }
 .saved-invite small { display:block; margin:8px 0; color:#b8b6c7; }
 .saved-invite input { min-width:0; }
-@media(max-width:600px) { .voice-collapsed.voice-stage { padding:3px 10px; } .voice-collapsed .voice-stage-heading { gap:5px; } .voice-collapsed .voice-stage-heading > span { gap:6px; } .invite-options { flex-direction:column; } }
+@media(max-width:740px) { .voice-collapsed.voice-stage { padding:3px 10px; } .voice-collapsed .voice-stage-heading { gap:5px; } .voice-collapsed .voice-stage-heading > span { gap:6px; } .invite-options { flex-direction:column; } }
 .chat-block-button { border:1px solid #ffffff22; border-radius:6px; padding:6px 8px; font-size:11px; color:#e4bdc7; white-space:nowrap; }
 .blocked-chat-note { margin:0; padding:9px 18px; background:#c66b7a18; color:#e6bbc3; font-size:12px; }
-@media(max-width:600px) { .topbar-actions .chat-block-button { max-width:90px; white-space:normal; font-size:10px; } .topbar:has(.chat-block-button) .connection-pill { display:none; } }
+@media(max-width:740px) { .topbar-actions .chat-block-button { max-width:90px; white-space:normal; font-size:10px; } .topbar:has(.chat-block-button) .connection-pill { display:none; } }

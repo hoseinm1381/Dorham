@@ -110,11 +110,13 @@ export function StreamView({
   const [stalled, setStalled] = useState(false);
   const stream = screen?.stream;
   const attach = screen?.attach;
+  const retryVideo = screen?.retryVideo;
 
   useEffect(() => {
     const element = video.current;
     if (!element || !stream) return;
     setReceived(false);
+    setStalled(false);
     setDelayed(false);
     const detach = attach?.(element);
     if (!attach) element.srcObject = stream;
@@ -127,7 +129,9 @@ export function StreamView({
         element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
         element.currentTime === previousTime
       ) {
-        if (performance.now() - lastMotion > 3000) setStalled(true);
+        const idle = performance.now() - lastMotion;
+        if (idle > 3000) setStalled(true);
+        if (idle >= 8000 && !document.hidden) retryVideo?.();
         return;
       }
       previousTime = element.currentTime;
@@ -147,7 +151,7 @@ export function StreamView({
       detach?.();
       element.srcObject = null;
     };
-  }, [stream, attach]);
+  }, [stream, attach, retryVideo]);
 
   useEffect(() => {
     if (android) return;

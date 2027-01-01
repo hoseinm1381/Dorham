@@ -22,6 +22,38 @@ use url::Url;
 use uuid::Uuid;
 pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub type Reply = std::result::Result<Value, String>;
+pub type CheckedReply = std::result::Result<Value, WireError>;
+
+#[derive(Debug)]
+pub struct WireError {
+    pub code: String,
+    pub message: String,
+}
+impl WireError {
+    fn new(code: &str, message: &str) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        }
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            "QUEUE_FULL"
+                | "TIMEOUT"
+                | "DISCONNECTED"
+                | "RECONNECTING"
+                | "RATE_LIMIT"
+                | "INTERNAL"
+                | "SERVICE_UNAVAILABLE"
+                | "TEMPORARILY_UNAVAILABLE"
+        )
+    }
+}
+
+const WRITE_LIMIT: Duration = Duration::from_secs(5);
+const DELIVERY_LIMIT: Duration = Duration::from_secs(2);
 
 /// The CONNECT tunnel is limited to Dorham's official endpoints. The TLS
 /// handshake always uses the original hostname, including certificate checks.
@@ -78,7 +110,7 @@ pub struct Wire {
 struct Call {
     name: String,
     body: Value,
-    reply: oneshot::Sender<Reply>,
+    reply: oneshot::Sender<CheckedReply>,
     expires: Instant,
 }
 impl Wire {
@@ -89,8 +121,16 @@ impl Wire {
     pub fn enqueue(
         &self,
         name: &str,
-        mut body: Value,
+        body: Value,
     ) -> Result<impl std::future::Future<Output = Reply> + Send + use<>, String> {
+        let pending = self.enqueue_checked(name, body).map_err(|e| e.message)?;
+        Ok(async move { pending.await.map_err(|e| e.message) })
+    }
+    pub fn enqueue_checked(
+        &self,
+        name: &str,
+        mut body: Value,
+    ) -> Result<impl std::future::Future<Output = CheckedReply> + Send + use<>, WireError> {
         if let Some(fields) = body.as_object_mut() {
             fields
                 .entry("requestId")
@@ -105,12 +145,19 @@ impl Wire {
                 expires: Instant::now()
                     + Duration::from_secs(if name == "share:input" { 1 } else { 12 }),
             })
-            .map_err(|_| "Connection busy. Try again.".to_string())?;
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Closed(_) => {
+                    WireError::new("DISCONNECTED", "Dorham disconnected. Try again.")
+                }
+                mpsc::error::TrySendError::Full(_) => {
+                    WireError::new("QUEUE_FULL", "Connection busy. Try again.")
+                }
+            })?;
         Ok(async move {
             timeout(Duration::from_secs(13), rx)
                 .await
-                .map_err(|_| "The room did not respond.".to_string())?
-                .map_err(|_| "Dorham disconnected. Try again.".to_string())?
+                .map_err(|_| WireError::new("TIMEOUT", "The room did not respond."))?
+                .map_err(|_| WireError::new("DISCONNECTED", "Dorham disconnected. Try again."))?
         })
     }
 }
@@ -120,7 +167,7 @@ enum Packet {
     Denied,
     Close,
     Push(Option<u64>, String, Value),
-    Ack(u64, Reply),
+    Ack(u64, CheckedReply),
     Ignore,
 }
 fn parse(text: &str) -> Packet {
@@ -168,10 +215,12 @@ fn parse(text: &str) -> Packet {
         let reply = if answer["ok"] == true {
             Ok(answer["data"].take())
         } else {
-            Err(answer["error"]["message"]
-                .as_str()
-                .unwrap_or("The server refused this action.")
-                .to_owned())
+            Err(WireError::new(
+                answer["error"]["code"].as_str().unwrap_or("UNKNOWN"),
+                answer["error"]["message"]
+                    .as_str()
+                    .unwrap_or("The server refused this action."),
+            ))
         };
         return Packet::Ack(id, reply);
     }
@@ -192,6 +241,10 @@ async fn handshake(origin: &str, token: &str, relay: bool) -> Result<Ws> {
     ws.send(Message::text(format!("40{}", json!({"token":token}))))
         .await?;
     Ok(ws)
+}
+async fn deliver(events: &mpsc::Sender<Incoming>, event: Incoming) -> Result<()> {
+    timeout(DELIVERY_LIMIT, events.send(event)).await??;
+    Ok(())
 }
 async fn pump(
     ws: &mut Ws,
@@ -222,7 +275,7 @@ async fn pump(
                 }
                 next=next.wrapping_add(1);
                 let text=format!("42{next}{}",json!([call.name,call.body]));
-                timeout(Duration::from_secs(5),ws.send(Message::text(text))).await??;
+                timeout(WRITE_LIMIT,ws.send(Message::text(text))).await??;
                 pending.insert(next,call);
             }
             msg=ws.next()=>{
@@ -230,20 +283,20 @@ async fn pump(
                 last=Instant::now();
                 match m {
                     Message::Text(s)=>match parse(&s){
-                        Packet::Ping(data)=>timeout(Duration::from_secs(5),ws.send(Message::text(format!("3{data}")))).await??,
-                        Packet::Ready=>{ready=true;events.send(Incoming::Up).await?;}
-                        Packet::Denied=>{events.send(Incoming::Reauth).await?;break}
+                        Packet::Ping(data)=>timeout(WRITE_LIMIT,ws.send(Message::text(format!("3{data}")))).await??,
+                        Packet::Ready=>{ready=true;deliver(events,Incoming::Up).await?;}
+                        Packet::Denied=>{deliver(events,Incoming::Reauth).await?;break}
                         Packet::Close=>break,
                         Packet::Ack(id,value)=>if let Some(call)=pending.remove(&id){let _=call.reply.send(value);},
                         Packet::Push(ack,name,data)=>{
                             if name=="connection:probe"{
-                                if let Some(id)=ack{ws.send(Message::text(format!("43{id}[{{\"version\":1}}]"))).await?;}
-                            }else{events.send(Incoming::Push(name,data)).await?;}
+                                if let Some(id)=ack{timeout(WRITE_LIMIT,ws.send(Message::text(format!("43{id}[{{\"version\":1}}]")))).await??;}
+                            }else{deliver(events,Incoming::Push(name,data)).await?;}
                         }
                         Packet::Ignore=>{}
                     },
                     Message::Close(_)=>break,
-                    Message::Ping(_)=>ws.flush().await?,
+                    Message::Ping(_)=>timeout(WRITE_LIMIT,ws.flush()).await??,
                     _=>{}
                 }
             }
@@ -261,6 +314,15 @@ pub fn start(
     tokio::spawn(async move {
         let mut backoff = 500u64;
         loop {
+            // Keep a slot for Down even when a stalled consumer forces the pump
+            // to close. Never open a new socket while delivery is still blocked.
+            let down = tokio::select! {
+                _ = auth.wait_for(|token| token.is_empty()) => break,
+                permit = events.reserve() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => break,
+                },
+            };
             let token = auth.borrow_and_update().clone();
             if token.is_empty() {
                 break;
@@ -275,16 +337,15 @@ pub fn start(
             };
             tokio::select! {
                 _ = events.closed() => break,
-                changed = auth.changed() => {
-                    if changed.is_err() || auth.borrow().is_empty() {
-                        break;
-                    }
-                }
+                // Established sockets are bound to a session ID. Token rotation
+                // updates credentials for the next handshake, not this socket.
+                _ = auth.wait_for(|token| token.is_empty()) => break,
                 _ = attempt => {}
             }
-            if auth.borrow().is_empty() || events.send(Incoming::Down).await.is_err() {
+            if auth.borrow().is_empty() || events.is_closed() {
                 break;
             }
+            down.send(Incoming::Down);
             if start.elapsed() > Duration::from_secs(15) {
                 backoff = 500;
             }
@@ -300,7 +361,7 @@ pub fn start(
                         }
                     }
                     c = calls.recv() => if let Some(call) = c {
-                        let _ = call.reply.send(Err("Reconnecting. Try again in a moment.".into()));
+                        let _ = call.reply.send(Err(WireError::new("RECONNECTING","Reconnecting. Try again in a moment.")));
                     } else {
                         return;
                     }
@@ -326,7 +387,7 @@ mod tests {
             Packet::Ack(19, Ok(_))
         ));
         assert!(
-            matches!(parse("430[{\"ok\":false,\"error\":{\"message\":\"Blocked\"}}]"),Packet::Ack(0,Err(s)) if s=="Blocked")
+            matches!(parse("430[{\"ok\":false,\"error\":{\"message\":\"Blocked\"}}]"),Packet::Ack(0,Err(e)) if e.message=="Blocked" && !e.retryable())
         );
         for bad in [
             "",
@@ -340,6 +401,107 @@ mod tests {
         ] {
             assert!(matches!(parse(bad), Packet::Ignore));
         }
+    }
+
+    #[tokio::test]
+    async fn checked_ack_uses_codes_and_preserves_display_text() {
+        let (tx, mut calls) = mpsc::channel(1);
+        let wire = Wire { tx };
+        for (code, message, retry) in [
+            ("RATE_LIMIT", "Slow down a little.", true),
+            ("INTERNAL", "Real-time action failed.", true),
+            ("TIMEOUT", "Timed out.", true),
+            ("VOICE_SESSION_ENDED", "The room did not respond.", false),
+            ("FORBIDDEN", "Connection busy. Try again.", false),
+            ("TIMED_OUT", "Access restricted.", false),
+        ] {
+            let response = json!([{"ok":false,"error":{"code":code,"message":message}}]);
+            let Packet::Ack(7, result) = parse(&format!("437{response}")) else {
+                panic!("Missing ack")
+            };
+            let pending = wire.enqueue_checked("voice:resume", json!({})).unwrap();
+            calls.recv().await.unwrap().reply.send(result).unwrap();
+            let error = pending.await.unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(error.message, message);
+            assert_eq!(error.retryable(), retry);
+        }
+        let pending = wire.enqueue_checked("voice:resume", json!({})).unwrap();
+        assert!(
+            matches!(wire.enqueue_checked("voice:resume", json!({})), Err(e) if e.retryable() && e.code=="QUEUE_FULL")
+        );
+        drop(calls);
+        assert_eq!(pending.await.unwrap_err().code, "DISCONNECTED");
+    }
+
+    #[tokio::test]
+    async fn full_delivery_queue_times_out_and_can_still_signal_disconnect() {
+        let (events, mut out) = mpsc::channel(2);
+        let down = events.reserve().await.unwrap();
+        deliver(&events, Incoming::Up).await.unwrap();
+        let result = timeout(
+            DELIVERY_LIMIT + Duration::from_secs(2),
+            deliver(&events, Incoming::Reauth),
+        )
+        .await
+        .expect("delivery must time out before the watchdog");
+        assert!(result.is_err());
+        down.send(Incoming::Down);
+        assert!(matches!(out.recv().await, Some(Incoming::Up)));
+        assert!(matches!(out.recv().await, Some(Incoming::Down)));
+    }
+
+    #[tokio::test]
+    async fn reload_and_token_rotation_preserve_the_active_socket_until_logout() {
+        timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (tx, rx) = watch::channel("first".to_owned());
+            let (_wire, mut events) = start(
+                format!("http://{}", listener.local_addr().unwrap()),
+                rx,
+                false,
+            );
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(Message::text("0{}")).await.unwrap();
+            assert!(
+                socket
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .to_text()
+                    .unwrap()
+                    .contains("first")
+            );
+            socket.send(Message::text("40{}")).await.unwrap();
+            assert!(matches!(events.recv().await, Some(Incoming::Up)));
+            socket
+                .send(Message::text(r#"427["connection:probe",{}]"#))
+                .await
+                .unwrap();
+            assert_eq!(
+                socket.next().await.unwrap().unwrap(),
+                Message::text(r#"437[{"version":1}]"#)
+            );
+            socket.send(Message::Ping(vec![5, 8].into())).await.unwrap();
+            assert_eq!(
+                socket.next().await.unwrap().unwrap(),
+                Message::Pong(vec![5, 8].into())
+            );
+            for token in ["first", "rotated"] {
+                tx.send_replace(token.to_owned());
+                socket.send(Message::text("2probe")).await.unwrap();
+                assert_eq!(
+                    socket.next().await.unwrap().unwrap(),
+                    Message::text("3probe")
+                );
+            }
+            tx.send_replace(String::new());
+            assert!(events.recv().await.is_none());
+        })
+        .await
+        .expect("socket should stay alive through renewal and close on logout");
     }
 
     #[tokio::test]

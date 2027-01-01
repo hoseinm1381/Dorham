@@ -20,6 +20,11 @@ func ShareView(row M, c Config) M {
 }
 func ReconcileShares(tx *DB, c Config) {
 	tx.Run("DELETE FROM share_leases WHERE expires_at<?", Now())
+	if c.StandardShareSlots == 0 {
+		// A zero slot budget allows all publishers to request the configured frame rate.
+		tx.Run("UPDATE share_leases SET tier='standard',policy_revision=policy_revision+1 WHERE tier='fallback'")
+		return
+	}
 	available := max(0, int64(c.StandardShareSlots)-N(tx.One("SELECT COUNT(*) AS count FROM share_leases WHERE tier='standard'")["count"]))
 	if available == 0 {
 		return
@@ -335,7 +340,9 @@ func (s *Service) VoiceAction(uid, socket, action string, body ...M) M {
 				}
 			}
 			tx.Run("UPDATE voice_members SET heartbeat=?,muted=?,deafened=?,eligible=? WHERE user_id=?", Now(), state["muted"], state["deafened"], state["eligible"], uid)
-			tx.Run("UPDATE share_leases SET expires_at=? WHERE user_id=? AND expires_at>=?", Now()+30000, uid, Now())
+			if action == "heartbeat" && (b["sharing"] == nil || B(b["sharing"])) {
+				tx.Run("UPDATE share_leases SET expires_at=? WHERE user_id=? AND expires_at>=?", Now()+30000, uid, Now())
+			}
 		}
 		s.MaintainRoom(tx, id, s.C.MediaTransport != "livekit" || action == "leave")
 		if action != "leave" && s.C.MediaTransport == "livekit" {
@@ -345,12 +352,15 @@ func (s *Service) VoiceAction(uid, socket, action string, body ...M) M {
 	}))
 	if removed || action == "leave" {
 		s.Notify("voice:changed", M{})
-	} else if action == "state" && changed {
+	} else if changed {
 		s.Notify("voice:state:changed", M{})
 	}
 	return result
 }
 func (s *Service) Share(uid, socket, rid string, stop, includeAudio bool, requestedHeight ...int64) M {
+	return s.share(uid, socket, rid, stop, includeAudio, "", "", requestedHeight...)
+}
+func (s *Service) share(uid, socket, rid string, stop, includeAudio bool, epoch, leaseID string, requestedHeight ...int64) M {
 	operation := "share.start"
 	if stop {
 		operation = "share.stop"
@@ -358,6 +368,12 @@ func (s *Service) Share(uid, socket, rid string, stop, includeAudio bool, reques
 	audio := includeAudio && !stop
 	height := int64(720)
 	payload := M{"includeAudio": audio}
+	if epoch != "" {
+		payload["epoch"] = epoch
+	}
+	if leaseID != "" {
+		payload["leaseId"] = leaseID
+	}
 	if !stop && len(requestedHeight) > 0 && requestedHeight[0] == 1080 {
 		height = 1080
 		payload["height"] = height
@@ -367,6 +383,9 @@ func (s *Service) Share(uid, socket, rid string, stop, includeAudio bool, reques
 		Check(vm != nil, 409, "NOT_IN_VOICE", "Join voice before sharing.")
 		id := S(vm["channel_id"])
 		if stop {
+			if (epoch != "" && epoch != Str(vm, "epoch")) || (leaseID != "" && tx.One("SELECT id FROM share_leases WHERE user_id=? AND id=?", uid, leaseID) == nil) {
+				return M{"stale": true}
+			}
 			tx.Run("DELETE FROM share_leases WHERE user_id=?", uid)
 			ReconcileShares(tx, s.C)
 			return M{"lease": nil}
@@ -380,10 +399,10 @@ func (s *Service) Share(uid, socket, rid string, stop, includeAudio bool, reques
 		room := N(tx.One("SELECT COUNT(*) AS count FROM share_leases WHERE channel_id=?", id)["count"])
 		Check((s.C.GlobalShares <= 0 || global < int64(s.C.GlobalShares)) && (s.C.RoomShares <= 0 || room < int64(s.C.RoomShares)), 409, "SHARE_LIMIT", "Screen-sharing capacity is full.")
 		tier := "fallback"
-		if N(tx.One("SELECT COUNT(*) AS count FROM share_leases WHERE tier='standard'")["count"]) < int64(s.C.StandardShareSlots) {
+		if s.C.StandardShareSlots == 0 || N(tx.One("SELECT COUNT(*) AS count FROM share_leases WHERE tier='standard'")["count"]) < int64(s.C.StandardShareSlots) {
 			tier = "standard"
 		}
-		Check(tier != "fallback" || room == 0, 409, "SHARE_LIMIT", "All three 30fps slots are occupied. This room already has a screen.")
+
 		now := Now()
 		lease := ID()
 		bitrate := int64(0)

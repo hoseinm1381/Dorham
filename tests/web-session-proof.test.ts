@@ -182,5 +182,5 @@ it('asks for confirmed cookie delivery and retries a lost renewal without cleari
     expect(init.headers['X-CSRF-Token']).toBe('old-proof');
   }
   await expect(api.request('/auth/me')).resolves.toMatchObject({ user: { id: 'same-user' } });
-  expect(window.dispatchEvent).not.toHaveBeenCalled();
+  expect(window.dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'dorham-api-unavailable' }));
 });

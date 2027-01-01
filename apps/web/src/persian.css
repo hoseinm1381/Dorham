@@ -45,7 +45,7 @@
 .connection-ping.slow { color:#efa0a8; }
 .connection-ping.unknown { color:#999daf; }
 .message-byline .connection-ping { font-size:9px; }
-@media(max-width:600px) {
+@media(max-width:740px) {
   [dir="rtl"] .server-rail { left:auto; right:-62px; transition:right .2s; }
   [dir="rtl"] .nav-open .server-rail { left:auto; right:0; }
   [dir="rtl"] .sidebar { left:auto; right:-257px; transition:right .2s; }

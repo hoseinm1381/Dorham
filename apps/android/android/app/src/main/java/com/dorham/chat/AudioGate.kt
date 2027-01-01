@@ -36,6 +36,9 @@ internal class AudioGate {
     private var cutoff = 0.0
 
     @Volatile
+    var muted = false
+
+    @Volatile
     private var heardUntil = 0L
 
     private var gateUntil = 0L
@@ -50,6 +53,12 @@ internal class AudioGate {
     }
 
     fun processCapturePcm16(buffer: ByteBuffer, count: Int, nowMs: Long) {
+        if (muted) {
+            AndroidMediaPolicy.eraseInput(buffer, minOf(count, buffer.limit()))
+            heardUntil = 0L
+            gateUntil = 0L
+            return
+        }
         val level = rms(buffer, count)
         val limit = cutoff
         if (limit > 0.0 && level >= limit) {
@@ -74,6 +83,7 @@ internal class AudioGate {
     fun isRemoteHeard(userId: String, nowMs: Long): Boolean = nowMs < (remoteHeard[userId] ?: 0L)
 
     fun reset() {
+        muted = true
         remoteHeard.clear()
         heardUntil = 0L
         gateUntil = 0L

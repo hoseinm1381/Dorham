@@ -99,7 +99,11 @@ impl Desktop {
         }
     }
     pub fn enter_voice(&mut self, room: &Room, w: &mut Window, cx: &mut Context<Self>) {
-        if self.rt.call.channel != room.channel {
+        if self.rt.call.channel == room.channel {
+            if self.rt.socket && !self.rt.call.connected {
+                self.action(Action::RetryVoice(self.rt.call.epoch.clone()));
+            }
+        } else {
             if !self.rt.socket {
                 self.error = self
                     .tr("Reconnecting to voice. Please try again in a moment.")

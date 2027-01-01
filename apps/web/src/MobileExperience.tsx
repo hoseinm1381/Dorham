@@ -7,9 +7,9 @@ import { SpeakingButton } from './LiveStatus';
 import { t, formatNumber } from './i18n';
 import './mobile.css';
 const landscapeQuery = '(orientation: landscape) and (min-width: 500px) and (max-height: 600px)';
-const getLayout = () => matchMedia(landscapeQuery).matches ? 'landscape' : matchMedia('(max-width:600px)').matches ? 'compact' : 'wide';
+const getLayout = () => matchMedia(landscapeQuery).matches ? 'landscape' : matchMedia('(max-width:740px)').matches ? 'compact' : 'wide';
 function watchLayout(notify: () => void) {
-  const queries = [matchMedia(landscapeQuery), matchMedia('(max-width:600px)')];
+  const queries = [matchMedia(landscapeQuery), matchMedia('(max-width:740px)')];
   for (const query of queries) query.addEventListener('change', notify);
   return () => { for (const query of queries) query.removeEventListener('change', notify); };
 }

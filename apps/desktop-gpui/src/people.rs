@@ -55,7 +55,6 @@ impl Desktop {
                 let _ = self.tx.send(Command::Members(server.clone()));
                 self.tr("Members")
             }
-            "person-menu" => self.tr("Member"),
             "person" => {
                 p.width = 420.;
                 if !id.is_empty()
@@ -72,14 +71,18 @@ impl Desktop {
                 }
                 self.tr("Profile")
             }
-            "manage-person" => {
+            "person-menu" | "manage-person" => {
                 if !server.is_empty()
                     && self.members.iter().any(|m| m.user.id == id)
                     && self.can_moderate_member(&id)
                 {
                     self.start_load(p, format!("/servers/{server}/members/{id}/moderation"))
                 }
-                self.tr("Manage member")
+                if p.kind == "person-menu" {
+                    self.tr("Member")
+                } else {
+                    self.tr("Manage member")
+                }
             }
             "moderation-log" | "bans" => {
                 self.start_load(p, format!("/servers/{server}/{}", p.kind));
@@ -534,30 +537,42 @@ impl Desktop {
                         .child(moves)
                 }
             }
-            for (key, action, title) in [
-                ("timeout", "timeout", self.tr("Time out")),
-                ("timeout", "untimeout", self.tr("Remove timeout")),
-                ("kick", "kick", self.tr("Remove from server")),
-                ("ban", "ban", self.tr("Ban from server")),
-            ] {
-                if powers[key] != true {
-                    continue;
-                }
-                if key == "timeout"
-                    && (action == "untimeout")
-                        != (info["timeoutUntil"].as_i64().unwrap_or_default() > vault::now())
-                {
-                    continue;
-                }
-                let target = json!({"id":id,"name":u.display_name,"action":action});
-                d = d.child(
-                    option(action, "shield-alert", title, false)
-                        .text_color(rgb(0xff95a2))
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.panel_go("moderate", target.clone(), w, cx)
-                        })),
-                )
+            d = self.moderation_actions(d, u, cx);
+        }
+        d
+    }
+    fn moderation_actions(
+        &self,
+        mut d: Stateful<Div>,
+        u: &User,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = &u.id;
+        let info = &self.panel.data;
+        let powers = &info["actions"];
+        for (key, action, title) in [
+            ("timeout", "timeout", self.tr("Time out")),
+            ("timeout", "untimeout", self.tr("Remove timeout")),
+            ("kick", "kick", self.tr("Remove from server")),
+            ("ban", "ban", self.tr("Ban from server")),
+        ] {
+            if powers[key] != true {
+                continue;
             }
+            if key == "timeout"
+                && (action == "untimeout")
+                    != (info["timeoutUntil"].as_i64().unwrap_or_default() > vault::now())
+            {
+                continue;
+            }
+            let target = json!({"id":id,"name":u.display_name,"action":action});
+            d = d.child(
+                option(action, "shield-alert", title, false)
+                    .text_color(rgb(0xff95a2))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.panel_go("moderate", target.clone(), w, cx)
+                    })),
+            )
         }
         d
     }

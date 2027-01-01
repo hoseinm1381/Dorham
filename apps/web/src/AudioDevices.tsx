@@ -55,6 +55,14 @@ export function AudioDeviceSettings({
     window.dispatchEvent(new Event('dorham-audio-devices'));
   }
 
+  function stopChecks() {
+    generation.current++;
+    cleanup.current();
+    speakerCleanup.current();
+    setTesting(false);
+    setLevel(0);
+  }
+
   async function microphoneTest() {
     if (testing) {
       generation.current++;
@@ -187,13 +195,7 @@ export function AudioDeviceSettings({
         onToggle={e => {
           const open = e.currentTarget.open;
           setVoiceTestOpen(open);
-          if (!open) {
-            generation.current++;
-            cleanup.current();
-            speakerCleanup.current();
-            setTesting(false);
-            setLevel(0);
-          }
+          if (!open) stopChecks();
         }}
       >
         <summary>{t('Test your voice')}</summary>
@@ -201,18 +203,7 @@ export function AudioDeviceSettings({
           <MicrophoneVoiceTest input={choices.input} output={choices.output} transport={transport} error={error} />
         )}
       </details>
-      <details
-        className="audio-advanced"
-        onToggle={e => {
-          if (!e.currentTarget.open) {
-            generation.current++;
-            cleanup.current();
-            speakerCleanup.current();
-            setTesting(false);
-            setLevel(0);
-          }
-        }}
-      >
+      <details className="audio-advanced">
         <summary>{t('Advanced audio')}</summary>
         <div className="audio-advanced-body">
           <div className="audio-device-options">
@@ -250,20 +241,20 @@ export function AudioDeviceSettings({
           </div>
           {!outputSupported && <p>{t('Speaker selection is not supported in this browser.')}</p>}
           {advancedControls}
-          <details className="audio-device-checks">
-            <summary>{t('Device checks')}</summary>
-            <div className="audio-test-actions">
-              <button type="button" className="secondary" onClick={() => { void microphoneTest(); }}>
-                {t(testing ? 'Stop microphone test' : 'Test microphone')}
-              </button>
-              <button type="button" className="secondary" onClick={() => { void speakerTest(); }}>
-                {t('Test speakers')}
-              </button>
-            </div>
-            {testing && <meter aria-label={t('Microphone level')} min={0} max={1} value={level} />}
-            <p role="status">{t(notice)}</p>
-          </details>
         </div>
+      </details>
+      <details className="audio-device-checks" onToggle={event => { if (!event.currentTarget.open) stopChecks(); }}>
+        <summary>{t('Device checks')}</summary>
+        <div className="audio-test-actions">
+          <button type="button" className="secondary" onClick={() => { void microphoneTest(); }}>
+            {t(testing ? 'Stop microphone test' : 'Test microphone')}
+          </button>
+          <button type="button" className="secondary" onClick={() => { void speakerTest(); }}>
+            {t('Test speakers')}
+          </button>
+        </div>
+        {testing && <meter aria-label={t('Microphone level')} min={0} max={1} value={level} />}
+        <p role="status">{t(notice)}</p>
       </details>
     </section>
   );

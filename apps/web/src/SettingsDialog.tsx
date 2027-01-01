@@ -30,6 +30,7 @@ export function SettingsDialog<Id extends string>({
   const filtered = groups.map(group => ({ ...group, sections: group.sections.filter(({id,label}) => settingsMatch(id,label,t(label),query)) })).filter(group => group.sections.length);
   const sections = filtered.flatMap(group => group.sections);
   const active = sections.find(section => section.id === selected) ?? sections[0] ?? groups.flatMap(group => group.sections)[0];
+  const groupLabel = groups.find(group => group.sections.some(section => section.id === active.id))?.label;
   const showingSection = selected === active.id;
   const mobile = () => matchMedia('(max-width: 680px)').matches;
 
@@ -50,6 +51,14 @@ export function SettingsDialog<Id extends string>({
     requestAnimationFrame(() => navigation.current?.querySelector<HTMLButtonElement>(`[data-section="${active.id}"]`)?.focus());
   }
 
+  function stepBack() {
+    if (mobile() && showingSection) back();
+    else if (query) {
+      search('');
+      navigation.current?.querySelector('input')?.focus();
+    } else close();
+  }
+
   useLayoutEffect(() => {
     function handleBack(event: Event) {
       if (event.defaultPrevented || !mobile() || !showingSection) return;
@@ -61,7 +70,7 @@ export function SettingsDialog<Id extends string>({
   }, [showingSection, active.id]);
 
   return <dialog ref={dialog} aria-label={title} className="modal-backdrop settings-backdrop"
-    onCancel={event => { event.preventDefault(); if (mobile() && showingSection) back(); else close(); }}
+    onCancel={event => { event.preventDefault(); stepBack(); }}
     onKeyDown={event => {
       if (event.key !== 'Tab') return;
       const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, summary, [tabindex]')]
@@ -77,12 +86,18 @@ export function SettingsDialog<Id extends string>({
     <div className="modal settings-dialog" data-show-section={showingSection}>
       <header className="settings-header">
         {showingSection && <button type="button" className="icon-button settings-back" onClick={back} aria-label={t('Back to settings')}><ArrowLeft size={20}/></button>}
-        <h2 ref={header} tabIndex={-1}>{title}</h2>
+        <h2 ref={header} tabIndex={-1}>
+          {title}
+          {sections.length > 0 && <span aria-hidden="true" className="settings-path">
+            {groupLabel && <span>{t(groupLabel)}</span>}
+            <bdi>{t(active.label)}</bdi>
+          </span>}
+        </h2>
         <button type="button" className="icon-button" onClick={close} aria-label={t('Close dialog')} title={t('Close dialog')}><X size={21}/></button>
       </header>
       <div className="settings-layout">
         <nav ref={navigation} className="settings-navigation" aria-label={t('Settings sections')}>
-          <input type="search" className="settings-search" aria-label={t('Search settings')} placeholder={t('Search settings')} value={query} onChange={event => search(event.target.value)} onKeyDown={event => {
+          <input type="search" className="settings-search" aria-label={t('Search settings')} placeholder={t('Search settings')} value={query} onChange={event => { if (mobile()) setSelected(undefined); search(event.target.value); }} onKeyDown={event => {
             if (event.key === 'Enter' && sections.length) { event.preventDefault(); setSelected(sections[0].id); requestAnimationFrame(() => content.current?.querySelector('h3')?.focus()); }
             if (event.key === 'Escape' && query) { event.preventDefault(); search(''); }
           }}/>

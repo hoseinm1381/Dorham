@@ -49,6 +49,23 @@ pub struct Api {
     pub auth: Option<tokio::sync::watch::Sender<String>>,
 }
 impl Api {
+    /// Parallel readers cannot rotate credentials or commit to the profile.
+    /// Only the owning worker processes expiration and retries a rejected read.
+    pub(crate) fn reader(&self) -> Self {
+        Self {
+            client: self.client.clone(),
+            origin: self.origin.clone(),
+            session: Session {
+                origin: self.origin.clone(),
+                access: self.session.access.clone(),
+                ..Default::default()
+            },
+            store: None,
+            auth: None,
+            status: Default::default(),
+            last_code: Default::default(),
+        }
+    }
     pub fn connect(origin: &str, relay: bool) -> Result<Self> {
         let mut builder = Client::builder()
             .no_proxy()
@@ -234,13 +251,7 @@ impl Api {
         if self.session.revoked {
             return Err("Session ended on the server. Please sign in again.".into());
         }
-        if !self.session.refresh.is_empty()
-            && (self.session.rotation.is_some()
-                || self.session.access.is_empty()
-                || crate::vault::now() - self.session.issued > 13 * 60000)
-        {
-            self.renew()?;
-        }
+        self.ensure_fresh()?;
         match self.perform(method, path, data) {
             Err((401, _))
                 if !self.session.refresh.is_empty()
@@ -251,6 +262,16 @@ impl Api {
             }
             r => r.map_err(|(_, s)| s),
         }
+    }
+    pub(crate) fn ensure_fresh(&mut self) -> Result<()> {
+        if !self.session.refresh.is_empty()
+            && (self.session.rotation.is_some()
+                || self.session.access.is_empty()
+                || crate::vault::now() - self.session.issued > 13 * 60000)
+        {
+            self.renew()?;
+        }
+        Ok(())
     }
     #[cfg(test)]
     pub fn login(&mut self, user: &str, password: &str) -> Result<Snapshot> {

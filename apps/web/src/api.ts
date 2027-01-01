@@ -229,20 +229,24 @@ export async function request<T = any>(route: string, body?: unknown, method = b
       body: payload instanceof FormData || payload instanceof Blob ? payload : payload ? JSON.stringify(payload) : undefined,
     });
   } catch (e) {
+    if (!options.signal?.aborted && requestOrigin === base) window.dispatchEvent(new Event('dorham-api-unavailable'));
     if (timeout.aborted) throw Object.assign(new Error('Connection timed out. Please try again.'), { code: 'TIMEOUT' });
     throw e;
   }
+  if (response.status >= 500 && requestOrigin === base) window.dispatchEvent(new Event('dorham-api-unavailable'));
   // Requests already in flight can carry the cookie retired by a renewal.
   // Retry only that race once, retaining the mutation's idempotency identifier.
   if (!native && response.status === 401 && retry && route !== '/auth/renew' && (webRenewal || credentialGeneration !== webCredentialGeneration)) {
     await webRenewal; return request<T>(route, payload, method, false, options);
   }
   const data = await response.json().catch(e => {
+    if (response.ok && !options.signal?.aborted && requestOrigin === base) window.dispatchEvent(new Event('dorham-api-unavailable'));
     if (timeout.aborted) throw Object.assign(new Error('Connection timed out. Please try again.'), { code: 'TIMEOUT' });
     if (options.signal?.aborted) throw e;
-    if (response.ok) throw new Error('The server returned an invalid response.');
+    if (response.ok) throw Object.assign(new Error('The server returned an invalid response.'), { code: 'INVALID_RESPONSE', status: response.status });
     return { error: { message: 'The server returned an invalid response.' } };
   });
+  if (data === null) throw Object.assign(new Error('The server returned an invalid response.'), { code: response.ok ? 'INVALID_RESPONSE' : undefined, status: response.status });
   const identityRejected = response.status === 401 && data.error?.code === 'UNAUTHENTICATED';
   if (native && identityRejected && retry && !/^\/auth\/(login|register|guest|recover|logout)(\/|$)/.test(route) &&
       ((access && access !== sentAccess) || await refreshSession())) {
@@ -314,6 +318,20 @@ export async function cancelAttachmentUpload(conversationId: string, draft: Uplo
   await removeLocal(scope, 'upload', conversationId).catch(() => {});
 }
 
+async function uploadPosition(route: string, scope: string, signal?: AbortSignal) {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    if (storageScope() !== scope) throw new Error('Your account changed. Reopen the upload to continue.');
+    try {
+      return await request<{ offset: number; state: string }>(`${route}/transfer`, undefined, 'GET', true, { signal });
+    } catch (cause) {
+      const status = (cause as { status?: number })?.status;
+      if (signal?.aborted || attempt >= 2 || (status && status < 500 && ![408, 425, 429].includes(status))) throw cause;
+      await new Promise(resolve => setTimeout(resolve, 900 * (attempt + 1)));
+    }
+  }
+}
+
 export async function uploadAttachment(file: File, conversationId: string, signal?: AbortSignal, onProgress?: (bytes: number) => void, saved?: UploadDraft) {
   const scope = storageScope(), draft = saved || { file, requestId: crypto.randomUUID() };
   await saveUpload(scope, conversationId, draft).catch(() => {});
@@ -329,7 +347,7 @@ export async function uploadAttachment(file: File, conversationId: string, signa
   };
   if (reserved.resumable) {
     const route = `/attachments/${reserved.id}`;
-    let progress = await request<{ offset: number; state: string }>(`${route}/transfer`, undefined, 'GET', true, { signal });
+    let progress = await uploadPosition(route, scope, signal);
     onProgress?.(progress.offset);
     const minChunk = 128 * 1024, maxChunk = 1024 * 1024;
     let retries = 0, chunkSize = minChunk;
@@ -356,7 +374,7 @@ export async function uploadAttachment(file: File, conversationId: string, signa
         chunkSize = Math.max(minChunk, chunkSize / 2);
         await new Promise(resolve => setTimeout(resolve, retries * 900));
         signal?.throwIfAborted();
-        progress = await request(`${route}/transfer`, undefined, 'GET', true, { signal });
+        progress = await uploadPosition(route, scope, signal);
       } finally { bandwidth.release(); }
     }
     return finished();
@@ -415,14 +433,22 @@ export async function downloadAttachment(id: string, name: string, conversation?
   if (!blob) {
     await waitForBulkTransfer(signal);
     const bandwidth = pauseBulkRequest(signal);
-    signal = bandwidth.signal;
+    const stalled = new AbortController();
+    signal = AbortSignal.any([bandwidth.signal, stalled.signal]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resetIdleTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(new Error('Download paused. Select Download to resume.')), 45000);
+    };
     try {
     await maintainSession();
     const partialKey = `partial:${id}`;
     let partial = await readLocal<{ blob: Blob; etag: string }>(scope, 'media', partialKey);
     const headers: Record<string, string> = access ? { Authorization: `Bearer ${access}` } : {};
     if (partial?.blob.size && partial.etag) { headers.Range = `bytes=${partial.blob.size}-`; headers['If-Range'] = partial.etag; }
+    resetIdleTimer();
     const response = await fetch(`${base}/api/v1/attachments/${encodeURIComponent(id)}/download`, { credentials: 'include', headers, signal });
+    resetIdleTimer();
     if (!response.ok) {
       if ([403, 404, 410, 416].includes(response.status)) await removeLocal(scope, 'media', partialKey).catch(() => {});
       const data = await response.json().catch(() => ({})); throw Object.assign(new Error(data.error?.message || 'File download failed.'), { status: response.status, code: data.error?.code });
@@ -436,12 +462,14 @@ export async function downloadAttachment(id: string, name: string, conversation?
     if (folder && response.body && !partial) {
       const transfer = new TransformStream<Uint8Array, Uint8Array>({
         transform(piece, controller) {
+          if (piece.byteLength) resetIdleTimer();
           if (scope !== storageScope()) throw new Error('Your account changed. Reopen the download to continue.');
           received += piece.byteLength;
           if (total) onProgress?.(received / total);
           controller.enqueue(piece);
         },
         flush() {
+          clearTimeout(timer);
           if (total && received !== total) throw new Error('Download paused. Select Download to resume.');
         }
       });
@@ -457,6 +485,7 @@ export async function downloadAttachment(id: string, name: string, conversation?
         for (;;) {
           const piece = await reader.read();
           if (piece.done) break;
+          if (piece.value.byteLength) resetIdleTimer();
           pieces.push(new Uint8Array(piece.value)); received += piece.value.byteLength;
           if (total) onProgress?.(received / total);
           if (etag && received - checkpoint >= 8 * 1024 * 1024 && storageScope() === scope) {
@@ -471,9 +500,10 @@ export async function downloadAttachment(id: string, name: string, conversation?
       if (etag && received && storageScope() === scope) await savePartialMedia(scope, partialKey, new Blob(pieces), etag, conversation).catch(() => {});
       throw cause;
     } finally { reader?.releaseLock(); }
+    clearTimeout(timer);
     await removeLocal(scope, 'media', partialKey).catch(() => {});
     if (storageScope() === scope) await saveMedia(scope, mediaKey, blob, conversation, /\.(jpg|jpeg|png|gif|webp)$/i.test(name) ? 'image' : /\.(mp4|webm)$/i.test(name) ? 'video' : 'file').catch(() => {});
-    } finally { bandwidth.release(); }
+    } finally { clearTimeout(timer); bandwidth.release(); }
   }
   if (scope !== storageScope()) return;
   signal?.throwIfAborted();

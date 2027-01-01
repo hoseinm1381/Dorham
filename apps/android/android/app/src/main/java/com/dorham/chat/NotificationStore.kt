@@ -7,7 +7,7 @@ import org.json.JSONObject
 internal class NotificationStore(context: Context) {
     companion object {
         private const val TAG = "DorhamNotifStore"
-        private const val KEY_ALIAS = "dorham.notifications.v1"
+        const val KEY_ALIAS = "dorham.notifications.v1"
         val guard = Any()
     }
 

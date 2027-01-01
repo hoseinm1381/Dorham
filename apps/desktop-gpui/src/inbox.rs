@@ -55,6 +55,8 @@ fn switch_people<'a>(snapshot: &'a Snapshot, query: &str) -> impl Iterator<Item 
 #[derive(Default)]
 pub struct Inbox {
     pending: VecDeque<Page>,
+    deferred: VecDeque<Page>,
+    visible: usize,
     active: Option<(String, Page)>,
     pub messages: Vec<Message>,
     pub filter: &'static str,
@@ -97,7 +99,6 @@ impl Page {
         }
         self.count += rows.len();
         if more
-            && self.count < 500
             && let Some(first) = rows.first()
             && first.sequence > self.read.saturating_add(1)
             && self.before.is_none_or(|s| first.sequence < s)
@@ -121,9 +122,60 @@ fn matches_filter(m: &Message, filter: &str, me: &str, direct: bool) -> bool {
         _ => false,
     }
 }
+fn latest_inbox_sequence(item: &Value, direct: bool) -> u64 {
+    if direct {
+        item["incomingSequence"]
+            .as_u64()
+            .or_else(|| item["sequence"].as_u64())
+    } else {
+        item["mentionSequence"].as_u64()
+    }
+    .unwrap_or_default()
+}
+
+impl Inbox {
+    fn continue_page(&mut self, mut p: Page) {
+        if p.count >= 500 {
+            p.count = 0;
+            self.deferred.push_back(p);
+        } else {
+            self.pending.push_back(p);
+        }
+    }
+    fn more(&mut self) {
+        self.visible += 120;
+        let n = self.limit.min(self.deferred.len());
+        self.pending.extend(self.deferred.drain(..n));
+    }
+}
+
 impl Desktop {
+    pub fn inbox_pending(&self, room: &Room) -> bool {
+        let item = &self.snapshot.unread[&room.id];
+        let direct = room.server.is_empty();
+        if direct
+            && self
+                .snapshot
+                .dms
+                .iter()
+                .any(|d| d.id == room.id && d.blocked)
+        {
+            return false;
+        }
+        let read = item["readSequence"].as_u64().unwrap_or_default().max(
+            self.chat
+                .browse
+                .reads
+                .get(&room.id)
+                .copied()
+                .unwrap_or_default(),
+        );
+        self.chat.browse.flagged.contains_key(&room.id)
+            || latest_inbox_sequence(item, direct) > read
+    }
     pub fn load_inbox(&mut self, limit: usize, cx: &mut Context<Self>) {
         let mut inbox = Inbox {
+            visible: 120,
             limit,
             filter: self.chat.browse.inbox.filter,
             ..Default::default()
@@ -135,9 +187,6 @@ impl Desktop {
         // Prioritize DM conversations first so busy channels without mentions never starve DMs.
         ordered.sort_by_key(|r| !r.server.is_empty());
         for r in ordered {
-            if inbox.pending.len() >= limit {
-                break;
-            }
             let flagged = self
                 .chat
                 .browse
@@ -145,7 +194,7 @@ impl Desktop {
                 .get(&r.id)
                 .filter(|s| safe_key(s))
                 .cloned();
-            if !safe_key(&r.id) || (self.unread(&r.id) == 0 && flagged.is_none()) {
+            if !safe_key(&r.id) || (!self.inbox_pending(r) && self.unread(&r.id) == 0) {
                 continue;
             }
             let read = self.snapshot.unread[&r.id]["readSequence"]
@@ -159,7 +208,12 @@ impl Desktop {
                         .copied()
                         .unwrap_or_default(),
                 );
-            inbox.pending.push_back(Page {
+            let queue = if inbox.pending.len() < limit {
+                &mut inbox.pending
+            } else {
+                &mut inbox.deferred
+            };
+            queue.push_back(Page {
                 id: r.id.clone(),
                 flagged,
                 read,
@@ -209,12 +263,14 @@ impl Desktop {
                 .map(|m| m.id.clone())
                 .collect::<HashSet<_>>();
             let me = &self.snapshot.me.id;
+            let direct = self.snapshot.dms.iter().any(|d| d.id == p.id);
             let block = &self.snapshot.blocked_users;
             state.messages.extend(
                 page.messages
                     .iter()
                     .filter(|m| {
                         m.conversation_id == p.id
+                            && matches_filter(m, "Unread", me, direct)
                             && !m.deleted
                             && !existing.contains(&m.id)
                             && (Some(&m.id) == p.flagged.as_ref()
@@ -227,7 +283,7 @@ impl Desktop {
                 .messages
                 .sort_by_key(|m| std::cmp::Reverse(m.created_at));
             if p.advance(&page.messages, page.has_more) {
-                state.pending.push_back(p)
+                state.continue_page(p)
             }
         } else {
             state.errors += 1
@@ -261,11 +317,7 @@ impl Desktop {
         }
         d = d.child(filters);
         let mut count = 0;
-        let pending = self
-            .rooms
-            .iter()
-            .filter(|r| self.unread(&r.id) > 0 || s.flagged.contains_key(&r.id))
-            .count();
+        let pending = self.rooms.iter().filter(|r| self.inbox_pending(r)).count();
         // Group matching messages by conversation into clean Discord-style cards
         let mut order: Vec<String> = Vec::new();
         let mut grouped: HashMap<String, Vec<&Message>> = HashMap::new();
@@ -290,13 +342,13 @@ impl Desktop {
                 continue;
             }
             count += 1;
+            if count > inbox.visible {
+                break;
+            }
             if !grouped.contains_key(&r.id) {
                 order.push(r.id.clone());
             }
             grouped.entry(r.id.clone()).or_default().push(m);
-            if count >= 120 {
-                break;
-            }
         }
         for rid in order {
             let Some(r) = self.rooms.iter().find(|r| r.id == rid) else {
@@ -444,10 +496,16 @@ impl Desktop {
                     cx.listener(|v, _, _, cx| v.load_inbox(v.chat.browse.inbox.limit, cx)),
                 ))
         }
-        if pending > inbox.limit {
-            d = d.child(button("inbox-more", self.tr("Load more"), false).on_click(
-                cx.listener(|v, _, _, cx| v.load_inbox(v.chat.browse.inbox.limit + 10, cx)),
-            ))
+        if count > inbox.visible || !inbox.deferred.is_empty() {
+            d = d.child(
+                button("inbox-more", self.tr("Load more"), false).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.chat.browse.inbox.more();
+                        v.next_inbox();
+                        cx.notify();
+                    },
+                )),
+            )
         }
         if pending > 0 {
             d = d.child(
@@ -698,6 +756,36 @@ mod tests {
     use super::{Page, matches_filter};
     use crate::model::Message;
     use serde_json::json;
+    #[test]
+    fn badge_excludes_ordinary_channel_posts_and_own_dms() {
+        let v = json!({"sequence":8,"incomingSequence":6,"mentionSequence":3});
+        assert_eq!(super::latest_inbox_sequence(&v, true), 6);
+        assert_eq!(super::latest_inbox_sequence(&v, false), 3);
+        assert_eq!(
+            super::latest_inbox_sequence(&json!({"sequence":8}), false),
+            0
+        );
+    }
+    #[test]
+    fn inbox_can_resume_after_500_and_render_beyond_120() {
+        let mut state = super::Inbox {
+            visible: 120,
+            limit: 10,
+            ..Default::default()
+        };
+        state.continue_page(Page {
+            id: "c".into(),
+            read: 0,
+            count: 500,
+            before: Some(51),
+            flagged: None,
+            around: false,
+        });
+        assert!(state.pending.is_empty());
+        state.more();
+        assert_eq!(state.pending.front().unwrap().suffix(), "?before=51");
+        assert_eq!(state.visible, 240);
+    }
     #[test]
     fn switch_finds_new_contacts_once_and_respects_blocks_and_deletion() {
         let snapshot: crate::Snapshot = serde_json::from_value(json!({

@@ -69,6 +69,32 @@ pub(crate) fn sensitivity_db(n: u16) -> f32 {
 pub(crate) fn sensitivity_threshold(n: u16) -> u32 {
     (32767.0 * 10f32.powf(sensitivity_db(n) / 20.0)).round() as u32
 }
+
+// Use the quietest 10 ms frame in each second to avoid learning speech peaks.
+// Drop promptly when the room quiets down. Bound the floor so sustained
+// speech cannot raise the opening threshold beyond about -40 dBFS.
+#[derive(Default)]
+struct AutoGate {
+    frames: u8,
+    minimum: u32,
+    floor: u32,
+}
+impl AutoGate {
+    fn threshold(&mut self, peak: u32) -> u32 {
+        self.floor = self.floor.min(peak);
+        self.minimum = if self.frames == 0 {
+            peak
+        } else {
+            self.minimum.min(peak)
+        };
+        self.frames += 1;
+        if self.frames == 100 {
+            self.floor = self.minimum.min(164);
+            self.frames = 0;
+        }
+        (self.floor * 2).max(64)
+    }
+}
 pub(super) struct Processor {
     params: Controls,
     apm: AudioProcessingModule,
@@ -77,6 +103,7 @@ pub(super) struct Processor {
     deep: Option<super::deep::Worker>,
     tail: u8,
     gate_gain: f32,
+    auto_gate: AutoGate,
 }
 
 impl Processor {
@@ -90,7 +117,12 @@ impl Processor {
             eq: clarity(),
             deep: params.strong.then(super::deep::Worker::start).flatten(),
             tail: 0,
-            gate_gain: 0.0,
+            gate_gain: if params.sensitivity.is_none() {
+                1.0
+            } else {
+                0.0
+            },
+            auto_gate: AutoGate::default(),
         }
     }
     pub fn process(
@@ -113,7 +145,8 @@ impl Processor {
             }
             if old.sensitivity != next.sensitivity {
                 self.tail = 0;
-                self.gate_gain = 0.0;
+                self.gate_gain = if next.sensitivity.is_none() { 1.0 } else { 0.0 };
+                self.auto_gate = AutoGate::default();
             }
             self.params = next;
         }
@@ -161,33 +194,33 @@ impl Processor {
             }
         }
         let peak = scale_input(pcm, next.gain);
-        if let Some(n) = next.sensitivity {
-            if peak >= sensitivity_threshold(n) {
-                self.tail = 24;
-            }
-            if self.tail > 0 {
-                self.tail -= 1;
-                if self.gate_gain < 1.0 {
-                    let start = self.gate_gain;
-                    let step = (1.0 - start) / pcm.len() as f32;
-                    for (i, s) in pcm.iter_mut().enumerate() {
-                        *s = (*s as f32 * (start + step * (i + 1) as f32)).round() as i16;
-                    }
-                    self.gate_gain = 1.0;
-                }
-            } else if self.gate_gain > 0.0 {
-                // Smooth 10ms fade-out ramp to avoid clicks/pops at word endings.
+        let threshold = match next.sensitivity {
+            Some(n) => sensitivity_threshold(n),
+            None => self.auto_gate.threshold(peak),
+        };
+        if peak >= threshold {
+            self.tail = 24;
+        }
+        if self.tail > 0 {
+            self.tail -= 1;
+            if self.gate_gain < 1.0 {
                 let start = self.gate_gain;
-                let step = start / pcm.len() as f32;
+                let step = (1.0 - start) / pcm.len() as f32;
                 for (i, s) in pcm.iter_mut().enumerate() {
-                    *s = (*s as f32 * (start - step * (i + 1) as f32).max(0.0)).round() as i16;
+                    *s = (*s as f32 * (start + step * (i + 1) as f32)).round() as i16;
                 }
-                self.gate_gain = 0.0;
-            } else {
-                pcm.fill(0);
+                self.gate_gain = 1.0;
             }
+        } else if self.gate_gain > 0.0 {
+            // Smooth 10ms fade-out ramp to avoid clicks/pops at word endings.
+            let start = self.gate_gain;
+            let step = start / pcm.len() as f32;
+            for (i, s) in pcm.iter_mut().enumerate() {
+                *s = (*s as f32 * (start - step * (i + 1) as f32).max(0.0)).round() as i16;
+            }
+            self.gate_gain = 0.0;
         } else {
-            self.gate_gain = 1.0;
+            pcm.fill(0);
         }
         peak
     }
@@ -196,6 +229,45 @@ impl Processor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn meter_and_gate_use_the_same_raw_peak_at_every_slider_position() {
+        let mut s = Settings {
+            gate: true,
+            ..Default::default()
+        };
+        let mut p = Processor::new(Controls::from(&s));
+        for n in 0..=100 {
+            s.sensitivity = n;
+            let threshold = sensitivity_threshold(n) as i16;
+            let mut quiet = [threshold - 1; 480];
+            let mut loud = [threshold; 480];
+            p.process(&mut quiet, Controls::from(&s), false, None);
+            p.process(&mut loud, Controls::from(&s), false, None);
+            assert_eq!(quiet, [0; 480]);
+            assert_eq!(loud[479], threshold);
+        }
+        assert!(3277 >= sensitivity_threshold(50));
+    }
+    #[test]
+    fn auto_gate_learns_steady_noise_and_reopens_for_quiet_speech() {
+        let controls = Controls::from(&Settings::default());
+        let mut p = Processor::new(controls);
+        for _ in 0..130 {
+            p.process(&mut [120; 480], controls, false, None);
+        }
+        let mut noise = [120; 480];
+        p.process(&mut noise, controls, false, None);
+        assert_eq!(noise, [0; 480]);
+        let mut voice = [400; 480];
+        p.process(&mut voice, controls, false, None);
+        assert_eq!(voice[479], 400);
+        for _ in 0..30 {
+            p.process(&mut [0; 480], controls, false, None);
+        }
+        let mut quiet = [100; 480];
+        p.process(&mut quiet, controls, false, None);
+        assert_eq!(quiet[479], 100);
+    }
     #[test]
     fn old_profiles_never_opt_into_boost_and_disabling_it_discards_excess() {
         let mut settings: Settings = serde_json::from_str(

@@ -71,6 +71,7 @@ export function useAuthSession({
   const snapshotRef = useRef<Snapshot | null>(null);
   snapshotRef.current = snapshot;
   const sessionGeneration = useRef(0);
+  const restoring = useRef<{ generation: number; done: Promise<void> } | null>(null);
   const refreshPromise = useRef<Promise<void> | null>(null);
   const refreshPending = useRef(false);
   const callbacksRef = useRef({ onError, onSnapshotUpdated, onSessionCleared });
@@ -241,6 +242,22 @@ export function useAuthSession({
     }
   }
 
+  // Startup, online events and the polling timer may all fire during one slow
+  // identity check. Never attach a new account to an earlier session's work.
+  function restoreIdentity() {
+    const generation = sessionGeneration.current;
+    if (restoring.current?.generation === generation) return restoring.current.done;
+    const done = request('/auth/me')
+      .then(() => {
+        if (generation === sessionGeneration.current) return refresh();
+      })
+      .finally(() => {
+        if (restoring.current?.done === done) restoring.current = null;
+      });
+    restoring.current = { generation, done };
+    return done;
+  }
+
   // Initial session hydration from offline storage + remote /auth/me check.
   useEffect(() => {
     let active = true;
@@ -250,7 +267,7 @@ export function useAuthSession({
         return;
       }
       if (!routeState() || routeState()?.phase === 'connected') {
-        void request('/auth/me').then(refresh).catch(() => {});
+        void restoreIdentity().catch(() => {});
       }
     };
     void initialize()
@@ -287,10 +304,9 @@ export function useAuthSession({
             }
           }
         }
-        if (!(await connection) || !active) return;
+        if (!(await connection) || !active || generation !== sessionGeneration.current) return;
         try {
-          await request('/auth/me');
-          if (active) await refresh();
+          await restoreIdentity();
         } catch (cause: unknown) {
           if (active && generation === sessionGeneration.current) {
             setRestoringSession(
@@ -306,6 +322,7 @@ export function useAuthSession({
     window.addEventListener('online', resume);
     return () => {
       active = false;
+      sessionGeneration.current++;
       window.removeEventListener('online', resume);
     };
   }, []);
@@ -319,10 +336,10 @@ export function useAuthSession({
         navigator.onLine !== false &&
         document.visibilityState === 'visible'
       ) {
-        void request('/auth/me')
-          .then(refresh)
+        const generation = sessionGeneration.current;
+        void restoreIdentity()
           .catch((cause: unknown) => {
-            if (errorStatus(cause) === 401 && errorCode(cause) === 'UNAUTHENTICATED') {
+            if (generation === sessionGeneration.current && errorStatus(cause) === 401 && errorCode(cause) === 'UNAUTHENTICATED') {
               setRestoringSession(false);
             }
           });

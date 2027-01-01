@@ -61,6 +61,7 @@ struct RowOptions {
     linked: bool,
     reactions: bool,
     flagged: bool,
+    mentioned: bool,
     pinned: bool,
 }
 impl RowOptions {
@@ -82,7 +83,11 @@ impl RowOptions {
         if self.linked {
             rows.push(Link);
         }
-        rows.push(if self.flagged { ClearFlag } else { Flag });
+        if self.flagged {
+            rows.push(ClearFlag);
+        } else if !self.own && (self.direct || self.mentioned) {
+            rows.push(Flag);
+        }
         if self.writable {
             if self.direct || self.moderate {
                 rows.push(if self.pinned { Unpin } else { Pin });
@@ -790,6 +795,10 @@ impl Desktop {
             text: !m.content.is_empty(),
             linked: shared_message_link(&self.origin, &m.conversation_id, &m.id).is_some(),
             reactions: !m.reactions.is_empty(),
+            mentioned: m
+                .mentions
+                .iter()
+                .any(|v| v["userId"] == self.snapshot.me.id),
             flagged: browse.flagged.get(&m.conversation_id) == Some(&m.id),
             pinned: browse.pin_ids.contains(&m.id),
         }
@@ -864,6 +873,9 @@ impl Desktop {
                     return true;
                 };
                 let rows = self.row_options(m).actions();
+                if rows.is_empty() {
+                    return true;
+                }
                 let index = rows.iter().position(|a| Some(*a) == selected);
                 let next = if ev.keystroke.key == "up" {
                     (index.unwrap_or(0) + rows.len() - 1) % rows.len()
@@ -1103,13 +1115,13 @@ mod tests {
             moderate: true,
             ..Default::default()
         };
-        assert_eq!(o.actions(), [Copy, Link, Flag]);
+        assert_eq!(o.actions(), [Copy, Link]);
         o.writable = true;
-        assert_eq!(
-            o.actions(),
-            [Reply, React, Edit, Copy, Link, Flag, Pin, Delete]
-        );
+        assert_eq!(o.actions(), [Reply, React, Edit, Copy, Link, Pin, Delete]);
         o.own = false;
+        assert!(!o.actions().contains(&Flag));
+        o.mentioned = true;
+        assert!(o.actions().contains(&Flag));
         o.pinned = true;
         o.flagged = true;
         o.text = false;

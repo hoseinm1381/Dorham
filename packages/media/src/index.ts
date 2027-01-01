@@ -9,7 +9,7 @@ export { screenQualities, screenSettings } from './screen-quality';
 export type { ScreenQuality };
 export { defaultAudioProcessing, browserAudioProcessing } from './audio-processing';
 export type { AudioProcessing, AudioProcessingState };
-export type RemoteScreen = { userId: string; leaseId: string; stream: MediaStream; native?: { local: boolean }; sourceName?: string; audioScope?: 'none' | 'application' | 'system'; includesDorhamAudio?: boolean; attach?: (element: HTMLVideoElement) => () => void };
+export type RemoteScreen = { userId: string; leaseId: string; stream: MediaStream; native?: { local: boolean }; sourceName?: string; audioScope?: 'none' | 'application' | 'system'; includesDorhamAudio?: boolean; attach?: (element: HTMLVideoElement) => () => void; retryVideo?: () => void };
 export type MediaEvents = { room: VoiceRoom | null; listenOnly: boolean | MicrophoneBlock; localScreen: RemoteScreen | null; screen: RemoteScreen; screenRemoved: string; speaking: { userId: string; speaking: boolean }; error: string; notice: string; browserShareWithoutAudio: undefined; status: string; stats: Record<string, any>; nativeVideo: { userId: string } };
 export type ScreenPolicy = { maxBitrate: number; maxFrameRate: number };
 export type MediaOptions = { socket: Socket; userId: string; initialMusicVolume?: () => number; dataSaver?: () => boolean; serverOrigin?: string; audioProcessing?: AudioProcessing; noiseRemoval?: NoiseRemoval; microphoneGain?: number; voiceClarity?: boolean; boostNoise?: { enabled: boolean; threshold: number; activationDb?: number }; screenPolicy?: ScreenPolicy; channelName?: (id: string) => string; emit: <K extends keyof MediaEvents>(kind: K, payload: MediaEvents[K]) => void };

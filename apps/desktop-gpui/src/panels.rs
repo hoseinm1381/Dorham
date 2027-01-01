@@ -1,8 +1,14 @@
 use super::*;
-use call_ui::control;
 use serde_json::{Value, json};
 use visual::{icon, label};
 use widgets::*;
+
+pub struct PanelRoute {
+    kind: String,
+    title: String,
+    target: Value,
+    anchor: Option<Point<Pixels>>,
+}
 
 #[derive(Default)]
 pub struct Panel {
@@ -21,7 +27,7 @@ pub struct Panel {
     pub notice: String,
     pub error: String,
     pub busy: bool,
-    pub back: Option<(String, Value)>,
+    pub history: Vec<PanelRoute>,
 }
 impl Panel {
     pub fn active(&self) -> bool {
@@ -158,12 +164,38 @@ pub fn link(
 }
 impl Desktop {
     pub fn panel_go(&mut self, kind: &str, target: Value, w: &mut Window, cx: &mut Context<Self>) {
-        let old = self
-            .panel
-            .active()
-            .then(|| (self.panel.kind.clone(), self.panel.target.clone()));
+        let id = self.panel.id.clone();
+        let mut history = std::mem::take(&mut self.panel.history);
+        let parent = self.panel.active().then(|| PanelRoute {
+            kind: self.panel.kind.clone(),
+            title: self.panel.title.clone(),
+            target: if self.panel.kind == "people" {
+                json!({"tab":self.panel.choices["tab"],"query":self.panel.text("query", cx)})
+            } else {
+                self.panel.target.clone()
+            },
+            anchor: self.panel.anchor,
+        });
         self.open_panel(kind, target, w, cx);
-        self.panel.back = old;
+        if self.panel.id != id {
+            history.extend(parent);
+        }
+        self.panel.history = history;
+    }
+    pub fn panel_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.panel.history.pop() else {
+            self.close_panel(w, cx);
+            return;
+        };
+        let id = self.panel.id.clone();
+        let history = std::mem::take(&mut self.panel.history);
+        self.open_panel(&parent.kind, parent.target, w, cx);
+        if self.panel.id == id {
+            self.close_panel(w, cx);
+            return;
+        }
+        self.panel.anchor = parent.anchor;
+        self.panel.history = history;
     }
     pub fn open_panel(
         &mut self,
@@ -188,7 +220,7 @@ impl Desktop {
                     return;
                 }
             }
-            "room-menu" => {}
+            "room-menu" => s.title = self.tr("Channel").into(),
             "windows" => self.windows_panel_init(&mut s, w, cx),
             "connection" => {
                 s.title = self.tr("Connection details").into();
@@ -226,6 +258,9 @@ impl Desktop {
             s.menu_focus = Some(focus);
         }
         self.panel = s;
+        if kind == "people" {
+            self.fetch_directory();
+        }
         cx.notify()
     }
     pub fn close_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -370,13 +405,12 @@ impl Desktop {
         let mut d = sheet(p.title.clone(), p.icon, p.width, cx, |v, w, cx| {
             v.close_panel(w, cx)
         });
-        if let Some((key, target)) = p.back.clone() {
+        if let Some(parent) = p.history.last() {
+            let caption = format!("{} · {}", self.tr("Back"), parent.title);
             d = d.child(
-                row()
-                    .child(control("back", "arrow-left", "Go back", false).on_click(
-                        cx.listener(move |v, _, w, cx| v.open_panel(&key, target.clone(), w, cx)),
-                    ))
-                    .child(label("Back")),
+                option("back", "arrow-left", caption, false)
+                    .text_color(rgb(0xb4b9d1))
+                    .on_click(cx.listener(|v, _, w, cx| v.panel_back(w, cx))),
             )
         }
         if !p.error.is_empty() {

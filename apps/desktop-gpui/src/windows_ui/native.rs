@@ -106,6 +106,13 @@ pub(super) fn main_window() -> usize {
     let hwnd = unsafe { FindWindowW(null(), wide(crate::TITLE).as_ptr()) };
     if owned(hwnd) { hwnd as usize } else { 0 }
 }
+pub(super) fn main_in_foreground(guard: &Guard) -> bool {
+    let hwnd = guard.main.load(Ordering::Acquire) as HWND;
+    owned(hwnd)
+        && unsafe {
+            IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && GetForegroundWindow() == hwnd
+        }
+}
 pub(super) fn in_background(guard: &Guard) -> bool {
     if cfg!(any(test, feature = "loopback-test")) {
         return false;

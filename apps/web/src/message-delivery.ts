@@ -10,7 +10,7 @@ export function confirmMessageDelivery(value: unknown, conversationId: string, a
       typeof message.id !== 'string' || !message.id || message.author?.id !== authorId ||
       typeof message.content !== 'string' || !Number.isFinite(message.createdAt) ||
       message.deleted !== false || !Array.isArray(message.reactions)) {
-    throw new Error('The server did not confirm message delivery. Dorham will retry.');
+    throw Object.assign(new Error('The server did not confirm message delivery. Dorham will retry.'), { code: 'INVALID_RESPONSE' });
   }
   return event;
 }

@@ -165,6 +165,7 @@ export function useVoiceInput(transport: RefObject<Pick<MediaTransport, 'setMute
   };
   return {
     muted,
+    isMuted: () => state.current.muted,
     locked,
     preferences,
     prepare,

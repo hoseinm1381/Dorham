@@ -1,8 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
-type UpdateInfo = { current: string; latest: string; available: boolean };
-type UpdateStatus = { state: string; progress: number; installFailed?: boolean };
+type UpdateInfo = { current: string; latest: string; available: boolean; sha256?: string };
+type UpdateStatus = { state: string; progress: number; installFailed?: boolean; sha256?: string };
+type ReviewedUpdate = { version: string; sha256: string };
+function reviewed(value: UpdateInfo | null): ReviewedUpdate {
+  if (!value?.available || !value.sha256) throw Error('Check for updates again.');
+  return { version: value.latest, sha256: value.sha256 };
+}
 export type WindowsUpdateState = UpdateInfo & { phase: string; progress: number; installFailed?: boolean };
 
 const AUTO_UPDATE_KEY = 'dorham.auto-update';
@@ -16,8 +21,8 @@ function readAutoUpdate(): boolean {
 
 const android = registerPlugin<{
   check(): Promise<UpdateInfo>;
-  install(): Promise<{ started: boolean }>;
-  prepare(options: { automatic: boolean }): Promise<unknown>;
+  install(options: ReviewedUpdate & { cacheOnly: boolean }): Promise<{ started: boolean }>;
+  prepare(options: ReviewedUpdate & { automatic: boolean }): Promise<unknown>;
   cancel(): Promise<void>;
   getStatus(): Promise<UpdateStatus>;
   addListener(name: string, listener: (status: UpdateStatus) => void): Promise<{ remove(): Promise<void> }>;
@@ -30,7 +35,7 @@ const Releases = createContext<{
   status: UpdateStatus;
   autoUpdate: boolean;
   setAutoUpdate(enabled: boolean): void;
-  refresh(): Promise<void>;
+  refresh(): Promise<boolean>;
   install(): Promise<void>;
   prepare(): Promise<void>;
   cancel(): Promise<void>;
@@ -39,7 +44,7 @@ const Releases = createContext<{
   status: { state: 'idle', progress: 0 },
   autoUpdate: true,
   setAutoUpdate: () => {},
-  refresh: async () => {},
+  refresh: async () => false,
   install: async () => {},
   prepare: async () => {},
   cancel: async () => {},
@@ -48,7 +53,7 @@ const Releases = createContext<{
 export const useRelease = () => useContext(Releases);
 
 export function ReleaseProvider({ children }: { children: ReactNode }) {
-  const [info, setInfo] = useState<UpdateInfo | null>(null), last = useRef(0), busy = useRef(false);
+  const [info, setInfo] = useState<UpdateInfo | null>(null), last = useRef(0), checking = useRef<Promise<boolean> | null>(null);
   const [status, setStatus] = useState<UpdateStatus>({ state: 'idle', progress: 0 });
   const [autoUpdate, setAutoUpdateState] = useState<boolean>(readAutoUpdate);
   const autoUpdateRef = useRef(autoUpdate);
@@ -79,32 +84,37 @@ export function ReleaseProvider({ children }: { children: ReactNode }) {
     }
   }, [autoUpdate]);
 
-  const refresh = useCallback(async () => {
-    if (!releasePlatform || busy.current) return;
-    busy.current = true;
+  const refresh = useCallback(() => {
+    if (!releasePlatform) return Promise.resolve(true);
+    if (checking.current) return checking.current;
     last.current = Date.now();
-    try {
+    checking.current = (async () => {
       const value = releasePlatform === 'windows' ? await window.desktop?.checkUpdate?.() : await android.check();
       if (value) {
         setInfo(value);
         if (releasePlatform === 'android' && value.available && autoUpdateRef.current) {
-          void android.prepare({ automatic: true }).catch(() => {});
+          void android.prepare({ ...reviewed(value), automatic: true }).catch(() => {});
         }
       }
-    } catch { /* Offline checks do not interrupt the app. */ } finally {
-      busy.current = false;
-    }
+      return !!value;
+    })().catch(() => {
+      if (releasePlatform === 'android') setInfo(null);
+      return false;
+    }).finally(() => { checking.current = null; });
+    return checking.current;
   }, []);
 
+  const visibleStatus = releasePlatform === 'android' && status.sha256 !== info?.sha256
+    ? { state: 'idle', progress: 0 } : status;
   const install = useCallback(async () => {
     if (releasePlatform === 'windows') await window.desktop?.installUpdate?.();
-    else if (releasePlatform === 'android') await android.install();
-  }, []);
+    else if (releasePlatform === 'android') await android.install({ ...reviewed(info), cacheOnly: visibleStatus.state === 'ready' });
+  }, [info, visibleStatus.state]);
 
   const prepare = useCallback(async () => {
     if (releasePlatform === 'windows') await window.desktop?.prepareUpdate?.();
-    else if (releasePlatform === 'android') await android.prepare({ automatic: false });
-  }, []);
+    else if (releasePlatform === 'android') await android.prepare({ ...reviewed(info), automatic: false });
+  }, [info]);
 
   useEffect(() => {
     const desktop = window.desktop;
@@ -147,7 +157,7 @@ export function ReleaseProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   return (
-    <Releases.Provider value={{ info, status, autoUpdate, setAutoUpdate, refresh, install, prepare, cancel }}>
+    <Releases.Provider value={{ info, status: visibleStatus, autoUpdate, setAutoUpdate, refresh, install, prepare, cancel }}>
       {children}
     </Releases.Provider>
   );

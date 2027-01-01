@@ -8,7 +8,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::windows::{fs::OpenOptionsExt, process::CommandExt},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -200,6 +203,45 @@ fn installer(release: &Release) -> Result<PathBuf, String> {
         "installer-{}-{}.exe",
         release.version, release.sha256
     )))
+}
+fn obsolete_installer(name: &str, current: [u64; 3]) -> bool {
+    let Some((release, hash)) = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".partial"))
+        .and_then(|stem| stem.strip_prefix("installer-"))
+        .and_then(|stem| stem.split_once('-'))
+    else {
+        return false;
+    };
+    version(release).is_some_and(|v| v < current)
+        && hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn prune_installers(folder: &Path, current: [u64; 3]) {
+    // Never descend into subdirectories or follow Windows junctions.
+    let ordinary = |m: &fs::Metadata| m.file_attributes() & 0x400 == 0;
+    if !folder
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_dir() && ordinary(&m))
+    {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| obsolete_installer(name, current))
+            && entry.metadata().is_ok_and(|m| m.is_file() && ordinary(&m))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 fn client() -> Result<Client, String> {
     let mut setup = Client::builder()
@@ -428,6 +470,11 @@ impl Default for Updater {
         if allowed() {
             if let Ok(folder) = directory() {
                 let path = folder.join("pending-install");
+                if let Some(current) = version(CURRENT) {
+                    let _ = std::thread::Builder::new()
+                        .name("Dorham update cleanup".into())
+                        .spawn(move || prune_installers(&folder, current));
+                }
                 if let Ok(s) = fs::read_to_string(&path) {
                     if version(s.trim()) > version(CURRENT) {
                         interrupted = true;
@@ -634,6 +681,12 @@ impl Updater {
                 self.message = "The installer is missing or changed. Download it again.".into();
             }
             Report::Error(e) => {
+                if job == Some(Job::Install) {
+                    // Recheck the feed after backoff. prepare() reuses a verified
+                    // installer, then a fresh countdown precedes another attempt.
+                    self.ready = false;
+                    self.progress = 0;
+                }
                 self.failed = true;
                 self.message = e;
                 self.next = Instant::now() + Duration::from_secs(120);
@@ -759,6 +812,30 @@ mod tests {
         assert_eq!(version("02.5.0"), None);
         assert_eq!(version("2.5.0-alpha.1"), None);
         assert_eq!(version("2.5.1"), Some([2, 5, 1]));
+    }
+    #[test]
+    fn cleanup_only_matches_older_updater_artifacts() {
+        let hash = "a".repeat(64);
+        let old = |name: &str| super::obsolete_installer(name, [3, 0, 6]);
+        assert!(old(&format!("installer-3.0.5-{hash}.exe")));
+        assert!(old(&format!("installer-2.6.10-{hash}.partial")));
+        assert!(!old(&format!("installer-3.0.6-{hash}.exe")));
+        assert!(!old(&format!("installer-3.0.10-{hash}.partial")));
+        assert!(!old(&format!("installer-3.0.5-{hash}.exe.bak")));
+        assert!(!old(&format!("installer-3.0.5-{}.exe", "z".repeat(64))));
+        assert!(!old("pending-install"));
+    }
+    #[test]
+    fn final_check_failure_can_retry_after_backoff() {
+        let before = std::time::Instant::now();
+        let mut state = Updater::default();
+        state.job = Some(Job::Install);
+        state.ready = true;
+        state.progress = 100;
+        assert!(state.receive(0, Report::Error("offline".into())).is_none());
+        assert!(state.failed && !state.ready && !state.paused);
+        assert!(state.job.is_none() && !state.install_pending);
+        assert!(state.next >= before + std::time::Duration::from_secs(120));
     }
     #[test]
     fn stale_results_and_background_downloads_cannot_launch_installers() {

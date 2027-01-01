@@ -233,6 +233,9 @@ func (s *Service) Channel(tx *DB, uid, id string, permission ...string) M {
 func (s *Service) AllowDirectMessage(tx *DB, uid, other string) {
 	Check(tx.One("SELECT id FROM users WHERE id=? AND deleted_at IS NOT NULL", other) == nil, 403, "ACCOUNT_DELETED", "This direct conversation is read-only because the other account was deleted.")
 	Check(tx.One("SELECT user_id FROM user_blocks WHERE (user_id=? AND blocked_id=?) OR (user_id=? AND blocked_id=?)", uid, other, other, uid) == nil, 403, "DM_BLOCKED", "Direct messaging is blocked between these accounts.")
+	if tx.One("SELECT id FROM users WHERE id IN (?,?) AND guest=1", uid, other) != nil {
+		Check(tx.One("SELECT a.server_id FROM members a JOIN members b ON a.server_id=b.server_id JOIN servers s ON s.id=a.server_id WHERE a.user_id=? AND b.user_id=? AND s.allow_guests=1", uid, other) != nil, 403, "GUEST_DM", "Guests can message only people in a shared guest-enabled server.")
+	}
 }
 func (s *Service) Conversation(tx *DB, uid, id string, write ...bool) M {
 	cv := tx.One("SELECT * FROM conversations WHERE id=?", id)
@@ -267,6 +270,8 @@ type channelViewMeta struct {
 // channels using a constant number of batched queries instead of O(viewers * channels)
 // round-trips under the global DB mutex.
 type channelViewBatch struct {
+	admins      map[string]bool
+	banned      map[string]bool
 	channels    map[string]*channelViewMeta
 	members     map[string]string          // serverID + "\x00" + uid -> role
 	customPerms map[string][]M             // serverID + "\x00" + uid -> ordered custom role perms
@@ -278,6 +283,7 @@ type channelViewBatch struct {
 func newChannelViewBatch(tx *DB, channelIDs, userIDs []string, includeShare ...bool) *channelViewBatch {
 	withShare := len(includeShare) > 0 && includeShare[0]
 	b := &channelViewBatch{
+		admins: map[string]bool{}, banned: map[string]bool{},
 		channels:    map[string]*channelViewMeta{},
 		members:     map[string]string{},
 		customPerms: map[string][]M{},
@@ -336,7 +342,13 @@ func newChannelViewBatch(tx *DB, channelIDs, userIDs []string, includeShare ...b
 		uArgs := stringArgs(uChunk)
 		uIn := servicePlaceholders(len(uArgs))
 		combined := append(append([]any{}, srvArgs...), uArgs...)
-		for _, row := range tx.All("SELECT server_id,user_id,role FROM members WHERE server_id IN ("+srvIn+") AND user_id IN ("+uIn+")", combined...) {
+		for _, row := range tx.All("SELECT id FROM users WHERE instance_admin=1 AND banned=0 AND id IN ("+uIn+")", uArgs...) {
+			b.admins[Str(row, "id")] = true
+		}
+		for _, row := range tx.All("SELECT server_id,user_id FROM server_bans WHERE server_id IN ("+srvIn+") AND user_id IN ("+uIn+")", combined...) {
+			b.banned[Str(row, "server_id")+"\x00"+Str(row, "user_id")] = true
+		}
+		for _, row := range tx.All("SELECT m.server_id,m.user_id,m.role FROM members m JOIN servers s ON s.id=m.server_id JOIN users u ON u.id=m.user_id WHERE u.banned=0 AND (u.guest=0 OR s.allow_guests=1) AND m.server_id IN ("+srvIn+") AND m.user_id IN ("+uIn+")", combined...) {
 			b.members[S(row["server_id"])+"\x00"+S(row["user_id"])] = S(row["role"])
 		}
 		for _, row := range tx.All("SELECT mr.server_id,mr.user_id,r.permissions FROM member_roles mr JOIN custom_roles r ON r.id=mr.role_id WHERE mr.server_id IN ("+srvIn+") AND mr.user_id IN ("+uIn+") ORDER BY r.id", combined...) {
@@ -378,6 +390,12 @@ func (b *channelViewBatch) resolve(uid, channelID string) (M, *channelViewMeta, 
 		return nil, nil, false
 	}
 	key := meta.serverID + "\x00" + uid
+	if b.banned[key] {
+		return nil, nil, false
+	}
+	if b.admins[uid] {
+		return BasePermissions("owner"), meta, true
+	}
 	role, ok := b.members[key]
 	if !ok {
 		return nil, nil, false

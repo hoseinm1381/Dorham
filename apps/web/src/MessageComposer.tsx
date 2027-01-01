@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { useRef, useState, type ReactNode } from 'react';
-import { Plus, Reply, X, Send, ShieldCheck } from 'lucide-react';
+import { Plus, SlidersHorizontal, Reply, X, Send, ShieldCheck } from 'lucide-react';
 import type { Channel, PublicUser, ServerMember, VoiceRoom } from '@dorham/contracts';
 import { useConversationDraft } from './useConversationDraft';
 import { serverUrl, type AndroidShare } from './api';
@@ -12,6 +12,7 @@ import { FileComposer } from './ExpansionControls';
 import { t as tr, currentLanguage } from './i18n';
 function IconButton({ title, children, onClick }: { title: string; children: ReactNode; onClick: () => void }) { return <button type="button" title={title} aria-label={title} className="icon-button" onClick={onClick}>{children}</button>; }
 type Props = {
+  compactWeb: boolean;
   me: PublicUser;
   conversationId: string;
   activeChannel?: Channel;
@@ -36,6 +37,7 @@ type Props = {
   clearShare?: (id: string) => void;
 };
 export function MessageComposer({
+  compactWeb,
   me,
   conversationId,
   activeChannel,
@@ -63,6 +65,7 @@ export function MessageComposer({
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const android = Capacitor.getPlatform() === 'android';
+  const [tools, setTools] = useState(false);
   const [attachmentsPending, setAttachmentsPending] = useState(false);
   const [attachmentPickerOpen, setAttachmentPickerOpen] = useState(false);
   const canWrite = !activeDM?.blocked && (!activeChannel || activeChannel.permissions.write) &&
@@ -86,7 +89,7 @@ export function MessageComposer({
     );
   }
   return (
-    <div className="composer-wrap">
+    <div className="composer-wrap" data-tools={compactWeb && tools}>
       {activeChannel?.timeoutUntil && activeChannel.timeoutUntil > Date.now() ? (
         <p className="member-timeout-notice" role="status">
           {tr('You are timed out until {time}. You can still read messages.', {
@@ -205,6 +208,12 @@ export function MessageComposer({
         >
           <Plus size={21} />
         </button>
+        {compactWeb && (activeChannel || canAttach) && (
+          <button type="button" className="phone-tools" aria-label={tr('Message tools')}
+            aria-expanded={tools} data-tts={Boolean(activeChannel && ttsSend)} onClick={() => setTools(value => !value)}>
+            <SlidersHorizontal size={18} />
+          </button>
+        )}
         <MentionInput
           key={`mention:${conversationId}`}
           inputRef={composerInput}

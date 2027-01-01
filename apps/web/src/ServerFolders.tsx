@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useMenuBack } from './useMenuBack';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Folder, FolderOpen, FolderPlus, X } from 'lucide-react';
 import type { Server } from '@dorham/contracts';
 import { assetUrl } from './api';
@@ -90,9 +91,31 @@ export function ServerRailList({
 }) {
   const { folders, toggleFolder, createFolder, addServerToFolder, removeServerFromFolder, deleteFolder } = useServerFolders();
   const [menu, setMenu] = useState<{ server: Server; x: number; y: number } | null>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFor, setCreatingFor] = useState<string | null>(null);
 
+  useMenuBack(popup, !!menu, () => {
+    if (creatingFor) {
+      setCreatingFor(null);
+    } else {
+      setMenu(null);
+      trigger.current?.focus();
+    }
+  });
+  useLayoutEffect(() => {
+    const node = popup.current;
+    if (!node || !menu) return;
+    const place = () => {
+      node.style.left = Math.max(8, Math.min(menu.x, innerWidth - node.offsetWidth - 8)) + 'px';
+      node.style.top = Math.max(8, Math.min(menu.y, innerHeight - node.offsetHeight - 8)) + 'px';
+    };
+    place();
+    if (!creatingFor) node.querySelector('button')?.focus({ preventScroll: true });
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [menu, creatingFor]);
   useEffect(() => {
     if (!menu) return;
     const close = () => { setMenu(null); setCreatingFor(null); };
@@ -121,7 +144,10 @@ export function ServerRailList({
           onClick={() => onSelect(server.id)}
           onContextMenu={e => {
             e.preventDefault();
-            setMenu({ server, x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 220) });
+            trigger.current = e.currentTarget;
+            setCreatingFor(null);
+            setNewFolderName('');
+            setMenu({ server, x: e.clientX, y: e.clientY });
           }}
         >
           {server.icon ? (
@@ -182,6 +208,7 @@ export function ServerRailList({
 
       {menu && (
         <div
+          ref={popup} role="dialog" aria-label={menu.server.name}
           className="discord-context-menu"
           style={{ left: menu.x, top: menu.y }}
           onClick={e => e.stopPropagation()}
@@ -208,6 +235,7 @@ export function ServerRailList({
                 maxLength={24}
               />
               <button type="submit" className="primary">{t('Create')}</button>
+              <button type="button" aria-label={t('Cancel')} onClick={() => setCreatingFor(null)}><X size={16} /></button>
             </form>
           ) : (
             <button type="button" onClick={() => setCreatingFor(menu.server.id)}>

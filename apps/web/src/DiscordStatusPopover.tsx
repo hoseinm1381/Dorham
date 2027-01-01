@@ -1,3 +1,4 @@
+import { useMenuBack } from './useMenuBack';
 import { useEffect, useRef, useState } from 'react';
 import { Settings, History, Sparkles, Check } from 'lucide-react';
 import type { PublicUser, Presence } from '@dorham/contracts';
@@ -30,20 +31,17 @@ export function DiscordStatusPopover({
   const ref = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
   const uiMode = useUiMode();
+  useMenuBack(ref, open, close);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
+
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
     };
   }, [open, close]);
 
